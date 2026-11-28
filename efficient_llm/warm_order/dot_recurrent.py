@@ -58,8 +58,16 @@ class Translator(nn.Module):
     logit, init 3 -> 0.95): the translator learns how far to pull the state back toward the anchor each time.
     delta (L33 idea 3): the MLP also sees n(delta), delta = the change the previous module made to the state."""
     def __init__(self, d, f, inject, mlp, hidden=1, anchor_gate=False, delta=False, linear=False, gate=False, conv=0,
-                 raw=False):
+                 raw=False, form=None):
         super().__init__()
+        # L62 (user): simpler forms of the linear translator, to see which part of norm_out(s + W [n(s); n(e)]) matters:
+        #   nores    norm_out(W [n(s); n(e)])          no residual
+        #   rawn     W [n(s); n(e)]                     no residual, no output norm
+        #   addn     n(s) + n(e)                        no W at all
+        #   normadd  norm_out(s + e)                    no W, no input norms
+        self.form = form
+        if form is not None and (form not in ('nores', 'rawn', 'addn', 'normadd') or not (linear and inject)):
+            raise ValueError('form applies to the linear injected translator only')
         # L51 analysis: raw = Huginn's adapter form W [s, e] (no input norms, no residual, no output norm)
         self.raw = bool(raw)
         if self.raw and not (linear and inject and not gate and not conv and not anchor_gate and not delta):
@@ -93,6 +101,15 @@ class Translator(nn.Module):
         self.norm_out = RMSNorm(d)
 
     def forward(self, s, e, code=None, delta=None):
+        if self.form is not None:
+            if code is not None:
+                raise ValueError('the simplified forms are defined without recipient codes')
+            if self.form == 'addn':
+                return self.norm_in(s) + self.norm_e(e)
+            if self.form == 'normadd':
+                return self.norm_out(s + e)
+            m = self.mlp(torch.cat([self.norm_in(s), self.norm_e(e)], -1))
+            return self.norm_out(m) if self.form == 'nores' else m
         if self.raw:
             return self.mlp(torch.cat([s, e], -1))
         if self.gate:
@@ -190,8 +207,15 @@ class DotRecurrent(EmbeddingAnchor):
     def _out(self, s, e, pos, segments):
         if segments is not None and self.f.get('t_conv'):
             raise NotImplementedError('the token-mixing translator assumes single-document rows (segments=None)')
-        h = self.translators[-1](s, e) if self.final_t else s  # the head's translator (L35: optionally none)
+        h = self._tx(1, s, e) if self.final_t else s  # the head's translator (L35: optionally none)
         return self.blocks[3](h, pos, segments) if self.coda else h
+
+    def _tx(self, j, s, e):
+        """Translator for recipient j (0: the core, 1: the head / coda). L56: one shared T plus a recipient code."""
+        codes = getattr(self, 'pair_codes', None)
+        if codes is not None:
+            return self.translators[0](s, e, codes[j])
+        return self.translators[0 if j == 0 else -1](s, e)
 
     def readout_hidden(self, h):
         return self.head_output_norm(h) if self.coda else super().readout_hidden(h)
@@ -298,13 +322,22 @@ class DotPair(DotRecurrent):
                                                     f['t'] in ('mlp', 'linear', 'adapter'),
                                                     anchor_gate=f.get('anchor_gate'), delta=f.get('delta'),
                                                     linear=f['t'] in ('linear', 'adapter'), gate=f['t'] == 'gate',
-                                                    conv=f.get('t_conv', 0), raw=f['t'] == 'adapter')
+                                                    conv=f.get('t_conv', 0), raw=f['t'] == 'adapter',
+                                                    form=f.get('t_form'))
                                          for _ in range(2))  # recipients: the core pair, the head
         for module in self.translators.modules():
             if isinstance(module, nn.Linear):
                 nn.init.normal_(module.weight, std=.02)
         if not self.final_t:  # L35: no head translator (built and dropped, so T0's init equals the base arm's)
             del self.translators[1]
+        # L56: one translator shared by both recipients (core pair, coda), told the recipient by a learned code (zero init)
+        # added to its normalized input; T0 keeps the base arm's init
+        self.pair_codes = None
+        if f.get('pair_shared_t'):
+            if not self.final_t or f.get('t_mid') or f.get('delta'):
+                raise ValueError('pair_shared_t needs both recipients and no extra translators')
+            del self.translators[1]
+            self.pair_codes = nn.Parameter(torch.zeros(2, config.d))
         # L53 analysis: Huginn's 4-norm sandwich in every block of the pair layout (prelude, core pair, coda); the new
         # norms start at 1 and are added after the base init, so every other tensor keeps the base arm's init
         if f.get('sandwich_blocks'):
@@ -324,7 +357,7 @@ class DotPair(DotRecurrent):
         self.use_delta = bool(f.get('delta'))
 
     def _recur(self, s, e, pos, segments):
-        h = self.blocks[1](self.translators[0](s, e), pos, segments)
+        h = self.blocks[1](self._tx(0, s, e), pos, segments)
         if self.t_mid is not None:
             h = self.t_mid(h, e)
         return self.blocks[2](h, pos, segments)

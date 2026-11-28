@@ -651,6 +651,41 @@ SPECS['dotpair_rand_inj_lin_si_coda_r2_lr14'] = dict(
 SPECS.update({f'{a}_d1024': dict(SPECS[a], config=D1024) for a in (
     'dotpair_rand_inj_lin_si_coda_lr10', 'dotpair_rand_inj_lin_si_coda_lr20', 'huginn_r3_lr20', 'huginn_r3_lr40')})
 
+# L56: DOT #1 + coda with ONE linear T shared by both recipients (core pair, coda) plus a recipient code
+SPECS['dotpair_rand_inj_lin1_si_coda_lr14'] = dict(
+    SPECS['dotpair_rand_inj_lin_si_coda_lr14'],
+    dotrec=dict(SPECS['dotpair_rand_inj_lin_si_coda_lr14']['dotrec'], pair_shared_t=True))
+
+# L54b: Huginn at r-mean 2 under AdamW x1.4 (the best Huginn at equal training compute to DOT r-mean 2)
+SPECS['huginn_r2_lr14_adamw'] = dict(SPECS['huginn_r2_lr28'], lr_scale=1.4,
+                                     full=dict(SPECS['huginn_r2_lr28']['full'], ablate=('adamw',)))
+
+# L57: the compact DOT recipe at its best LR: one shared linear T + coda (26.36M = Huginn), x2.0
+SPECS['dotpair_rand_inj_lin1_si_coda_lr20'] = dict(SPECS['dotpair_rand_inj_lin1_si_coda_lr14'], lr_scale=2.0)
+
+# L58: compact DOT (one shared linear T + coda, 26.36M) trained at r-mean 2 (about 25% less training compute)
+SPECS['dotpair_rand_inj_lin1_si_coda_r2_lr14'] = dict(
+    SPECS['dotpair_rand_inj_lin1_si_coda_lr14'],
+    dotrec=dict(SPECS['dotpair_rand_inj_lin1_si_coda_lr14']['dotrec'], mean_recurrence=2, backprop=2))
+
+# L59: compact DOT (one shared linear T + coda, 26.36M = Huginn) at 2x tokens locally
+SPECS['dotpair_rand_inj_lin1_si_coda_lr14_2x'] = dict(SPECS['dotpair_rand_inj_lin1_si_coda_lr14'], steps=24576)
+
+# L60: compact DOT trained at r-mean 2 at 2x tokens (training-compute efficiency at a longer budget)
+SPECS['dotpair_rand_inj_lin1_si_coda_r2_lr14_2x'] = dict(SPECS['dotpair_rand_inj_lin1_si_coda_r2_lr14'], steps=24576)
+
+# L61 (B200): the compact DOT (one shared linear T + coda; Huginn-matched params) at 4x and at d1024 / d1536 at the
+# best DOT LRs found (d768 x1.4 / x2.0 are equal at 1x; d1536 x1.0), plus its r-mean-2 version at d1536
+SPECS['dotpair_rand_inj_lin1_si_coda_lr10'] = dict(SPECS['dotpair_rand_inj_lin1_si_coda_lr14'], lr_scale=1.0)
+SPECS['dotpair_rand_inj_lin1_si_coda_r2_lr10'] = dict(SPECS['dotpair_rand_inj_lin1_si_coda_r2_lr14'], lr_scale=1.0)
+SPECS.update({f'{a}_{n}': dict(SPECS[a], config=c) for a in (
+    'dotpair_rand_inj_lin1_si_coda_lr10', 'dotpair_rand_inj_lin1_si_coda_r2_lr10') for n, c in (('d1024', D1024), ('d1536', D1536))})
+
+# L62 (user): simpler forms of the linear T on DOT #1 + coda (two Ts), 1x, run on the B200 with a B200 baseline
+SPECS.update({f'dotpair_rand_inj_lin_si_coda_{n}_lr14': dict(
+    SPECS['dotpair_rand_inj_lin_si_coda_lr14'],
+    dotrec=dict(SPECS['dotpair_rand_inj_lin_si_coda_lr14']['dotrec'], t_form=n)) for n in ('nores', 'rawn', 'addn', 'normadd')})
+
 # L34: the 4x-token versions of the B200 batch (built from the registered 1x specs; only the step count changes)
 SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_r3_lr28', 'dotpair_rand_inj_t512_si_lr14', 'dotfull_rand_inj_t512_si_lr14', 'dotshared_rand_t512_si_lr14',
@@ -670,7 +705,10 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_r3_lr40_d1536',
     # L55
     'dotpair_rand_inj_lin_si_coda_lr10_d1024', 'dotpair_rand_inj_lin_si_coda_lr20_d1024', 'huginn_r3_lr20_d1024',
-    'huginn_r3_lr40_d1024', 'dotpair_rand_inj_lin_si_coda_lr20', 'huginn_r3_lr20', 'huginn_r3_lr40')})
+    'huginn_r3_lr40_d1024', 'dotpair_rand_inj_lin_si_coda_lr20', 'huginn_r3_lr20', 'huginn_r3_lr40',
+    # L61
+    'dotpair_rand_inj_lin1_si_coda_lr14', 'dotpair_rand_inj_lin1_si_coda_lr10_d1024',
+    'dotpair_rand_inj_lin1_si_coda_lr10_d1536', 'dotpair_rand_inj_lin1_si_coda_r2_lr10_d1536')})
 ALL_ARMS = tuple(SPECS)
 
 
