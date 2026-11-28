@@ -686,6 +686,26 @@ SPECS.update({f'dotpair_rand_inj_lin_si_coda_{n}_lr14': dict(
     SPECS['dotpair_rand_inj_lin_si_coda_lr14'],
     dotrec=dict(SPECS['dotpair_rand_inj_lin_si_coda_lr14']['dotrec'], t_form=n)) for n in ('nores', 'rawn', 'addn', 'normadd')})
 
+# L63: two more T forms after L62: an explicit + e path on top of the full linear T, and W on n(e) only
+SPECS.update({f'dotpair_rand_inj_lin_si_coda_{n}_lr14': dict(
+    SPECS['dotpair_rand_inj_lin_si_coda_lr14'],
+    dotrec=dict(SPECS['dotpair_rand_inj_lin_si_coda_lr14']['dotrec'], t_form=n)) for n in ('plus_e', 'we')})
+
+# L64: the we form (W on n(e) only, 26.36M = Huginn) at 2x tokens, and we without normalising e (weraw)
+SPECS['dotpair_rand_inj_lin_si_coda_we_lr14_2x'] = dict(SPECS['dotpair_rand_inj_lin_si_coda_we_lr14'], steps=24576)
+SPECS['dotpair_rand_inj_lin_si_coda_weraw_lr14'] = dict(
+    SPECS['dotpair_rand_inj_lin_si_coda_lr14'],
+    dotrec=dict(SPECS['dotpair_rand_inj_lin_si_coda_lr14']['dotrec'], t_form='weraw'))
+
+# L65: LR check for the we form at 1x (x2.0 vs x1.4)
+SPECS['dotpair_rand_inj_lin_si_coda_we_lr20'] = dict(SPECS['dotpair_rand_inj_lin_si_coda_we_lr14'], lr_scale=2.0)
+
+# L66 (B200, 4x): the we form (two Ts, Huginn-matched params) at d768 / d1024 / d1536 at the compact DOT's LRs (L61), and
+# the full DOT + coda with linear Ts at 4x (user question: does the coda still hurt the full DOT at 4x with the best T?)
+SPECS['dotpair_rand_inj_lin_si_coda_we_lr10'] = dict(SPECS['dotpair_rand_inj_lin_si_coda_we_lr14'], lr_scale=1.0)
+SPECS.update({f'dotpair_rand_inj_lin_si_coda_we_lr10_{n}': dict(SPECS['dotpair_rand_inj_lin_si_coda_we_lr10'], config=c)
+              for n, c in (('d1024', D1024), ('d1536', D1536))})
+
 # L34: the 4x-token versions of the B200 batch (built from the registered 1x specs; only the step count changes)
 SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_r3_lr28', 'dotpair_rand_inj_t512_si_lr14', 'dotfull_rand_inj_t512_si_lr14', 'dotshared_rand_t512_si_lr14',
@@ -708,7 +728,10 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_r3_lr40_d1024', 'dotpair_rand_inj_lin_si_coda_lr20', 'huginn_r3_lr20', 'huginn_r3_lr40',
     # L61
     'dotpair_rand_inj_lin1_si_coda_lr14', 'dotpair_rand_inj_lin1_si_coda_lr10_d1024',
-    'dotpair_rand_inj_lin1_si_coda_lr10_d1536', 'dotpair_rand_inj_lin1_si_coda_r2_lr10_d1536')})
+    'dotpair_rand_inj_lin1_si_coda_lr10_d1536', 'dotpair_rand_inj_lin1_si_coda_r2_lr10_d1536',
+    # L66
+    'dotpair_rand_inj_lin_si_coda_we_lr14', 'dotpair_rand_inj_lin_si_coda_we_lr10_d1024',
+    'dotpair_rand_inj_lin_si_coda_we_lr10_d1536', 'dotfull_rand_inj_lin_si_coda3_lr14')})
 ALL_ARMS = tuple(SPECS)
 
 

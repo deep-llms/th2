@@ -66,7 +66,10 @@ class Translator(nn.Module):
         #   addn     n(s) + n(e)                        no W at all
         #   normadd  norm_out(s + e)                    no W, no input norms
         self.form = form
-        if form is not None and (form not in ('nores', 'rawn', 'addn', 'normadd') or not (linear and inject)):
+        # L63: plus_e = norm_out(s + e + W [n(s); n(e)]); we = norm_out(s + W n(e)) (W: d x d, sees only the anchor)
+        # L64: weraw = norm_out(s + W e) (as we, without normalising e)
+        if form is not None and (form not in ('nores', 'rawn', 'addn', 'normadd', 'plus_e', 'we', 'weraw')
+                                 or not (linear and inject)):
             raise ValueError('form applies to the linear injected translator only')
         # L51 analysis: raw = Huginn's adapter form W [s, e] (no input norms, no residual, no output norm)
         self.raw = bool(raw)
@@ -95,6 +98,8 @@ class Translator(nn.Module):
                 self.norm_d = RMSNorm(d)
             d_in = d * (1 + bool(inject) + self.use_delta)
             # L37 ablation: linear translator norm_out(s + W [n(s), n(e)]), i.e. Huginn's linear concat adapter in T's place
+            if form in ('we', 'weraw'):
+                d_in = d  # the linear map sees only the anchor
             self.mlp = nn.Linear(d_in, d, bias=False) if linear else (TMLP if hidden == 1 else TMLP2)(d_in, d, f)
             if self.anchor_gate:
                 self.gate_logit = nn.Parameter(torch.full((d,), 3.))
@@ -108,6 +113,12 @@ class Translator(nn.Module):
                 return self.norm_in(s) + self.norm_e(e)
             if self.form == 'normadd':
                 return self.norm_out(s + e)
+            if self.form == 'we':
+                return self.norm_out(s + self.mlp(self.norm_e(e)))
+            if self.form == 'weraw':
+                return self.norm_out(s + self.mlp(e))
+            if self.form == 'plus_e':
+                return self.norm_out(s + e + self.mlp(torch.cat([self.norm_in(s), self.norm_e(e)], -1)))
             m = self.mlp(torch.cat([self.norm_in(s), self.norm_e(e)], -1))
             return self.norm_out(m) if self.form == 'nores' else m
         if self.raw:
