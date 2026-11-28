@@ -706,6 +706,23 @@ SPECS['dotpair_rand_inj_lin_si_coda_we_lr10'] = dict(SPECS['dotpair_rand_inj_lin
 SPECS.update({f'dotpair_rand_inj_lin_si_coda_we_lr10_{n}': dict(SPECS['dotpair_rand_inj_lin_si_coda_we_lr10'], config=c)
               for n, c in (('d1024', D1024), ('d1536', D1536))})
 
+# L67 (local): the we form trained at r-mean 2 at 2x tokens (training-compute efficiency with the best T, cf. L60)
+SPECS['dotpair_rand_inj_lin_si_coda_we_r2_lr14_2x'] = dict(
+    SPECS['dotpair_rand_inj_lin_si_coda_we_lr14_2x'],
+    dotrec=dict(SPECS['dotpair_rand_inj_lin_si_coda_we_lr14_2x']['dotrec'], mean_recurrence=2, backprop=2))
+
+# L68 (local): the we T form in the full DOT + coda (cycle of M1 M2 M3, linear Ts, added coda after T_out)
+SPECS['dotfull_rand_inj_lin_si_coda3_we_lr14'] = dict(
+    SPECS['dotfull_rand_inj_lin_si_coda3_lr14'],
+    dotrec=dict(SPECS['dotfull_rand_inj_lin_si_coda3_lr14']['dotrec'], t_form='we'))
+
+# L69 (B200, third scale step): d = 2048 (32 heads, 8 KV heads, head 64, ff 5440 = 8/3 d rounded to 64), 4x tokens:
+# the we T form at x1.0 / x0.7 vs Huginn's original recipe at x2.8 / x2.0 (an LR pair per side at the new size)
+D2048 = dict(d=2048, heads=32, kv_heads=8, head_dim=64, ff=5440)
+SPECS['dotpair_rand_inj_lin_si_coda_we_lr07'] = dict(SPECS['dotpair_rand_inj_lin_si_coda_we_lr14'], lr_scale=.7)
+SPECS.update({f'{a}_d2048': dict(SPECS[a], config=D2048) for a in (
+    'dotpair_rand_inj_lin_si_coda_we_lr10', 'dotpair_rand_inj_lin_si_coda_we_lr07', 'huginn_r3_lr28', 'huginn_r3_lr20')})
+
 # L34: the 4x-token versions of the B200 batch (built from the registered 1x specs; only the step count changes)
 SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_r3_lr28', 'dotpair_rand_inj_t512_si_lr14', 'dotfull_rand_inj_t512_si_lr14', 'dotshared_rand_t512_si_lr14',
@@ -731,7 +748,10 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'dotpair_rand_inj_lin1_si_coda_lr10_d1536', 'dotpair_rand_inj_lin1_si_coda_r2_lr10_d1536',
     # L66
     'dotpair_rand_inj_lin_si_coda_we_lr14', 'dotpair_rand_inj_lin_si_coda_we_lr10_d1024',
-    'dotpair_rand_inj_lin_si_coda_we_lr10_d1536', 'dotfull_rand_inj_lin_si_coda3_lr14')})
+    'dotpair_rand_inj_lin_si_coda_we_lr10_d1536', 'dotfull_rand_inj_lin_si_coda3_lr14',
+    # L69
+    'dotpair_rand_inj_lin_si_coda_we_lr10_d2048', 'dotpair_rand_inj_lin_si_coda_we_lr07_d2048', 'huginn_r3_lr28_d2048',
+    'huginn_r3_lr20_d2048')})
 ALL_ARMS = tuple(SPECS)
 
 

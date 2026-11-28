@@ -268,7 +268,8 @@ class DotCycle(DotRecurrent):
         self.head_index = self.middles
         self.translators = nn.ModuleList(Translator(config.d, f['t_ff'], bool(f.get('inject')),
                                                     f['t'] in ('mlp', 'linear'), f.get('t_hidden', 1),
-                                                    linear=f['t'] == 'linear')  # L42: linear T in the cycle
+                                                    linear=f['t'] == 'linear',  # L42: linear T in the cycle
+                                                    form=f.get('t_form'))  # L68: simpler T forms in the full DOT
                                          for _ in range(1 if self.shared_t else 4))
         if self.shared_t:
             self.recipient_codes = nn.Parameter(torch.zeros(self.middles + 1, config.d))
