@@ -64,22 +64,34 @@ def load(rows_dir):
     return Rows(manifest['stem']), out, manifest
 
 
+def seed_rows(ids, files, seed):
+    """(own rows, extended rows, row pin) for a seed. Seeds 0 and 1: the seed's own array, then the other seed's
+    disjoint array for a fit needing more rows (4x-token arms), as extended_ids does on the B200. Seeds >= 2 (user,
+    30 Nov: more seeds): a seeded permutation of the same rows (both arrays), so every seed trains on the same data in
+    its own order with its own initialization, as seeds 0 and 1 do (at 4x they also share all rows)."""
+    if seed in (0, 1):
+        own = ids[f'train_s{seed}']
+        return own, np.concatenate([own, ids[f'train_s{1 - seed}']]), files[f'train_s{seed}']
+    if seed < 0:
+        raise ValueError(f'seed {seed}')
+    order = np.random.default_rng(20261126 + seed).permutation(np.concatenate([ids['train_s0'], ids['train_s1']]))
+    return order[:len(ids['train_s0'])], order, f"perm{20261126 + seed}:{files['train_s0']}+{files['train_s1']}"
+
+
 def run(rows_dir, base, seed, arm):
     from unittest import mock
     import scripts.loop_screen_study as loop
     from efficient_llm.warm_order.loop_screen import config_for
     rows, ids, manifest = load(rows_dir)
     base.mkdir(parents=True, exist_ok=True)
-    pins = (manifest['files']['train_s0'], manifest['files']['train_s1'])
-    # a fit needing more rows than its own seed's array (4x-token arms) continues with the other seed's disjoint
-    # array, as extended_ids does on the B200 (own rows first, then the other seed's)
-    extended = lambda s: np.concatenate([ids[f'train_s{s}'], ids[f'train_s{1 - s}']])
+    own, full, pin = seed_rows(ids, manifest['files'], seed)
+    pins = {0: manifest['files']['train_s0'], 1: manifest['files']['train_s1'], seed: pin}
+    extended = lambda s: full
     with mock.patch.object(loop, 'DEVICE', 'cuda'), mock.patch.object(loop, 'ROW_PINS', pins), \
             mock.patch.object(loop, 'extended_ids', extended):
         if not (base/f's{seed}'/f'qualification-{arm}'/'passed.json').is_file():
             loop.qualify(base, seed, arm, config_for(arm), rows, ids['calibration'])
-        loop.fit(base, seed, arm, {}, config_for(arm), rows, ids[f'train_s{seed}'], ids['calibration'],
-                 ids['measurement'])
+        loop.fit(base, seed, arm, {}, config_for(arm), rows, own, ids['calibration'], ids['measurement'])
 
 
 def queue(rows_dir, base, gpus, jobs):

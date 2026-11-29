@@ -883,6 +883,22 @@ SPECS['dotpair_rand_inj_mlp4096x2_si_coda_we_lr07_d1536'] = dict(_M1536, dotrec=
 SPECS['dotpair_rand_inj_mlp4k8k4k_si_coda_we_lr07_d1536'] = dict(
     _M1536, dotrec=dict(_M1536['dotrec'], t_widths=(4096, 8192, 4096)))
 
+# L89 (user, 30 Nov): does the MLP-4096 anchor help the truncated-backprop DOT (L74: equal NLL to full backprop at d768
+# but -0.58 downstream, ARC-Easy-driven)? The same arm as dotpair_rand_inj_mlp4096_si_coda_we_lr14 with Huginn's truncation
+SPECS['dotpair_rand_inj_mlp4096_si_coda_we_tbp_lr14'] = dict(
+    SPECS['dotpair_rand_inj_mlp4096_si_coda_we_lr14'],
+    dotrec=dict(SPECS['dotpair_rand_inj_mlp4096_si_coda_we_lr14']['dotrec'], full_backprop=False))
+
+# L90 (user, 30 Nov): the next scale step, d3072 (Llama-3.2-3B width: 24 heads of 128 there; here 48 of 64 with 8 KV
+# heads, FFN 8192 = 2.67 d as D1536 / D2048). Two LRs per side from the measured trends: the DOT optimum falls about as
+# 1/d (x1.4 at d768, x0.5 at d2048 -> about x0.33), Huginn's about as 1/sqrt(d) (x2.8 -> x1.4-2.0 -> about x1.4)
+D3072 = dict(d=3072, heads=48, kv_heads=8, head_dim=64, ff=8192)
+for _lr, _tag in ((.25, '025'), (.35, '035')):
+    SPECS[f'dotpair_rand_inj_lin_si_coda_we_lr{_tag}_d3072'] = dict(
+        SPECS['dotpair_rand_inj_lin_si_coda_we_lr05_d2048'], lr_scale=_lr, config=D3072)
+for _lr, _tag in ((1.0, '10'), (1.4, '14')):
+    SPECS[f'huginn_r3_lr{_tag}_d3072'] = dict(SPECS['huginn_r3_lr14_d2048'], lr_scale=_lr, config=D3072)
+
 # L34: the 4x-token versions of the B200 batch (built from the registered 1x specs; only the step count changes)
 SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_r3_lr28', 'dotpair_rand_inj_t512_si_lr14', 'dotfull_rand_inj_t512_si_lr14', 'dotshared_rand_t512_si_lr14',
@@ -932,6 +948,11 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     # L79
     'dotpair_c4_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_tmid2_lr14',
     'dotpair_c4_r1_inj_lin_si_coda_we_tmid123_lr14', 'dotpair_c4_r1_inj_mlp2048_si_coda_we_lr14', 'huginn_c4_r1_lr28',
+    # L90
+    'dotpair_rand_inj_lin_si_coda_we_lr025_d3072', 'dotpair_rand_inj_lin_si_coda_we_lr035_d3072', 'huginn_r3_lr10_d3072',
+    'huginn_r3_lr14_d3072',
+    # L89
+    'dotpair_rand_inj_mlp4096_si_coda_we_tbp_lr14',
     # L88
     'dotpair_rand_inj_mlp2048x2_si_coda_we_lr14', 'dotpair_rand_inj_mlp2k4k2k_si_coda_we_lr14',
     'dotpair_rand_inj_mlp4096_si_coda_we_lr05_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr05_d1536',
@@ -963,6 +984,7 @@ for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc
            'dotpair_rand_inj_mlp4096_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp4096_si_coda_we_lr10',
            'dotpair_rand_inj_mlp4096_si_coda_we_r2_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_lr05_d2048',
            'dotpair_rand_inj_mlp2048x2_si_coda_we_lr14', 'dotpair_rand_inj_mlp2k4k2k_si_coda_we_lr14',
+           'dotpair_rand_inj_lin_si_coda_we_lr025_d3072', 'dotpair_rand_inj_lin_si_coda_we_lr035_d3072',
            'dotpair_rand_inj_mlp4096_si_coda_we_lr05_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr05_d1536',
     'dotpair_rand_inj_mlp8192_si_coda_we_lr10_d1536', 'dotpair_rand_inj_lin_si_coda_we_lr07_d1536',
            'dotpair_rand_inj_mlp4096x2_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp4k8k4k_si_coda_we_lr07_d1536',
