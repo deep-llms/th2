@@ -899,6 +899,17 @@ for _lr, _tag in ((.25, '025'), (.35, '035')):
 for _lr, _tag in ((1.0, '10'), (1.4, '14')):
     SPECS[f'huginn_r3_lr{_tag}_d3072'] = dict(SPECS['huginn_r3_lr14_d2048'], lr_scale=_lr, config=D3072)
 
+# L93 (user, 30 Nov: does either method need full backprop?): at r-mean 3 / k 3 truncation removes only 35% of the
+# recurrences (50% for the 4-core r-mean 1 / k 1), and neither method's NLL changed. Huginn's own recipe (r-mean 32,
+# k 8) removes 76%. Here r-mean 8 / k 2 removes about 75%, truncated vs full for both methods at their d768 LRs.
+_H3 = SPECS['huginn_r3_lr28']
+SPECS['huginn_r8k2_lr28'] = dict(_H3, full=dict(_H3['full'], mean_recurrence=8, backprop=2))
+SPECS['huginn_r8k2_lr28_fullbp'] = dict(_H3, full=dict(_H3['full'], mean_recurrence=8, backprop=2, ablate=('full_bp',)))
+_W3 = SPECS['dotpair_rand_inj_lin_si_coda_we_lr14']
+SPECS['dotpair_rand_inj_lin_si_coda_we_r8k2_lr14'] = dict(_W3, dotrec=dict(_W3['dotrec'], mean_recurrence=8, backprop=2))
+SPECS['dotpair_rand_inj_lin_si_coda_we_r8k2_tbp_lr14'] = dict(
+    _W3, dotrec=dict(_W3['dotrec'], mean_recurrence=8, backprop=2, full_backprop=False))
+
 # L34: the 4x-token versions of the B200 batch (built from the registered 1x specs; only the step count changes)
 SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_r3_lr28', 'dotpair_rand_inj_t512_si_lr14', 'dotfull_rand_inj_t512_si_lr14', 'dotshared_rand_t512_si_lr14',
@@ -948,6 +959,9 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     # L79
     'dotpair_c4_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_tmid2_lr14',
     'dotpair_c4_r1_inj_lin_si_coda_we_tmid123_lr14', 'dotpair_c4_r1_inj_mlp2048_si_coda_we_lr14', 'huginn_c4_r1_lr28',
+    # L93
+    'huginn_r8k2_lr28', 'huginn_r8k2_lr28_fullbp', 'dotpair_rand_inj_lin_si_coda_we_r8k2_lr14',
+    'dotpair_rand_inj_lin_si_coda_we_r8k2_tbp_lr14',
     # L90
     'dotpair_rand_inj_lin_si_coda_we_lr025_d3072', 'dotpair_rand_inj_lin_si_coda_we_lr035_d3072', 'huginn_r3_lr10_d3072',
     'huginn_r3_lr14_d3072',
@@ -985,6 +999,7 @@ for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc
            'dotpair_rand_inj_mlp4096_si_coda_we_r2_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_lr05_d2048',
            'dotpair_rand_inj_mlp2048x2_si_coda_we_lr14', 'dotpair_rand_inj_mlp2k4k2k_si_coda_we_lr14',
            'dotpair_rand_inj_lin_si_coda_we_lr025_d3072', 'dotpair_rand_inj_lin_si_coda_we_lr035_d3072',
+           'dotpair_rand_inj_lin_si_coda_we_r8k2_lr14',
            'dotpair_rand_inj_mlp4096_si_coda_we_lr05_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr05_d1536',
     'dotpair_rand_inj_mlp8192_si_coda_we_lr10_d1536', 'dotpair_rand_inj_lin_si_coda_we_lr07_d1536',
            'dotpair_rand_inj_mlp4096x2_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp4k8k4k_si_coda_we_lr07_d1536',
