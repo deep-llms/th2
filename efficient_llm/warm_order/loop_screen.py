@@ -847,6 +847,42 @@ SPECS['huginn_c4_r1_lr40'] = dict(SPECS['huginn_c4_r1_lr28'], lr_scale=4.0)
 SPECS['dotpair_rand_inj_mlp4096_si_coda_we_lr07_d1536'] = dict(SPECS['dotpair_rand_inj_mlp4096_si_coda_we_lr10_d1536'], lr_scale=.7)
 SPECS['dotpair_rand_inj_lin_si_coda_we_lr035_d2048'] = dict(SPECS['dotpair_rand_inj_lin_si_coda_we_lr05_d2048'], lr_scale=.35)
 
+# L86 (local 4x): the best 2-layer-core DOT (we + hidden-4096 MLP anchor) at x1.0 (LR sensitivity of the MLP anchor,
+# for L82's d1536 result) and trained at r-mean 2 (less compute than Huginn)
+SPECS['dotpair_rand_inj_mlp4096_si_coda_we_lr10'] = dict(SPECS['dotpair_rand_inj_mlp4096_si_coda_we_lr14'], lr_scale=1.0)
+SPECS['dotpair_rand_inj_mlp4096_si_coda_we_r2_lr14'] = dict(
+    SPECS['dotpair_rand_inj_mlp4096_si_coda_we_lr14'],
+    dotrec=dict(SPECS['dotpair_rand_inj_mlp4096_si_coda_we_lr14']['dotrec'], mean_recurrence=2, backprop=2))
+
+# L87 (B200 4x): the 4-layer core at d2048 (the fourth scale step for the strongest design), two LRs per side:
+# DOT x0.5 / x0.7 (the d2048 2-core optimum region), Huginn original x1.4 / x2.0 (its d2048 optimum region)
+SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr05'] = dict(SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14'], lr_scale=.5)
+SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr07'] = dict(SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14'], lr_scale=.7)
+SPECS['huginn_c4_r1_lr14'] = dict(SPECS['huginn_c4_r1_lr28'], lr_scale=1.4)
+SPECS.update({f'{a}_d2048': dict(SPECS[a], config=D2048) for a in (
+    'dotpair_c4_r1_inj_lin_si_coda_we_lr05', 'dotpair_c4_r1_inj_lin_si_coda_we_lr07', 'huginn_c4_r1_lr14',
+    'huginn_c4_r1_lr20')})
+
+# L88 (user): deeper MLP anchors: two hidden layers of 2048 (TMLP2), and hidden widths 2048 -> 4096 -> 2048 (TMLPStack)
+SPECS['dotpair_rand_inj_mlp2048x2_si_coda_we_lr14'] = dict(_WE, dotrec=dict(_WE['dotrec'], t='mlp', t_ff=2048, t_hidden=2))
+SPECS['dotpair_rand_inj_mlp2k4k2k_si_coda_we_lr14'] = dict(
+    _WE, dotrec=dict(_WE['dotrec'], t='mlp', t_ff=2048, t_widths=(2048, 4096, 2048)))
+
+# L88b (user, B200): the same question at d1536 with hidden widths scaled with d (x2): one layer of 8192 (5.3 d, the
+# d768 MLP-4096 ratio), two of 4096, and 4096 -> 8192 -> 4096; at x0.7 (the d1536 MLP optimum so far, an edge), plus the
+# d1536 MLP-4096 at x0.5 to bracket it
+_M1536 = SPECS['dotpair_rand_inj_mlp4096_si_coda_we_lr07_d1536']
+SPECS['dotpair_rand_inj_mlp4096_si_coda_we_lr05_d1536'] = dict(_M1536, lr_scale=.5)
+SPECS['dotpair_rand_inj_mlp8192_si_coda_we_lr07_d1536'] = dict(_M1536, dotrec=dict(_M1536['dotrec'], t_ff=8192))
+SPECS['dotpair_rand_inj_lin_si_coda_we_lr07_d1536'] = dict(  # the linear we d1536 was only run at x1.0 at 4x
+    SPECS['dotpair_rand_inj_lin_si_coda_we_lr10_d1536'], lr_scale=.7)
+for _lr, _tag in ((.5, '05'), (1.0, '10')):  # (user, 30 Nov: the one-layer 8192 first, at three LRs)
+    SPECS[f'dotpair_rand_inj_mlp8192_si_coda_we_lr{_tag}_d1536'] = dict(
+        SPECS['dotpair_rand_inj_mlp8192_si_coda_we_lr07_d1536'], lr_scale=_lr)
+SPECS['dotpair_rand_inj_mlp4096x2_si_coda_we_lr07_d1536'] = dict(_M1536, dotrec=dict(_M1536['dotrec'], t_hidden=2))
+SPECS['dotpair_rand_inj_mlp4k8k4k_si_coda_we_lr07_d1536'] = dict(
+    _M1536, dotrec=dict(_M1536['dotrec'], t_widths=(4096, 8192, 4096)))
+
 # L34: the 4x-token versions of the B200 batch (built from the registered 1x specs; only the step count changes)
 SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_r3_lr28', 'dotpair_rand_inj_t512_si_lr14', 'dotfull_rand_inj_t512_si_lr14', 'dotshared_rand_t512_si_lr14',
@@ -896,7 +932,16 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     # L79
     'dotpair_c4_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_tmid2_lr14',
     'dotpair_c4_r1_inj_lin_si_coda_we_tmid123_lr14', 'dotpair_c4_r1_inj_mlp2048_si_coda_we_lr14', 'huginn_c4_r1_lr28',
-    # L85
+    # L88
+    'dotpair_rand_inj_mlp2048x2_si_coda_we_lr14', 'dotpair_rand_inj_mlp2k4k2k_si_coda_we_lr14',
+    'dotpair_rand_inj_mlp4096_si_coda_we_lr05_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr05_d1536',
+    'dotpair_rand_inj_mlp8192_si_coda_we_lr10_d1536', 'dotpair_rand_inj_lin_si_coda_we_lr07_d1536',
+    'dotpair_rand_inj_mlp4096x2_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp4k8k4k_si_coda_we_lr07_d1536',
+    # L87
+    'dotpair_c4_r1_inj_lin_si_coda_we_lr05_d2048', 'dotpair_c4_r1_inj_lin_si_coda_we_lr07_d2048', 'huginn_c4_r1_lr14_d2048',
+    'huginn_c4_r1_lr20_d2048',
+    # L85, L86
+    'dotpair_rand_inj_mlp4096_si_coda_we_lr10', 'dotpair_rand_inj_mlp4096_si_coda_we_r2_lr14',
     'dotpair_c4_r1_inj_lin_si_coda_we_lr20', 'huginn_c4_r1_lr40', 'dotpair_rand_inj_mlp4096_si_coda_we_lr07_d1536',
     'dotpair_rand_inj_lin_si_coda_we_lr035_d2048',
     # L82, L83, L84
@@ -915,7 +960,13 @@ for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc
            'dotpair_c4_r1_inj_lin_si_coda_we_tmid2_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_tmid123_lr14',
            'dotpair_c4_r1_inj_mlp2048_si_coda_we_lr14', 'dotpair_c4_r1_inj_mlp4096_si_coda_we_lr14',
            'dotpair_rand_inj_lin_si_coda_we_pre8192_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_lr20',
-           'dotpair_rand_inj_mlp4096_si_coda_we_lr07_d1536',
+           'dotpair_rand_inj_mlp4096_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp4096_si_coda_we_lr10',
+           'dotpair_rand_inj_mlp4096_si_coda_we_r2_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_lr05_d2048',
+           'dotpair_rand_inj_mlp2048x2_si_coda_we_lr14', 'dotpair_rand_inj_mlp2k4k2k_si_coda_we_lr14',
+           'dotpair_rand_inj_mlp4096_si_coda_we_lr05_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr05_d1536',
+    'dotpair_rand_inj_mlp8192_si_coda_we_lr10_d1536', 'dotpair_rand_inj_lin_si_coda_we_lr07_d1536',
+           'dotpair_rand_inj_mlp4096x2_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp4k8k4k_si_coda_we_lr07_d1536',
+           'dotpair_c4_r1_inj_lin_si_coda_we_lr07_d2048',
            'dotpair_rand_inj_mlp4096_si_coda_we_lr10_d1536',
            'dotpair_c4_r1_inj_lin_si_coda_we_lr10', 'dotpair_c4_r1_inj_lin_si_coda_we_lr10_d1536'):
     SPECS[f'{_a}_4x'] = dict(SPECS[f'{_a}_4x'], dotrec=dict(SPECS[f'{_a}_4x']['dotrec'], no_ckpt=True))

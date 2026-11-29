@@ -53,12 +53,28 @@ class TMLP2(nn.Module):
         return self.down_proj(F.silu(self.gate2_proj(h)) * self.up2_proj(h))
 
 
+class TMLPStack(nn.Module):
+    """L88 (user): a SwiGLU MLP with several hidden layers of given widths, d_in -> w1 -> ... -> wk -> d (no residuals
+    between them, as TMLP2)."""
+    def __init__(self, d_in, d, widths):
+        super().__init__()
+        ins = (d_in, *widths[:-1])
+        self.gates = nn.ModuleList(nn.Linear(a, b, bias=False) for a, b in zip(ins, widths))
+        self.ups = nn.ModuleList(nn.Linear(a, b, bias=False) for a, b in zip(ins, widths))
+        self.down_proj = nn.Linear(widths[-1], d, bias=False)
+
+    def forward(self, x):
+        for g, u in zip(self.gates, self.ups):
+            x = F.silu(g(x)) * u(x)
+        return self.down_proj(x)
+
+
 class Translator(nn.Module):
     """anchor_gate (L33 idea 1): T(s, e) = norm_out(g * n(s) + (1 - g) * n(e) + MLP(...)), g = sigmoid(per-channel
     logit, init 3 -> 0.95): the translator learns how far to pull the state back toward the anchor each time.
     delta (L33 idea 3): the MLP also sees n(delta), delta = the change the previous module made to the state."""
     def __init__(self, d, f, inject, mlp, hidden=1, anchor_gate=False, delta=False, linear=False, gate=False, conv=0,
-                 raw=False, form=None):
+                 raw=False, form=None, widths=None):
         super().__init__()
         # L62 (user): simpler forms of the linear translator, to see which part of norm_out(s + W [n(s); n(e)]) matters:
         #   nores    norm_out(W [n(s); n(e)])          no residual
@@ -102,7 +118,12 @@ class Translator(nn.Module):
             # L37 ablation: linear translator norm_out(s + W [n(s), n(e)]), i.e. Huginn's linear concat adapter in T's place
             if form in ('we', 'weraw'):
                 d_in = d  # the linear map sees only the anchor
-            self.mlp = nn.Linear(d_in, d, bias=False) if linear else (TMLP if hidden == 1 else TMLP2)(d_in, d, f)
+            if widths:  # L88: an explicit stack of hidden widths (the we anchor only)
+                if form != 'we' or linear:
+                    raise ValueError('hidden widths are defined for the we MLP anchor')
+                self.mlp = TMLPStack(d_in, d, tuple(widths))
+            else:
+                self.mlp = nn.Linear(d_in, d, bias=False) if linear else (TMLP if hidden == 1 else TMLP2)(d_in, d, f)
             if self.anchor_gate:
                 self.gate_logit = nn.Parameter(torch.full((d,), 3.))
         self.norm_out = RMSNorm(d)
@@ -401,7 +422,7 @@ class DotPair(DotRecurrent):
                                                     anchor_gate=f.get('anchor_gate'), delta=f.get('delta'),
                                                     linear=f['t'] in ('linear', 'adapter'), gate=f['t'] == 'gate',
                                                     conv=f.get('t_conv', 0), raw=f['t'] == 'adapter',
-                                                    form=f.get('t_form'))
+                                                    form=f.get('t_form'), widths=f.get('t_widths'))
                                          for _ in range(2))  # recipients: the core pair, the head
         for module in self.translators.modules():
             if isinstance(module, nn.Linear):
