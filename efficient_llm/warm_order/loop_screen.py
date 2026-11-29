@@ -763,6 +763,53 @@ SPECS['dotpair_rand_inj_lin_si_coda_we_tbp_lr10_d1536'] = dict(
     SPECS['dotpair_rand_inj_lin_si_coda_we_lr10_d1536'],
     dotrec=dict(SPECS['dotpair_rand_inj_lin_si_coda_we_lr10_d1536']['dotrec'], full_backprop=False))
 
+# L75 (user: compare with the same backprop on both sides): Huginn with full backprop through every recurrence at 4x
+# (its f22 'full_bp' ablation, each recurrence checkpointed), at the best Huginn recipes of each size
+SPECS['huginn_r3_lr14_adamw_fullbp'] = dict(
+    SPECS['huginn_r3_lr14_adamw'], full=dict(SPECS['huginn_r3_lr14_adamw']['full'], ablate=('adamw', 'full_bp')))
+SPECS.update({f'huginn_r3_{lr}_fullbp_d1536': dict(SPECS[f'huginn_r3_{lr}'], config=D1536,
+                                                   full=dict(SPECS[f'huginn_r3_{lr}']['full'], ablate=('full_bp',)))
+              for lr in ('lr20', 'lr28')})
+
+# L76 (B200 4x): the d2048 LR check one step lower on both sides (L69's best LRs, we x0.7 and Huginn x2.0, were the
+# lower edges): we x0.5 and Huginn's original recipe x1.4
+SPECS['dotpair_rand_inj_lin_si_coda_we_lr05'] = dict(SPECS['dotpair_rand_inj_lin_si_coda_we_lr14'], lr_scale=.5)
+SPECS.update({f'{a}_d2048': dict(SPECS[a], config=D2048) for a in ('dotpair_rand_inj_lin_si_coda_we_lr05', 'huginn_r3_lr14')})
+# and Huginn's original recipe one step above the d1024 sweep (its seed-0 best, x4.0, was the upper edge)
+SPECS['huginn_r3_lr56'] = dict(SPECS['huginn_r3_lr40'], lr_scale=5.6)
+SPECS['huginn_r3_lr56_d1024'] = dict(SPECS['huginn_r3_lr56'], config=D1024)
+
+# L77 (user, B200 4x): the we DOT trained with Huginn's recipe (ELLISAdam + trapezoid) at Huginn's best d768 LR x2.8
+# and at DOT's x1.4
+SPECS.update({f'dotpair_rand_inj_lin_si_coda_we_ellis_lr{t}': dict(
+    SPECS['dotpair_rand_inj_lin_si_coda_we_lr14'], lr_scale=v,
+    dotrec=dict(SPECS['dotpair_rand_inj_lin_si_coda_we_lr14']['dotrec'], optim='huginn')) for t, v in (('14', 1.4), ('28', 2.8))})
+
+# L78 (user, B200 4x): the we anchor as a SwiGLU MLP of n(e) (computed once per forward), hidden 768 / 2048 and two
+# hidden layers of 768; both translators (loop and coda) take the MLP anchor
+_WE = SPECS['dotpair_rand_inj_lin_si_coda_we_lr14']
+SPECS.update({f'dotpair_rand_inj_mlp{n}_si_coda_we_lr14': dict(
+    _WE, dotrec=dict(_WE['dotrec'], t='mlp', t_ff=ff, t_hidden=h)) for n, ff, h in (('768', 768, 1), ('2048', 2048, 1),
+                                                                                  ('768x2', 768, 2))})
+
+# L79 (user, B200 4x): a 4-layer recurrent core as in Huginn's real (2, 4, 2) model, at d768: prelude 1, core 4, coda 1
+# (6 blocks), trained at r-mean 1 (about 10 attention applications per training step, as the 2-layer core at r-mean 3)
+#   DOT 4-core        we T at the loop boundary only, full backprop (DOT's protocol)
+#   DOT 4-core tmid2  plus a we T before core layer 3 (T every 2 layers: the T-density question)
+#   Huginn 4-core     original recipe x2.8, its truncated backprop (k = 1) and with full backprop
+SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14'] = dict(
+    SPECS['dotpair_rand_inj_lin_si_coda_we_lr14'],
+    dotrec=dict(SPECS['dotpair_rand_inj_lin_si_coda_we_lr14']['dotrec'], core_layers=4, mean_recurrence=1, backprop=1))
+SPECS['dotpair_c4_r1_inj_lin_si_coda_we_tmid2_lr14'] = dict(
+    SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14'],
+    dotrec=dict(SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14']['dotrec'], t_mid=True, t_mid_at=2))
+SPECS['dotpair_c4_r1_inj_lin_si_coda_we_tmid123_lr14'] = dict(  # user: T before every core layer (T every layer)
+    SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14'],
+    dotrec=dict(SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14']['dotrec'], t_mid=True, t_mid_at=(1, 2, 3)))
+SPECS['huginn_c4_r1_lr28'] = dict(SPECS['huginn_r3_lr28'], full=dict(_HUGINN, core=4, mean_recurrence=1, backprop=1))
+SPECS['huginn_c4_r1_lr28_fullbp'] = dict(SPECS['huginn_c4_r1_lr28'],
+                                         full=dict(SPECS['huginn_c4_r1_lr28']['full'], ablate=('full_bp',)))
+
 # L34: the 4x-token versions of the B200 batch (built from the registered 1x specs; only the step count changes)
 SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_r3_lr28', 'dotpair_rand_inj_t512_si_lr14', 'dotfull_rand_inj_t512_si_lr14', 'dotshared_rand_t512_si_lr14',
@@ -799,12 +846,29 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     # L72, L73
     'dotpair_rand_inj_lin_si_coda_we_lr10', 'huginn_r3_lr10_adamw',
     # L74
-    'dotpair_rand_inj_lin_si_coda_we_tbp_lr14', 'dotpair_rand_inj_lin_si_coda_we_tbp_lr10_d1536')})
+    'dotpair_rand_inj_lin_si_coda_we_tbp_lr14', 'dotpair_rand_inj_lin_si_coda_we_tbp_lr10_d1536',
+    # L75
+    'huginn_r3_lr28_fullbp', 'huginn_r3_lr14_adamw_fullbp', 'huginn_r3_lr20_fullbp_d1536', 'huginn_r3_lr28_fullbp_d1536',
+    # L76
+    'dotpair_rand_inj_lin_si_coda_we_lr05_d2048', 'huginn_r3_lr14_d2048', 'huginn_r3_lr56_d1024',
+    # L77
+    'dotpair_rand_inj_lin_si_coda_we_ellis_lr14', 'dotpair_rand_inj_lin_si_coda_we_ellis_lr28',
+    # L78
+    'dotpair_rand_inj_mlp768_si_coda_we_lr14', 'dotpair_rand_inj_mlp2048_si_coda_we_lr14',
+    'dotpair_rand_inj_mlp768x2_si_coda_we_lr14',
+    # L79
+    'dotpair_c4_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_tmid2_lr14',
+    'dotpair_c4_r1_inj_lin_si_coda_we_tmid123_lr14', 'huginn_c4_r1_lr28',
+    'huginn_c4_r1_lr28_fullbp')})
 # speed (user, 29 Nov): the L71 full-backprop arms keep their activations instead of checkpointing each recurrence
 # (identical values and gradients, tests/test_dot_recurrent.NoCheckpointTests; about 15% less step time, more memory)
 for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc_we_lr14', 'dotfull_rand_inj_lin_si_cyc_we_r2_lr14',
            'dotfull_rand_inj_lin_si_mcoda_we_lr14', 'dotfull_rand_inj_lin_si_cyc_lr14', 'dotfull_rand_inj_lin_si_cyc_r2_lr14',
-           'dotfull_rand_inj_lin_si_mcoda_lr14', 'dotpair_rand_inj_lin_si_coda_we_r2_lr14'):
+           'dotfull_rand_inj_lin_si_mcoda_lr14', 'dotpair_rand_inj_lin_si_coda_we_r2_lr14',
+           'dotpair_rand_inj_lin_si_coda_we_ellis_lr14', 'dotpair_rand_inj_lin_si_coda_we_ellis_lr28',
+           'dotpair_rand_inj_mlp768_si_coda_we_lr14', 'dotpair_rand_inj_mlp2048_si_coda_we_lr14',
+           'dotpair_rand_inj_mlp768x2_si_coda_we_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_lr14',
+           'dotpair_c4_r1_inj_lin_si_coda_we_tmid2_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_tmid123_lr14'):
     SPECS[f'{_a}_4x'] = dict(SPECS[f'{_a}_4x'], dotrec=dict(SPECS[f'{_a}_4x']['dotrec'], no_ckpt=True))
 ALL_ARMS = tuple(SPECS)
 
@@ -865,7 +929,9 @@ def block_applications(arm, passes=3):
         r = spec['dotrec']['mean_recurrence']
         if spec['dotrec'].get('full_cycles'):  # L71: r whole M1 M2 M3 passes + the coda
             return 3 * r + 1
-        return 2 * r + 2 if spec['dotrec'].get('layout') == 'cycle3' else 1 + 2 * r + bool(spec['dotrec'].get('coda'))
+        if spec['dotrec'].get('layout') == 'cycle3':
+            return 2 * r + 2
+        return 1 + spec['dotrec'].get('core_layers', 2) * r + bool(spec['dotrec'].get('coda'))  # L79: core of n layers
     if spec.get('schedule'):
         return 4 if spec['schedule'] == 'dense' else spec.get('apps') or 2 * spec['depth'] + 1
     if spec.get('dot'):

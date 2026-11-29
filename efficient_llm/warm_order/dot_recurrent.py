@@ -68,9 +68,11 @@ class Translator(nn.Module):
         self.form = form
         # L63: plus_e = norm_out(s + e + W [n(s); n(e)]); we = norm_out(s + W n(e)) (W: d x d, sees only the anchor)
         # L64: weraw = norm_out(s + W e) (as we, without normalising e)
+        # L78 (user): the we anchor may be a SwiGLU MLP of n(e) (t='mlp', t_ff, t_hidden), since it is computed once per
+        # forward: norm_out(s + MLP(n(e)))
         if form is not None and (form not in ('nores', 'rawn', 'addn', 'normadd', 'plus_e', 'we', 'weraw')
-                                 or not (linear and inject)):
-            raise ValueError('form applies to the linear injected translator only')
+                                 or not (mlp and inject) or (not linear and form != 'we')):
+            raise ValueError('form applies to the linear injected translator only (we also to an MLP anchor)')
         # L51 analysis: raw = Huginn's adapter form W [s, e] (no input norms, no residual, no output norm)
         self.raw = bool(raw)
         if self.raw and not (linear and inject and not gate and not conv and not anchor_gate and not delta):
@@ -105,7 +107,14 @@ class Translator(nn.Module):
                 self.gate_logit = nn.Parameter(torch.full((d,), 3.))
         self.norm_out = RMSNorm(d)
 
-    def forward(self, s, e, code=None, delta=None):
+    def anchor(self, e):
+        """The we / weraw anchor term W n(e) (W e): it depends on e only, so a recurrent model computes it once per
+        forward and passes it to every recurrence (speed, user 29 Nov; identical values)."""
+        return self.mlp(self.norm_e(e)) if self.form == 'we' else self.mlp(e)
+
+    def forward(self, s, e, code=None, delta=None, anchor=None):
+        if anchor is not None and self.form not in ('we', 'weraw'):
+            raise ValueError('a precomputed anchor exists only for the we / weraw forms')
         if self.form is not None:
             if code is not None:
                 raise ValueError('the simplified forms are defined without recipient codes')
@@ -113,10 +122,8 @@ class Translator(nn.Module):
                 return self.norm_in(s) + self.norm_e(e)
             if self.form == 'normadd':
                 return self.norm_out(s + e)
-            if self.form == 'we':
-                return self.norm_out(s + self.mlp(self.norm_e(e)))
-            if self.form == 'weraw':
-                return self.norm_out(s + self.mlp(e))
+            if self.form in ('we', 'weraw'):
+                return self.norm_out(s + (self.anchor(e) if anchor is None else anchor))
             if self.form == 'plus_e':
                 return self.norm_out(s + e + self.mlp(torch.cat([self.norm_in(s), self.norm_e(e)], -1)))
             m = self.mlp(torch.cat([self.norm_in(s), self.norm_e(e)], -1))
@@ -176,7 +183,8 @@ class DotRecurrent(EmbeddingAnchor):
                 nn.init.normal_(module.weight, std=.02)
         if f.get('scaled_init'):  # L31: GPT-2 style residual-output init std / sqrt(2 L), L = applications at r = mean
             layout = f.get('layout')
-            apps = 2 * self.mean_recurrence + 2 if layout == 'cycle3' else 1 + 2 * self.mean_recurrence + self.coda
+            apps = (2 * self.mean_recurrence + 2 if layout == 'cycle3'
+                    else 1 + f.get('core_layers', 2) * self.mean_recurrence + self.coda)
             if f.get('full_cycles'):  # L71: r whole M1 M2 M3 passes + the coda
                 apps = 3 * self.mean_recurrence + 1
             with torch.no_grad():
@@ -187,10 +195,41 @@ class DotRecurrent(EmbeddingAnchor):
         self.aux = None
         self.eval_mode = {}
         self.train_steps = None  # (n_no_grad, k_grad) for the current training step
+        # L77 (user): optim='huginn' trains DOT with Huginn's own recipe: ELLISAdam (update clipping, atan2 without eps,
+        # decoupled weight decay 4e-5 on weight matrices) and the trapezoid schedule (6.8% warmup and cooldown). The
+        # trainer uses a model's optimizer / lr when it has them; every other DOT arm keeps AdamW and our schedule.
+        if f.get('optim') == 'huginn':
+            self.optimizer, self.lr = self._huginn_optimizer, self._huginn_lr
+        elif f.get('optim') is not None:
+            raise ValueError('optim is huginn or unset')
 
-    def _recur(self, s, e, pos, segments):
-        s = self.blocks[1](self.translators[0](s, e), pos, segments)
-        return self.blocks[2](self.translators[1](s, e), pos, segments)
+    def _huginn_optimizer(self, peak):
+        from .full_methods import ELLISAdam, _no_decay
+        decay = [p for n, p in self.named_parameters() if not _no_decay(n, p)]
+        rest = [p for n, p in self.named_parameters() if _no_decay(n, p)]
+        return ELLISAdam([dict(params=decay, weight_decay=self.f.get('weight_decay', 4e-5)),
+                          dict(params=rest, weight_decay=0.)], lr=peak, betas=(.9, .95))
+
+    @staticmethod
+    def _huginn_lr(step, total, peak):
+        w = c = round(.068 * total)  # as HuginnLM.lr (GH get_lr 'trapezoid', nebel yaml)
+        if step < w:
+            return peak * step / w
+        if step > total - c:
+            return max(peak * (total - step) / c, 0.)
+        return peak
+
+    def _anchors(self, e):
+        """W n(e) of every translator, computed once per forward when T is the we / weraw form: e is the same in every
+        recurrence, so each recurrence would recompute the same product (identical values; gradients reach W and e
+        through the one shared product). no_anchor_cache keeps the per-recurrence recomputation (tests)."""
+        if self.f.get('t_form') not in ('we', 'weraw') or self.f.get('no_anchor_cache'):
+            return None
+        return tuple(t.anchor(e) for t in self.translators)
+
+    def _recur(self, s, e, pos, segments, a=None):
+        s = self.blocks[1](self.translators[0](s, e, anchor=None if a is None else a[0]), pos, segments)
+        return self.blocks[2](self.translators[1](s, e, anchor=None if a is None else a[1]), pos, segments)
 
     def hidden(self, x, path=None, *, skip=None, segments=None, **kwargs):
         if skip is not None:
@@ -198,6 +237,7 @@ class DotRecurrent(EmbeddingAnchor):
         pos = torch.arange(x.shape[1], device=x.device).expand_as(x)
         e = self.blocks[0](self.embed(x) * math.sqrt(self.c.d), pos, segments)
         s = torch.zeros_like(e) if self.f.get('s0') == 'zero' else e  # L52 analysis: zero initial state (Huginn-like)
+        a = self._anchors(e)
         if self.training and torch.is_grad_enabled():
             n, k = self.train_steps if self.train_steps is not None else self.sample_steps(0)
         else:
@@ -208,27 +248,28 @@ class DotRecurrent(EmbeddingAnchor):
                if torch.is_autocast_enabled(dt) else nullcontext())
         with torch.no_grad(), amp:
             for _ in range(n):
-                s = self._recur(s, e, pos, segments)
+                s = self._recur(s, e, pos, segments, a)
         # full_backprop (A') keeps every recurrence on the gradient path (up to 20 in Huginn's sequence): checkpoint
         # each recurrence so activations fit (same values and gradients, one extra forward per recurrence)
         ckpt = self.f.get('full_backprop') and not self.f.get('no_ckpt') and self.training and torch.is_grad_enabled()
         for _ in range(k):
-            s = (checkpoint(self._recur, s, e, pos, segments, use_reentrant=False) if ckpt
-                 else self._recur(s, e, pos, segments))
-        return self._out(s, e, pos, segments)
+            s = (checkpoint(self._recur, s, e, pos, segments, a, use_reentrant=False) if ckpt
+                 else self._recur(s, e, pos, segments, a))
+        return self._out(s, e, pos, segments, a)
 
-    def _out(self, s, e, pos, segments):
+    def _out(self, s, e, pos, segments, a=None):
         if segments is not None and self.f.get('t_conv'):
             raise NotImplementedError('the token-mixing translator assumes single-document rows (segments=None)')
-        h = self._tx(1, s, e) if self.final_t else s  # the head's translator (L35: optionally none)
+        h = self._tx(1, s, e, a) if self.final_t else s  # the head's translator (L35: optionally none)
         return self.blocks[3](h, pos, segments) if self.coda else h
 
-    def _tx(self, j, s, e):
+    def _tx(self, j, s, e, a=None):
         """Translator for recipient j (0: the core, 1: the head / coda). L56: one shared T plus a recipient code."""
         codes = getattr(self, 'pair_codes', None)
         if codes is not None:
             return self.translators[0](s, e, codes[j])
-        return self.translators[0 if j == 0 else -1](s, e)
+        i = 0 if j == 0 else len(self.translators) - 1  # a may carry mid-translator anchors after the base ones
+        return self.translators[i](s, e, anchor=None if a is None else a[i])
 
     def readout_hidden(self, h):
         return self.head_output_norm(h) if self.coda else super().readout_hidden(h)
@@ -291,14 +332,14 @@ class DotCycle(DotRecurrent):
             for block in self.blocks:
                 enable_sandwich(block, config.d)
 
-    def _t(self, j, s, e):
+    def _t(self, j, s, e, a=None):
         if self.shared_t:
             return self.translators[0](s, e, self.recipient_codes[j])
-        return self.translators[j](s, e)
+        return self.translators[j](s, e, anchor=None if a is None else a[j])
 
-    def _app(self, i, s, e, pos, segments):
+    def _app(self, i, s, e, pos, segments, a=None):
         j = i % self.middles
-        return self.blocks[j](self._t(j, s, e), pos, segments)
+        return self.blocks[j](self._t(j, s, e, a), pos, segments)
 
     def hidden(self, x, path=None, *, skip=None, segments=None, **kwargs):
         if skip is not None:
@@ -306,6 +347,7 @@ class DotCycle(DotRecurrent):
         pos = torch.arange(x.shape[1], device=x.device).expand_as(x)
         e = self.embed(x) * math.sqrt(self.c.d)
         s = e
+        a = None if self.shared_t else self._anchors(e)
         if self.training and torch.is_grad_enabled():
             n, k = self.train_steps if self.train_steps is not None else self.sample_steps(0)
         else:
@@ -321,11 +363,12 @@ class DotCycle(DotRecurrent):
                if torch.is_autocast_enabled(dt) else nullcontext())
         with torch.no_grad(), amp:
             for i in range(frozen):
-                s = self._app(i, s, e, pos, segments)
+                s = self._app(i, s, e, pos, segments, a)
         ckpt = self.f.get('full_backprop') and not self.f.get('no_ckpt') and self.training and torch.is_grad_enabled()
         for i in range(frozen, total):
-            s = checkpoint(self._app, i, s, e, pos, segments, use_reentrant=False) if ckpt else self._app(i, s, e, pos, segments)
-        h = self._t(self.head_index, s, e)
+            s = (checkpoint(self._app, i, s, e, pos, segments, a, use_reentrant=False) if ckpt
+                 else self._app(i, s, e, pos, segments, a))
+        h = self._t(self.head_index, s, e, a)
         if self.cycle_coda:
             return self.blocks[2](h, pos, segments)
         # L40: coda added after the full three-middle cycle (B3 kept, in place of the head FFN, as in the pair layout)
@@ -341,7 +384,7 @@ class DotPair(DotRecurrent):
         super().__init__(config, arm, spec)  # B0 prelude, B1-B2 core, Huginn's sampler and eval variants
         f = self.f
         self.translators = nn.ModuleList(Translator(config.d, f['t_ff'], bool(f.get('inject')),
-                                                    f['t'] in ('mlp', 'linear', 'adapter'),
+                                                    f['t'] in ('mlp', 'linear', 'adapter'), f.get('t_hidden', 1),
                                                     anchor_gate=f.get('anchor_gate'), delta=f.get('delta'),
                                                     linear=f['t'] in ('linear', 'adapter'), gate=f['t'] == 'gate',
                                                     conv=f.get('t_conv', 0), raw=f['t'] == 'adapter',
@@ -369,7 +412,19 @@ class DotPair(DotRecurrent):
         # L46: a translator between B1 and B2 as well (T at every layer of the core pair); built after the base
         # translators so every other tensor keeps the base arm's init
         self.t_mid = (Translator(config.d, f['t_ff'], bool(f.get('inject')), f['t'] in ('mlp', 'linear'),
-                                 linear=f['t'] == 'linear') if f.get('t_mid') else None)
+                                 f.get('t_hidden', 1), linear=f['t'] == 'linear', form=f.get('t_form'))
+                      if f.get('t_mid') else None)
+        # L79: the core layer(s) it precedes (L46: 1, between B1 and B2); several positions build one translator each
+        # (t_mid_more, built after t_mid so the single-position arms keep their tensors and init)
+        mid_at = f.get('t_mid_at', 1)
+        self.t_mid_at = tuple(mid_at) if isinstance(mid_at, (list, tuple)) else (mid_at,)
+        self.t_mid_more = nn.ModuleList(
+            Translator(config.d, f['t_ff'], bool(f.get('inject')), f['t'] in ('mlp', 'linear'), f.get('t_hidden', 1),
+                       linear=f['t'] == 'linear', form=f.get('t_form'))
+            for _ in self.t_mid_at[1:]) if self.t_mid is not None else nn.ModuleList()
+        for module in self.t_mid_more.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.normal_(module.weight, std=.02)
         if self.t_mid is not None:
             for module in self.t_mid.modules():
                 if isinstance(module, nn.Linear):
@@ -377,12 +432,47 @@ class DotPair(DotRecurrent):
             if f.get('delta'):
                 raise ValueError('t_mid is not combined with the delta translator')
         self.use_delta = bool(f.get('delta'))
+        # L79 (user): a core of core_layers layers, as Huginn's real recurrent block (4 layers): B1, B2 and the extra
+        # blocks, built last (every base tensor keeps its init; same std 0.02 init and scaled init as the base blocks).
+        # T runs at the loop boundary only (and before core layer t_mid_at with t_mid).
+        n_core = f.get('core_layers', 2)
+        self.core_extra = nn.ModuleList()
+        if n_core > 2:
+            if self.use_delta:
+                raise ValueError('core_layers > 2 is not combined with the delta translator')
+            from efficient_llm.dot_pool.model import Block, Config as BlockConfig
+            bc = BlockConfig(d=config.d, heads=config.heads, kv_heads=config.kv_heads, head_dim=config.head_dim,
+                             ff=config.ff)
+            self.core_extra = nn.ModuleList(Block(bc, True) for _ in range(n_core - 2))
+            for module in self.core_extra.modules():
+                if isinstance(module, (nn.Linear, nn.Embedding)):
+                    nn.init.normal_(module.weight, std=.02)
+            if f.get('scaled_init'):
+                apps = 1 + n_core * self.mean_recurrence + self.coda
+                with torch.no_grad():
+                    for block in self.core_extra:
+                        block.self_attn.o_proj.weight.mul_(1 / math.sqrt(2 * apps))
+                        block.mlp.down_proj.weight.mul_(1 / math.sqrt(2 * apps))
+        if self.t_mid is not None and (len(set(self.t_mid_at)) != len(self.t_mid_at)
+                                       or not all(1 <= i < n_core for i in self.t_mid_at)):
+            raise ValueError('t_mid_at must name distinct core layers after the first')
 
-    def _recur(self, s, e, pos, segments):
-        h = self.blocks[1](self._tx(0, s, e), pos, segments)
-        if self.t_mid is not None:
-            h = self.t_mid(h, e)
-        return self.blocks[2](h, pos, segments)
+    def _mids(self):
+        return () if self.t_mid is None else (self.t_mid, *self.t_mid_more)
+
+    def _anchors(self, e):
+        a = super()._anchors(e)  # the mid translators' anchors too, once per forward (we / weraw)
+        return a if a is None else a + tuple(t.anchor(e) for t in self._mids())
+
+    def _recur(self, s, e, pos, segments, a=None):
+        h = self._tx(0, s, e, a)
+        mids = dict(zip(self.t_mid_at, range(len(self._mids()))))
+        for i, block in enumerate((self.blocks[1], self.blocks[2], *self.core_extra)):
+            if i in mids:
+                j = mids[i]
+                h = self._mids()[j](h, e, anchor=None if a is None else a[len(self.translators) + j])
+            h = block(h, pos, segments)
+        return h
 
     def _recur_delta(self, s, e, d, pos, segments):
         return self.blocks[2](self.blocks[1](self.translators[0](s, e, delta=d), pos, segments), pos, segments)
