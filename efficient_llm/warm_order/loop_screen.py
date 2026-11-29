@@ -810,6 +810,25 @@ SPECS['huginn_c4_r1_lr28'] = dict(SPECS['huginn_r3_lr28'], full=dict(_HUGINN, co
 SPECS['huginn_c4_r1_lr28_fullbp'] = dict(SPECS['huginn_c4_r1_lr28'],
                                          full=dict(SPECS['huginn_c4_r1_lr28']['full'], ablate=('full_bp',)))
 
+# L80 (local 4x): a wider once-per-forward MLP anchor (hidden 4096) after L78's hidden 2048 helped
+SPECS['dotpair_rand_inj_mlp4096_si_coda_we_lr14'] = dict(_WE, dotrec=dict(_WE['dotrec'], t='mlp', t_ff=4096, t_hidden=1))
+
+# L81 (local 4x): the two improvements together: the 4-layer core (L79) with the hidden-2048 MLP anchor (L78)
+SPECS['dotpair_c4_r1_inj_mlp2048_si_coda_we_lr14'] = dict(
+    SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14'],
+    dotrec=dict(SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14']['dotrec'], t='mlp', t_ff=2048, t_hidden=1))
+
+# L82 (B200 4x): scale checks of today's two improvements at d1536, and an LR check of the 4-layer core at d768
+#   MLP anchor at d1536: hidden 4096 (= 2.67 d, as hidden 2048 at d768), x1.0 (the d1536 DOT LR)
+#   4-layer core at d1536: DOT x1.0 vs Huginn original x2.0 (r-mean 1)
+#   4-layer core at d768, one LR step lower on both sides: DOT x1.0, Huginn x2.0
+SPECS['dotpair_rand_inj_mlp4096_si_coda_we_lr10_d1536'] = dict(
+    SPECS['dotpair_rand_inj_mlp4096_si_coda_we_lr14'], lr_scale=1.0, config=D1536)
+SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr10'] = dict(SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14'], lr_scale=1.0)
+SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr10_d1536'] = dict(SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr10'], config=D1536)
+SPECS['huginn_c4_r1_lr20'] = dict(SPECS['huginn_c4_r1_lr28'], lr_scale=2.0)
+SPECS['huginn_c4_r1_lr20_d1536'] = dict(SPECS['huginn_c4_r1_lr20'], config=D1536)
+
 # L34: the 4x-token versions of the B200 batch (built from the registered 1x specs; only the step count changes)
 SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_r3_lr28', 'dotpair_rand_inj_t512_si_lr14', 'dotfull_rand_inj_t512_si_lr14', 'dotshared_rand_t512_si_lr14',
@@ -855,10 +874,13 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'dotpair_rand_inj_lin_si_coda_we_ellis_lr14', 'dotpair_rand_inj_lin_si_coda_we_ellis_lr28',
     # L78
     'dotpair_rand_inj_mlp768_si_coda_we_lr14', 'dotpair_rand_inj_mlp2048_si_coda_we_lr14',
-    'dotpair_rand_inj_mlp768x2_si_coda_we_lr14',
+    'dotpair_rand_inj_mlp768x2_si_coda_we_lr14', 'dotpair_rand_inj_mlp4096_si_coda_we_lr14',
     # L79
     'dotpair_c4_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_tmid2_lr14',
-    'dotpair_c4_r1_inj_lin_si_coda_we_tmid123_lr14', 'huginn_c4_r1_lr28',
+    'dotpair_c4_r1_inj_lin_si_coda_we_tmid123_lr14', 'dotpair_c4_r1_inj_mlp2048_si_coda_we_lr14', 'huginn_c4_r1_lr28',
+    # L82
+    'dotpair_rand_inj_mlp4096_si_coda_we_lr10_d1536', 'dotpair_c4_r1_inj_lin_si_coda_we_lr10',
+    'dotpair_c4_r1_inj_lin_si_coda_we_lr10_d1536', 'huginn_c4_r1_lr20', 'huginn_c4_r1_lr20_d1536',
     'huginn_c4_r1_lr28_fullbp')})
 # speed (user, 29 Nov): the L71 full-backprop arms keep their activations instead of checkpointing each recurrence
 # (identical values and gradients, tests/test_dot_recurrent.NoCheckpointTests; about 15% less step time, more memory)
@@ -867,8 +889,11 @@ for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc
            'dotfull_rand_inj_lin_si_mcoda_lr14', 'dotpair_rand_inj_lin_si_coda_we_r2_lr14',
            'dotpair_rand_inj_lin_si_coda_we_ellis_lr14', 'dotpair_rand_inj_lin_si_coda_we_ellis_lr28',
            'dotpair_rand_inj_mlp768_si_coda_we_lr14', 'dotpair_rand_inj_mlp2048_si_coda_we_lr14',
-           'dotpair_rand_inj_mlp768x2_si_coda_we_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_lr14',
-           'dotpair_c4_r1_inj_lin_si_coda_we_tmid2_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_tmid123_lr14'):
+           'dotpair_rand_inj_mlp768x2_si_coda_we_lr14', 'dotpair_rand_inj_mlp4096_si_coda_we_lr14',
+           'dotpair_c4_r1_inj_lin_si_coda_we_lr14',
+           'dotpair_c4_r1_inj_lin_si_coda_we_tmid2_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_tmid123_lr14',
+           'dotpair_c4_r1_inj_mlp2048_si_coda_we_lr14', 'dotpair_rand_inj_mlp4096_si_coda_we_lr10_d1536',
+           'dotpair_c4_r1_inj_lin_si_coda_we_lr10', 'dotpair_c4_r1_inj_lin_si_coda_we_lr10_d1536'):
     SPECS[f'{_a}_4x'] = dict(SPECS[f'{_a}_4x'], dotrec=dict(SPECS[f'{_a}_4x']['dotrec'], no_ckpt=True))
 ALL_ARMS = tuple(SPECS)
 

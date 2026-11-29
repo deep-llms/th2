@@ -219,6 +219,17 @@ class DotRecurrent(EmbeddingAnchor):
             return max(peak * (total - step) / c, 0.)
         return peak
 
+    def _checkpoint(self, k):
+        """Whether the k gradient recurrences are checkpointed (full backprop). no_ckpt keeps their activations
+        instead (identical values and gradients). The environment variable DOT_NO_CKPT_MAX caps the depth kept without
+        checkpointing, for GPUs with less memory (local 40 GB A100s): a step with k > cap checkpoints. The spec, and so
+        the result, is the same on every machine."""
+        if not self.f.get('no_ckpt'):
+            return True
+        import os
+        cap = int(os.environ.get('DOT_NO_CKPT_MAX', '0'))
+        return bool(cap) and k > cap
+
     def _anchors(self, e):
         """W n(e) of every translator, computed once per forward when T is the we / weraw form: e is the same in every
         recurrence, so each recurrence would recompute the same product (identical values; gradients reach W and e
@@ -251,7 +262,7 @@ class DotRecurrent(EmbeddingAnchor):
                 s = self._recur(s, e, pos, segments, a)
         # full_backprop (A') keeps every recurrence on the gradient path (up to 20 in Huginn's sequence): checkpoint
         # each recurrence so activations fit (same values and gradients, one extra forward per recurrence)
-        ckpt = self.f.get('full_backprop') and not self.f.get('no_ckpt') and self.training and torch.is_grad_enabled()
+        ckpt = self.f.get('full_backprop') and self.training and torch.is_grad_enabled() and self._checkpoint(k)
         for _ in range(k):
             s = (checkpoint(self._recur, s, e, pos, segments, a, use_reentrant=False) if ckpt
                  else self._recur(s, e, pos, segments, a))
@@ -364,7 +375,7 @@ class DotCycle(DotRecurrent):
         with torch.no_grad(), amp:
             for i in range(frozen):
                 s = self._app(i, s, e, pos, segments, a)
-        ckpt = self.f.get('full_backprop') and not self.f.get('no_ckpt') and self.training and torch.is_grad_enabled()
+        ckpt = self.f.get('full_backprop') and self.training and torch.is_grad_enabled() and self._checkpoint(k)
         for i in range(frozen, total):
             s = (checkpoint(self._app, i, s, e, pos, segments, a, use_reentrant=False) if ckpt
                  else self._app(i, s, e, pos, segments, a))
@@ -496,7 +507,7 @@ class DotPair(DotRecurrent):
             for _ in range(n):
                 t = self._recur_delta(s, e, d, pos, segments)
                 s, d = t, t - s
-        ckpt = self.f.get('full_backprop') and not self.f.get('no_ckpt') and self.training and torch.is_grad_enabled()
+        ckpt = self.f.get('full_backprop') and self.training and torch.is_grad_enabled() and self._checkpoint(k)
         for _ in range(k):
             t = (checkpoint(self._recur_delta, s, e, d, pos, segments, use_reentrant=False) if ckpt
                  else self._recur_delta(s, e, d, pos, segments))
