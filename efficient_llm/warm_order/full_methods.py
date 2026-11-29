@@ -224,6 +224,17 @@ class HuginnLM(_Base):
             from .dot_recurrent import Translator
             self.coda_t = Translator(c.d, 0, True, True, linear=True)
             nn.init.normal_(self.coda_t.mlp.weight, std=.02)
+        # L70 analysis (not part of the published method): DOT's loop-boundary translator in place of Huginn's adapter,
+        # s = T(s, e) before the core each recurrence; 'we' = norm_out(s + W n(e)), 'full' = norm_out(s + W [n(s), n(e)]).
+        # The adapter is removed; everything else (sandwich blocks, random s0, ln_f before the coda, recipe) is Huginn's.
+        self.loop_t = None
+        if f.get('loop_t'):
+            from .dot_recurrent import Translator
+            if f['loop_t'] not in ('we', 'full') or 'add_inject' in self.ablate:
+                raise ValueError('loop_t is we or full, with Huginn\'s adapter in place')
+            self.loop_t = Translator(c.d, 0, True, True, linear=True, form='we' if f['loop_t'] == 'we' else None)
+            nn.init.normal_(self.loop_t.mlp.weight, std=.02)
+            del self.adapter
 
     @torch.no_grad()
     def reset_parameters(self):
@@ -276,7 +287,10 @@ class HuginnLM(_Base):
         return (x * self.emb_scale).to(e.device, e.dtype)
 
     def _core(self, s, e, pos, segments):
-        s = s + e if 'add_inject' in self.ablate else self.adapter(torch.cat([s, e], -1))
+        if self.loop_t is not None:
+            s = self.loop_t(s, e)
+        else:
+            s = s + e if 'add_inject' in self.ablate else self.adapter(torch.cat([s, e], -1))
         for block in self.core:
             s = block(s, pos, segments)
         return s

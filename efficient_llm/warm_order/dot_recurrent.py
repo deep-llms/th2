@@ -177,6 +177,8 @@ class DotRecurrent(EmbeddingAnchor):
         if f.get('scaled_init'):  # L31: GPT-2 style residual-output init std / sqrt(2 L), L = applications at r = mean
             layout = f.get('layout')
             apps = 2 * self.mean_recurrence + 2 if layout == 'cycle3' else 1 + 2 * self.mean_recurrence + self.coda
+            if f.get('full_cycles'):  # L71: r whole M1 M2 M3 passes + the coda
+                apps = 3 * self.mean_recurrence + 1
             with torch.no_grad():
                 for block in self.blocks:
                     block.self_attn.o_proj.weight.mul_(1 / math.sqrt(2 * apps))
@@ -209,7 +211,7 @@ class DotRecurrent(EmbeddingAnchor):
                 s = self._recur(s, e, pos, segments)
         # full_backprop (A') keeps every recurrence on the gradient path (up to 20 in Huginn's sequence): checkpoint
         # each recurrence so activations fit (same values and gradients, one extra forward per recurrence)
-        ckpt = self.f.get('full_backprop') and self.training and torch.is_grad_enabled()
+        ckpt = self.f.get('full_backprop') and not self.f.get('no_ckpt') and self.training and torch.is_grad_enabled()
         for _ in range(k):
             s = (checkpoint(self._recur, s, e, pos, segments, use_reentrant=False) if ckpt
                  else self._recur(s, e, pos, segments))
@@ -264,6 +266,12 @@ class DotCycle(DotRecurrent):
         # unshared coda after the head's translator: [T1 M1 T2 M2] cycle for 2 r + 1 applications -> T_out -> coda ->
         # DOT head FFN (2 r + 2 attention applications as before, no added parameters)
         self.cycle_coda = bool(f.get('cycle_coda'))
+        # L71 (user): full_cycles makes every depth end the same way. Each recurrence is one whole pass T1 M1 T2 M2 T3 M3,
+        # then T_out -> coda, i.e. 3 r + 1 attention applications. (Without it, the 2 r + 1 cycle applications end on
+        # M3, M2 or M1 depending on r.)
+        self.full_cycles = bool(f.get('full_cycles'))
+        if self.full_cycles and (self.cycle_coda or not self.coda):
+            raise ValueError('full_cycles needs the added coda and all three middles')
         self.middles = 2 if self.cycle_coda else 3
         self.head_index = self.middles
         self.translators = nn.ModuleList(Translator(config.d, f['t_ff'], bool(f.get('inject')),
@@ -304,6 +312,8 @@ class DotCycle(DotRecurrent):
             n, k = self.eval_mode.get('steps', self.mean_recurrence), 0
         total, frozen = 2 * (n + k) + 2 - (self.cycle_coda or self.coda), 2 * n  # cycle applications; the first 2 n
         # run without gradient (truncation); with a coda the last of Huginn's 2 r + 2 applications is the coda
+        if self.full_cycles:
+            total, frozen = 3 * (n + k), 3 * n
         if not (self.training and torch.is_grad_enabled()):
             frozen = total
         dt = x.device.type
@@ -312,7 +322,7 @@ class DotCycle(DotRecurrent):
         with torch.no_grad(), amp:
             for i in range(frozen):
                 s = self._app(i, s, e, pos, segments)
-        ckpt = self.f.get('full_backprop') and self.training and torch.is_grad_enabled()
+        ckpt = self.f.get('full_backprop') and not self.f.get('no_ckpt') and self.training and torch.is_grad_enabled()
         for i in range(frozen, total):
             s = checkpoint(self._app, i, s, e, pos, segments, use_reentrant=False) if ckpt else self._app(i, s, e, pos, segments)
         h = self._t(self.head_index, s, e)
@@ -396,7 +406,7 @@ class DotPair(DotRecurrent):
             for _ in range(n):
                 t = self._recur_delta(s, e, d, pos, segments)
                 s, d = t, t - s
-        ckpt = self.f.get('full_backprop') and self.training and torch.is_grad_enabled()
+        ckpt = self.f.get('full_backprop') and not self.f.get('no_ckpt') and self.training and torch.is_grad_enabled()
         for _ in range(k):
             t = (checkpoint(self._recur_delta, s, e, d, pos, segments, use_reentrant=False) if ckpt
                  else self._recur_delta(s, e, d, pos, segments))
