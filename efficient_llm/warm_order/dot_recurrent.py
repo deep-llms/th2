@@ -247,6 +247,8 @@ class DotRecurrent(EmbeddingAnchor):
             raise ValueError('skip is not defined for the recurrent DOT')
         pos = torch.arange(x.shape[1], device=x.device).expand_as(x)
         e = self.blocks[0](self.embed(x) * math.sqrt(self.c.d), pos, segments)
+        if getattr(self, 'pre_mlp', None) is not None:  # L84 analysis: extra e-side capacity, once per forward
+            e = e + self.pre_mlp(self.pre_norm(e))
         s = torch.zeros_like(e) if self.f.get('s0') == 'zero' else e  # L52 analysis: zero initial state (Huginn-like)
         a = self._anchors(e)
         if self.training and torch.is_grad_enabled():
@@ -464,6 +466,17 @@ class DotPair(DotRecurrent):
                     for block in self.core_extra:
                         block.self_attn.o_proj.weight.mul_(1 / math.sqrt(2 * apps))
                         block.mlp.down_proj.weight.mul_(1 / math.sqrt(2 * apps))
+        # L84 analysis (control for L80's MLP anchor): a SwiGLU MLP on the prelude output, e = e + MLP(n(e)), computed
+        # once per forward like the anchor; the translators stay linear we. Built last: every other tensor keeps its init
+        self.pre_mlp = None
+        if f.get('pre_mlp'):
+            if self.use_delta:
+                raise ValueError('pre_mlp is not combined with the delta translator')
+            self.pre_norm = RMSNorm(config.d)
+            self.pre_mlp = TMLP(config.d, config.d, f['pre_mlp'])
+            for module in self.pre_mlp.modules():
+                if isinstance(module, nn.Linear):
+                    nn.init.normal_(module.weight, std=.02)
         if self.t_mid is not None and (len(set(self.t_mid_at)) != len(self.t_mid_at)
                                        or not all(1 <= i < n_core for i in self.t_mid_at)):
             raise ValueError('t_mid_at must name distinct core layers after the first')
