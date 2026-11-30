@@ -397,10 +397,12 @@ class DotRecurrent(EmbeddingAnchor):
     def readout_hidden(self, h):
         return self.head_output_norm(h) if self.coda else super().readout_hidden(h)
 
-    def _distill_loss(self, x, path, r, j):
+    def _distill_loss(self, x, path, r, j, teacher=None):
         """L97 (user, 30 Nov: make more recurrences useful): self-distillation across depths. One forward at depth r
         with a tap after recurrence j < r; loss = CE(p_r) + lambda KL(stopgrad(p_r) || p_j), the coda and head applied
-        at both depths, chunked and checkpointed as token_losses. Full backprop only (every recurrence on the path)."""
+        at both depths, chunked and checkpointed as token_losses. Full backprop only (every recurrence on the path).
+        L102 (user, 30 Nov: train normally, then a short KL phase): teacher = (readout hidden of the scored tokens,
+        output weight) of a frozen model; the KL target is then the teacher's prediction and j may equal r."""
         segments = None
         pos = torch.arange(x.shape[1], device=x.device).expand_as(x)
         e = self.blocks[0](self.embed(x) * math.sqrt(self.c.d), pos, segments)
@@ -422,17 +424,22 @@ class DotRecurrent(EmbeddingAnchor):
         h_j = self.readout_hidden(self._out(s_j, e, pos, segments, a))[:, pre - 1:-1].reshape(-1, self.c.d)
         y = x[:, pre:].reshape(-1)
 
-        def ce_kl(ar, aj, weight, target):
+        th, tw = teacher if teacher is not None else (None, None)
+        if th is not None and th.shape != h_r.shape:
+            raise ValueError(f'teacher hidden {tuple(th.shape)} != student {tuple(h_r.shape)}')
+
+        def ce_kl(ar, aj, weight, target, tch=None):
             lr, lj = F.linear(ar, weight).float(), F.linear(aj, weight).float()
             ce = F.cross_entropy(lr, target, reduction='none')
-            tr = F.log_softmax(lr.detach(), -1)
+            tr = F.log_softmax(lr.detach() if tch is None else F.linear(tch, tw).float(), -1)
             kl = (tr.exp() * (tr - F.log_softmax(lj, -1))).sum(-1)
             return ce, kl
 
         ces, kls = [], []
         for start in range(0, len(y), 1024):
             c, k = checkpoint(ce_kl, h_r[start:start + 1024], h_j[start:start + 1024], self.embed.weight,
-                              y[start:start + 1024], use_reentrant=False)
+                              y[start:start + 1024], None if th is None else th[start:start + 1024],
+                              use_reentrant=False)
             ces.append(c)
             kls.append(k)
         self.last_distill = dict(r=r, j=j)

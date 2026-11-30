@@ -972,6 +972,11 @@ SPECS['huginn_c4_r1_lr07_d2048'] = dict(SPECS['huginn_c4_r1_lr14_d2048'], lr_sca
 # anchor (L88a) and the working one-layer 4096 anchor
 for _a in ('dotpair_rand_inj_mlp2k4k2k_si_coda_we_lr14', 'dotpair_rand_inj_mlp4096_si_coda_we_lr14'):
     SPECS[_a.replace('_we_', '_we_anorm_')] = dict(SPECS[_a], dotrec=dict(SPECS[_a]['dotrec'], t_anorm=True))
+# L101 (30 Nov, idea 5: combine the best components): the best native d768 anchor (MLP-4096 with a normed anchor) plus
+# the L97 self-distillation (lambda 0.5), so the best native quality and the best low-r quality in one model
+SPECS['dotpair_rand_inj_mlp4096_si_coda_we_anorm_sd05_lr14'] = dict(
+    SPECS['dotpair_rand_inj_mlp4096_si_coda_we_anorm_lr14'],
+    dotrec=dict(SPECS['dotpair_rand_inj_mlp4096_si_coda_we_anorm_lr14']['dotrec'], distill=.5))
 
 # L34: the 4x-token versions of the B200 batch (built from the registered 1x specs; only the step count changes)
 SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
@@ -1029,7 +1034,7 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'dotpair_rand_inj_lin_si_coda_sres_p05_lr14', 'dotpair_rand_inj_lin_si_coda_sres_g05_lr14',
     'dotpair_rand_inj_lin_si_coda_we_dlearn_lr14', 'dotpair_rand_inj_lin_si_coda_we_dsin_lr14',
     'dotpair_rand_inj_lin_si_coda_we_dsinp_lr14', 'dotpair_rand_inj_lin_si_coda_we_dlearnfilm_lr14',
-    'dotpair_rand_inj_lin_si_coda_we_sd05_lr14',
+    'dotpair_rand_inj_lin_si_coda_we_sd05_lr14', 'dotpair_rand_inj_mlp4096_si_coda_we_anorm_sd05_lr14',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10_d1536',
     'huginn_p2c4c2_r1_lr28', 'huginn_p2c4c2_r1_lr20_d1536',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr05_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr07_d1536',
@@ -1090,7 +1095,7 @@ for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr05_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr07_d1536',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d1536',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10', 'dotpair_c4_r1_inj_lin_si_coda_we_lr035_d2048',
-           'dotpair_c4_r1_inj_lin_si_coda_we_lr025_d2048',
+           'dotpair_c4_r1_inj_lin_si_coda_we_lr025_d2048', 'dotpair_rand_inj_mlp4096_si_coda_we_anorm_sd05_lr14',
            'dotpair_rand_inj_mlp4096_si_coda_we_lr05_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr05_d1536',
     'dotpair_rand_inj_mlp8192_si_coda_we_lr10_d1536', 'dotpair_rand_inj_lin_si_coda_we_lr07_d1536',
            'dotpair_rand_inj_mlp4096x2_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp4k8k4k_si_coda_we_lr07_d1536',
@@ -1098,6 +1103,11 @@ for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc
            'dotpair_rand_inj_mlp4096_si_coda_we_lr10_d1536',
            'dotpair_c4_r1_inj_lin_si_coda_we_lr10', 'dotpair_c4_r1_inj_lin_si_coda_we_lr10_d1536'):
     SPECS[f'{_a}_4x'] = dict(SPECS[f'{_a}_4x'], dotrec=dict(SPECS[f'{_a}_4x']['dotrec'], no_ckpt=True))
+# L102 (user, 30 Nov: train normally, then a short KL phase for faster inference at the old quality): runs continued
+# from a finished we run by scripts/depth_distill_finetune.py; the same model, registered so every tool loads them
+for _tag in ('ftkl', 'ftce'):
+    SPECS[f'dotpair_rand_inj_lin_si_coda_we_lr14_{_tag}_4x'] = dict(
+        SPECS['dotpair_rand_inj_lin_si_coda_we_lr14_4x'], ft_of='dotpair_rand_inj_lin_si_coda_we_lr14_4x')
 ALL_ARMS = tuple(SPECS)
 
 
