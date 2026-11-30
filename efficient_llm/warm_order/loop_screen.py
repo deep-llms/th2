@@ -964,6 +964,10 @@ SPECS['huginn_p2c4c2_r1_lr20'] = dict(SPECS['huginn_p2c4c2_r1_lr28'], lr_scale=2
 SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr035_d2048'] = dict(
     SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr05_d2048'], lr_scale=.35)
 SPECS['huginn_c4_r1_lr10_d2048'] = dict(SPECS['huginn_c4_r1_lr14_d2048'], lr_scale=1.0)
+# L87b (only if L87 ends at an edge): one more step down per side
+SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr025_d2048'] = dict(
+    SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr05_d2048'], lr_scale=.25)
+SPECS['huginn_c4_r1_lr07_d2048'] = dict(SPECS['huginn_c4_r1_lr14_d2048'], lr_scale=.7)
 # L95 (user, 30 Nov): the we MLP anchor bounded, norm_a(MLP(n(e))) (RMSNorm, learned gain), for the collapsed 3-layer
 # anchor (L88a) and the working one-layer 4096 anchor
 for _a in ('dotpair_rand_inj_mlp2k4k2k_si_coda_we_lr14', 'dotpair_rand_inj_mlp4096_si_coda_we_lr14'):
@@ -1034,6 +1038,7 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d1536', 'huginn_p2c4c2_r1_lr07_d1536',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10', 'huginn_p2c4c2_r1_lr20',
     'dotpair_c4_r1_inj_lin_si_coda_we_lr035_d2048', 'huginn_c4_r1_lr10_d2048',
+    'dotpair_c4_r1_inj_lin_si_coda_we_lr025_d2048', 'huginn_c4_r1_lr07_d2048',
     # L93
     'huginn_r8k2_lr28', 'huginn_r8k2_lr28_fullbp', 'dotpair_rand_inj_lin_si_coda_we_r8k2_lr14',
     'dotpair_rand_inj_lin_si_coda_we_r8k2_tbp_lr14',
@@ -1085,6 +1090,7 @@ for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr05_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr07_d1536',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d1536',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10', 'dotpair_c4_r1_inj_lin_si_coda_we_lr035_d2048',
+           'dotpair_c4_r1_inj_lin_si_coda_we_lr025_d2048',
            'dotpair_rand_inj_mlp4096_si_coda_we_lr05_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr05_d1536',
     'dotpair_rand_inj_mlp8192_si_coda_we_lr10_d1536', 'dotpair_rand_inj_lin_si_coda_we_lr07_d1536',
            'dotpair_rand_inj_mlp4096x2_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp4k8k4k_si_coda_we_lr07_d1536',
