@@ -947,6 +947,14 @@ for _lr, _tag in ((.5, '05'), (.7, '07')):
         SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10_d1536'], lr_scale=_lr)
 for _lr, _tag in ((1.4, '14'), (2.8, '28')):
     SPECS[f'huginn_p2c4c2_r1_lr{_tag}_d1536'] = dict(SPECS['huginn_p2c4c2_r1_lr20_d1536'], lr_scale=_lr)
+# L98c (30 Nov, only if L98b ends at an edge): one more LR step for the d1536 (2, 4, 2): DOT x0.35, Huginn x1.0
+SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d1536'] = dict(
+    SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10_d1536'], lr_scale=.35)
+SPECS['huginn_p2c4c2_r1_lr10_d1536'] = dict(SPECS['huginn_p2c4c2_r1_lr20_d1536'], lr_scale=1.0)
+# L98b ended with both sides at their lowest LR (Huginn x1.4 on both seeds, DOT x0.5 on seed 0): two more steps each
+SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d1536'] = dict(
+    SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10_d1536'], lr_scale=.25)
+SPECS['huginn_p2c4c2_r1_lr07_d1536'] = dict(SPECS['huginn_p2c4c2_r1_lr20_d1536'], lr_scale=.7)
 # L95 (user, 30 Nov): the we MLP anchor bounded, norm_a(MLP(n(e))) (RMSNorm, learned gain), for the collapsed 3-layer
 # anchor (L88a) and the working one-layer 4096 anchor
 for _a in ('dotpair_rand_inj_mlp2k4k2k_si_coda_we_lr14', 'dotpair_rand_inj_mlp4096_si_coda_we_lr14'):
@@ -1013,6 +1021,8 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_p2c4c2_r1_lr28', 'huginn_p2c4c2_r1_lr20_d1536',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr05_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr07_d1536',
     'huginn_p2c4c2_r1_lr14_d1536', 'huginn_p2c4c2_r1_lr28_d1536',
+    'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d1536', 'huginn_p2c4c2_r1_lr10_d1536',
+    'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d1536', 'huginn_p2c4c2_r1_lr07_d1536',
     # L93
     'huginn_r8k2_lr28', 'huginn_r8k2_lr28_fullbp', 'dotpair_rand_inj_lin_si_coda_we_r8k2_lr14',
     'dotpair_rand_inj_lin_si_coda_we_r8k2_tbp_lr14',
@@ -1062,6 +1072,7 @@ for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc
            'dotpair_rand_inj_lin_si_coda_we_dlearnfilm_lr14', 'dotpair_rand_inj_lin_si_coda_we_sd05_lr14',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10_d1536',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr05_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr07_d1536',
+           'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d1536',
            'dotpair_rand_inj_mlp4096_si_coda_we_lr05_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr05_d1536',
     'dotpair_rand_inj_mlp8192_si_coda_we_lr10_d1536', 'dotpair_rand_inj_lin_si_coda_we_lr07_d1536',
            'dotpair_rand_inj_mlp4096x2_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp4k8k4k_si_coda_we_lr07_d1536',
