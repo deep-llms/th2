@@ -40,6 +40,46 @@ class TMLP(nn.Module):
         return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
 
 
+PREV_FORMS = ('sprev', 'cat_pre', 'cat_post', 'sres')
+
+
+class DepthSignal(nn.Module):
+    """L96 (user, 30 Nov ablation): a signal c(i) of the recurrence index i (1-based) for the loop translator, zero at
+    init so the arm starts as its base arm:
+      learn        a learned table (rmax rows; i > rmax uses the last row)
+      sincos       fixed sinusoidal features of i (width out) times a learned per-channel scale (zero init)
+      sincos_proj  fixed sinusoidal features of i (width 64) through a learned linear map (zero init)
+    out = d (added inside T) or 2 d (FiLM gamma, beta after T)."""
+    def __init__(self, out, form, rmax=32, width=64):
+        super().__init__()
+        self.form, self.rmax = form, rmax
+        if form == 'learn':
+            self.table = nn.Parameter(torch.zeros(rmax, out))
+        elif form == 'sincos':
+            self.scale = nn.Parameter(torch.zeros(out))
+            self.register_buffer('pe', self.sinusoid(rmax * 4, out), persistent=False)
+        elif form == 'sincos_proj':
+            self.proj = nn.Linear(width, out, bias=False)
+            nn.init.zeros_(self.proj.weight)
+            self.register_buffer('pe', self.sinusoid(rmax * 4, width), persistent=False)
+        else:
+            raise ValueError(f'depth signal form {form}')
+
+    @staticmethod
+    def sinusoid(n, width):
+        i = torch.arange(1, n + 1, dtype=torch.float32)[:, None]
+        f = torch.exp(-math.log(10000.) * torch.arange(0, width, 2, dtype=torch.float32) / width)
+        pe = torch.zeros(n, width)
+        pe[:, 0::2], pe[:, 1::2] = torch.sin(i * f), torch.cos(i * f)
+        return pe
+
+    def forward(self, i):
+        if self.form == 'learn':
+            return self.table[min(i, self.rmax) - 1]
+        pe = self.pe[min(i, len(self.pe)) - 1]
+        return self.scale * pe if self.form == 'sincos' else self.proj(pe)
+
+
 class TMLP2(nn.Module):
     """L32: SwiGLU MLP with two hidden layers d_in -> f -> f -> d (a deeper translator at equal parameters)."""
     def __init__(self, d_in, d, f):
@@ -74,7 +114,7 @@ class Translator(nn.Module):
     logit, init 3 -> 0.95): the translator learns how far to pull the state back toward the anchor each time.
     delta (L33 idea 3): the MLP also sees n(delta), delta = the change the previous module made to the state."""
     def __init__(self, d, f, inject, mlp, hidden=1, anchor_gate=False, delta=False, linear=False, gate=False, conv=0,
-                 raw=False, form=None, widths=None):
+                 raw=False, form=None, widths=None, anorm=False, prev_w=1., group_w=1.):
         super().__init__()
         # L62 (user): simpler forms of the linear translator, to see which part of norm_out(s + W [n(s); n(e)]) matters:
         #   nores    norm_out(W [n(s); n(e)])          no residual
@@ -86,9 +126,25 @@ class Translator(nn.Module):
         # L64: weraw = norm_out(s + W e) (as we, without normalising e)
         # L78 (user): the we anchor may be a SwiGLU MLP of n(e) (t='mlp', t_ff, t_hidden), since it is computed once per
         # forward: norm_out(s + MLP(n(e)))
-        if form is not None and (form not in ('nores', 'rawn', 'addn', 'normadd', 'plus_e', 'we', 'weraw')
-                                 or not (mlp and inject) or (not linear and form != 'we')):
+        # L94 (user, 30 Nov): the injected source is the previous state p = s_prev (the state entering the previous loop
+        # boundary; e at the first boundary, where there is none) instead of, or with, e:
+        #   sprev     norm_out(s + W n(p))
+        #   cat_pre   norm_out(s + W [n(e); n(p)])       (each normalised, then concatenated)
+        #   cat_post  norm_out(s + W n([e; p]))          (one norm over the concatenation)
+        #   sres      norm_out(s + g (a p + W n(e)))     (user's correction: W sees e; a = prev_w, g = group_w, both 1
+        #             by default; L94b: a = 0.5, or g = 0.5)
+        # W may be a SwiGLU MLP (t='mlp'); it is recomputed at every boundary (p changes), unlike the cached we anchor
+        if form is not None and (form not in ('nores', 'rawn', 'addn', 'normadd', 'plus_e', 'we', 'weraw', *PREV_FORMS)
+                                 or not (mlp and inject) or (not linear and form not in ('we', *PREV_FORMS))):
             raise ValueError('form applies to the linear injected translator only (we also to an MLP anchor)')
+        # L95 (user, 30 Nov): anorm bounds the we anchor, norm_a(A(n(e))) (RMSNorm, learned gain from 1), so a deep
+        # anchor cannot outgrow the state (L88a: the 3-layer anchor reached about 1e10 x the state)
+        self.anorm = bool(anorm)
+        self.prev_w, self.group_w = float(prev_w), float(group_w)
+        if (self.prev_w, self.group_w) != (1., 1.) and form != 'sres':
+            raise ValueError('prev_w / group_w weight the sres form only')
+        if self.anorm and form != 'we':
+            raise ValueError('anorm is defined for the we anchor')
         # L51 analysis: raw = Huginn's adapter form W [s, e] (no input norms, no residual, no output norm)
         self.raw = bool(raw)
         if self.raw and not (linear and inject and not gate and not conv and not anchor_gate and not delta):
@@ -116,8 +172,10 @@ class Translator(nn.Module):
                 self.norm_d = RMSNorm(d)
             d_in = d * (1 + bool(inject) + self.use_delta)
             # L37 ablation: linear translator norm_out(s + W [n(s), n(e)]), i.e. Huginn's linear concat adapter in T's place
-            if form in ('we', 'weraw'):
-                d_in = d  # the linear map sees only the anchor
+            if form in ('we', 'weraw', 'sprev', 'sres'):
+                d_in = d  # the linear map sees only the anchor (we, sres) or the previous state (sprev)
+            if form == 'cat_post':
+                self.norm_cat = RMSNorm(2 * d)
             if widths:  # L88: an explicit stack of hidden widths (the we anchor only)
                 if form != 'we' or linear:
                     raise ValueError('hidden widths are defined for the we MLP anchor')
@@ -127,15 +185,32 @@ class Translator(nn.Module):
             if self.anchor_gate:
                 self.gate_logit = nn.Parameter(torch.full((d,), 3.))
         self.norm_out = RMSNorm(d)
+        if self.anorm:
+            self.norm_a = RMSNorm(d)
 
     def anchor(self, e):
         """The we / weraw anchor term W n(e) (W e): it depends on e only, so a recurrent model computes it once per
         forward and passes it to every recurrence (speed, user 29 Nov; identical values)."""
-        return self.mlp(self.norm_e(e)) if self.form == 'we' else self.mlp(e)
+        if self.form == 'we':
+            a = self.mlp(self.norm_e(e))
+            return self.norm_a(a) if self.anorm else a
+        return self.mlp(e)
 
-    def forward(self, s, e, code=None, delta=None, anchor=None):
+    def forward(self, s, e, code=None, delta=None, anchor=None, prev=None):
         if anchor is not None and self.form not in ('we', 'weraw'):
             raise ValueError('a precomputed anchor exists only for the we / weraw forms')
+        if (prev is not None) != (self.form in PREV_FORMS):
+            raise ValueError('prev (the previous state) is given exactly to the previous-state forms')
+        if self.form in PREV_FORMS:
+            if code is not None:
+                raise ValueError('the previous-state forms are defined without recipient codes')
+            if self.form == 'sprev':
+                return self.norm_out(s + self.mlp(self.norm_in(prev)))
+            if self.form == 'sres':
+                return self.norm_out(s + self.group_w * (self.prev_w * prev + self.mlp(self.norm_e(e))))
+            if self.form == 'cat_pre':
+                return self.norm_out(s + self.mlp(torch.cat([self.norm_e(e), self.norm_in(prev)], -1)))
+            return self.norm_out(s + self.mlp(self.norm_cat(torch.cat([e, prev], -1))))
         if self.form is not None:
             if code is not None:
                 raise ValueError('the simplified forms are defined without recipient codes')
@@ -205,7 +280,8 @@ class DotRecurrent(EmbeddingAnchor):
         if f.get('scaled_init'):  # L31: GPT-2 style residual-output init std / sqrt(2 L), L = applications at r = mean
             layout = f.get('layout')
             apps = (2 * self.mean_recurrence + 2 if layout == 'cycle3'
-                    else 1 + f.get('core_layers', 2) * self.mean_recurrence + self.coda)
+                    else f.get('prelude_layers', 1) + f.get('core_layers', 2) * self.mean_recurrence
+                    + self.coda * f.get('coda_layers', 1))
             if f.get('full_cycles'):  # L71: r whole M1 M2 M3 passes + the coda
                 apps = 3 * self.mean_recurrence + 1
             with torch.no_grad():
@@ -251,6 +327,11 @@ class DotRecurrent(EmbeddingAnchor):
         cap = int(os.environ.get('DOT_NO_CKPT_MAX', '0'))
         return bool(cap) and k > cap
 
+    def _depth(self, i):
+        """L96: () for every arm without a depth signal (unchanged calls), else (c(i),) for recurrence i (1-based)."""
+        ds = getattr(self, 'depth_signal', None)
+        return () if ds is None else (ds(i),)
+
     def _anchors(self, e):
         """W n(e) of every translator, computed once per forward when T is the we / weraw form: e is the same in every
         recurrence, so each recurrence would recompute the same product (identical values; gradients reach W and e
@@ -268,6 +349,8 @@ class DotRecurrent(EmbeddingAnchor):
             raise ValueError('skip is not defined for the recurrent DOT')
         pos = torch.arange(x.shape[1], device=x.device).expand_as(x)
         e = self.blocks[0](self.embed(x) * math.sqrt(self.c.d), pos, segments)
+        for block in getattr(self, 'prelude_extra', ()):  # L98: a 2-layer prelude (Huginn's (2, 4, 2))
+            e = block(e, pos, segments)
         if getattr(self, 'pre_mlp', None) is not None:  # L84 analysis: extra e-side capacity, once per forward
             e = e + self.pre_mlp(self.pre_norm(e))
         s = torch.zeros_like(e) if self.f.get('s0') == 'zero' else e  # L52 analysis: zero initial state (Huginn-like)
@@ -281,21 +364,27 @@ class DotRecurrent(EmbeddingAnchor):
         amp = (torch.autocast(dt, dtype=torch.get_autocast_dtype(dt), cache_enabled=False)
                if torch.is_autocast_enabled(dt) else nullcontext())
         with torch.no_grad(), amp:
-            for _ in range(n):
-                s = self._recur(s, e, pos, segments, a)
+            for i in range(n):
+                s = self._recur(s, e, pos, segments, a, *self._depth(i + 1))
         # full_backprop (A') keeps every recurrence on the gradient path (up to 20 in Huginn's sequence): checkpoint
         # each recurrence so activations fit (same values and gradients, one extra forward per recurrence)
         ckpt = self.f.get('full_backprop') and self.training and torch.is_grad_enabled() and self._checkpoint(k)
-        for _ in range(k):
-            s = (checkpoint(self._recur, s, e, pos, segments, a, use_reentrant=False) if ckpt
-                 else self._recur(s, e, pos, segments, a))
+        for j in range(k):
+            dsig = self._depth(n + j + 1)  # L96: the depth signal is an explicit argument (checkpoint recomputes)
+            s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False) if ckpt
+                 else self._recur(s, e, pos, segments, a, *dsig))
         return self._out(s, e, pos, segments, a)
 
     def _out(self, s, e, pos, segments, a=None):
         if segments is not None and self.f.get('t_conv'):
             raise NotImplementedError('the token-mixing translator assumes single-document rows (segments=None)')
         h = self._tx(1, s, e, a) if self.final_t else s  # the head's translator (L35: optionally none)
-        return self.blocks[3](h, pos, segments) if self.coda else h
+        if not self.coda:
+            return h
+        h = self.blocks[3](h, pos, segments)
+        for block in getattr(self, 'coda_extra', ()):  # L98: a 2-layer coda
+            h = block(h, pos, segments)
+        return h
 
     def _tx(self, j, s, e, a=None):
         """Translator for recipient j (0: the core, 1: the head / coda). L56: one shared T plus a recipient code."""
@@ -308,8 +397,57 @@ class DotRecurrent(EmbeddingAnchor):
     def readout_hidden(self, h):
         return self.head_output_norm(h) if self.coda else super().readout_hidden(h)
 
+    def _distill_loss(self, x, path, r, j):
+        """L97 (user, 30 Nov: make more recurrences useful): self-distillation across depths. One forward at depth r
+        with a tap after recurrence j < r; loss = CE(p_r) + lambda KL(stopgrad(p_r) || p_j), the coda and head applied
+        at both depths, chunked and checkpointed as token_losses. Full backprop only (every recurrence on the path)."""
+        segments = None
+        pos = torch.arange(x.shape[1], device=x.device).expand_as(x)
+        e = self.blocks[0](self.embed(x) * math.sqrt(self.c.d), pos, segments)
+        for block in getattr(self, 'prelude_extra', ()):  # L98: a 2-layer prelude (Huginn's (2, 4, 2))
+            e = block(e, pos, segments)
+        if getattr(self, 'pre_mlp', None) is not None:
+            e = e + self.pre_mlp(self.pre_norm(e))
+        s, a = e, self._anchors(e)
+        ckpt = self._checkpoint(r)
+        s_j = None
+        for i in range(1, r + 1):
+            dsig = self._depth(i)
+            s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False) if ckpt
+                 else self._recur(s, e, pos, segments, a, *dsig))
+            if i == j:
+                s_j = s
+        pre = self.c.prefix
+        h_r = self.readout_hidden(self._out(s, e, pos, segments, a))[:, pre - 1:-1].reshape(-1, self.c.d)
+        h_j = self.readout_hidden(self._out(s_j, e, pos, segments, a))[:, pre - 1:-1].reshape(-1, self.c.d)
+        y = x[:, pre:].reshape(-1)
+
+        def ce_kl(ar, aj, weight, target):
+            lr, lj = F.linear(ar, weight).float(), F.linear(aj, weight).float()
+            ce = F.cross_entropy(lr, target, reduction='none')
+            tr = F.log_softmax(lr.detach(), -1)
+            kl = (tr.exp() * (tr - F.log_softmax(lj, -1))).sum(-1)
+            return ce, kl
+
+        ces, kls = [], []
+        for start in range(0, len(y), 1024):
+            c, k = checkpoint(ce_kl, h_r[start:start + 1024], h_j[start:start + 1024], self.embed.weight,
+                              y[start:start + 1024], use_reentrant=False)
+            ces.append(c)
+            kls.append(k)
+        self.last_distill = dict(r=r, j=j)
+        return torch.cat(ces).mean() + float(self.f['distill']) * torch.cat(kls).mean()
+
     def train_loss(self, x, path, step, total):
         n, k = self.sample_steps(step)
+        if self.f.get('distill'):  # L97: a tap at a uniform j in [1, r - 1] (seeded by the step); r = 1 is plain
+            r = int(n + k)
+            if not self.f.get('full_backprop'):
+                raise ValueError('self-distillation is defined with full backprop')
+            if r >= 2:
+                import numpy as np
+                j = int(np.random.default_rng((20261130, step)).integers(1, r))
+                return self._distill_loss(x, path, r, j)
         # full_backprop (descriptive arm A'): the same depth sequence, gradients through every recurrence. Without it
         # and without injection, a step with n > 0 detaches the state from the prelude (B0 gets no gradient then).
         self.train_steps = (0, n + k) if self.f.get('full_backprop') else (n, k)
@@ -422,7 +560,9 @@ class DotPair(DotRecurrent):
                                                     anchor_gate=f.get('anchor_gate'), delta=f.get('delta'),
                                                     linear=f['t'] in ('linear', 'adapter'), gate=f['t'] == 'gate',
                                                     conv=f.get('t_conv', 0), raw=f['t'] == 'adapter',
-                                                    form=f.get('t_form'), widths=f.get('t_widths'))
+                                                    form=f.get('t_form'), widths=f.get('t_widths'),
+                                                    anorm=bool(f.get('t_anorm')), prev_w=f.get('t_prev_w', 1.),
+                                                    group_w=f.get('t_group_w', 1.))
                                          for _ in range(2))  # recipients: the core pair, the head
         for module in self.translators.modules():
             if isinstance(module, nn.Linear):
@@ -482,7 +622,7 @@ class DotPair(DotRecurrent):
                 if isinstance(module, (nn.Linear, nn.Embedding)):
                     nn.init.normal_(module.weight, std=.02)
             if f.get('scaled_init'):
-                apps = 1 + n_core * self.mean_recurrence + self.coda
+                apps = f.get('prelude_layers', 1) + n_core * self.mean_recurrence + self.coda * f.get('coda_layers', 1)
                 with torch.no_grad():
                     for block in self.core_extra:
                         block.self_attn.o_proj.weight.mul_(1 / math.sqrt(2 * apps))
@@ -501,6 +641,37 @@ class DotPair(DotRecurrent):
         if self.t_mid is not None and (len(set(self.t_mid_at)) != len(self.t_mid_at)
                                        or not all(1 <= i < n_core for i in self.t_mid_at)):
             raise ValueError('t_mid_at must name distinct core layers after the first')
+        # L98 (user, 30 Nov): Huginn's real (2, 4, 2) layout: prelude_layers / coda_layers blocks (B0 / B3 plus extras),
+        # built after every base tensor (same std 0.02 init and scaled init as the core extras)
+        n_pre, n_coda = f.get('prelude_layers', 1), f.get('coda_layers', 1)
+        self.prelude_extra, self.coda_extra = nn.ModuleList(), nn.ModuleList()
+        if n_pre > 1 or n_coda > 1:
+            if self.use_delta or f.get('t_form') in PREV_FORMS or not self.coda or f.get('layout') != 'pair':
+                raise ValueError('extra prelude / coda layers are defined for the base pair layout with a coda')
+            from efficient_llm.dot_pool.model import Block, Config as BlockConfig
+            bc = BlockConfig(d=config.d, heads=config.heads, kv_heads=config.kv_heads, head_dim=config.head_dim,
+                             ff=config.ff)
+            self.prelude_extra = nn.ModuleList(Block(bc, True) for _ in range(n_pre - 1))
+            self.coda_extra = nn.ModuleList(Block(bc, True) for _ in range(n_coda - 1))
+            for module in (*self.prelude_extra.modules(), *self.coda_extra.modules()):
+                if isinstance(module, (nn.Linear, nn.Embedding)):
+                    nn.init.normal_(module.weight, std=.02)
+            if f.get('scaled_init'):
+                apps = n_pre + n_core * self.mean_recurrence + n_coda
+                with torch.no_grad():
+                    for block in (*self.prelude_extra, *self.coda_extra):
+                        block.self_attn.o_proj.weight.mul_(1 / math.sqrt(2 * apps))
+                        block.mlp.down_proj.weight.mul_(1 / math.sqrt(2 * apps))
+        # L96: the depth signal, built last (every other tensor keeps the base arm's init; zero init)
+        self.depth_signal = None
+        if f.get('t_depth'):
+            if f.get('t_form') != 'we' or self.t_mid is not None or self.use_delta or f.get('t_depth_pos') not in ('add', 'film'):
+                raise ValueError('the depth signal is defined for the we pair layout, added in T or as FiLM after T')
+            self.depth_signal = DepthSignal(config.d * (2 if f['t_depth_pos'] == 'film' else 1), f['t_depth'])
+        if f.get('t_form') in PREV_FORMS and (not self.coda or not self.final_t or self.t_mid is not None or n_core != 2
+                                              or self.use_delta or self.pre_mlp is not None or self.pair_codes is not None
+                                              or f.get('s0') or f.get('layout') != 'pair'):
+            raise ValueError('the previous-state translators are defined for the base pair layout (coda, final T)')
 
     def _mids(self):
         return () if self.t_mid is None else (self.t_mid, *self.t_mid_more)
@@ -509,8 +680,14 @@ class DotPair(DotRecurrent):
         a = super()._anchors(e)  # the mid translators' anchors too, once per forward (we / weraw)
         return a if a is None else a + tuple(t.anchor(e) for t in self._mids())
 
-    def _recur(self, s, e, pos, segments, a=None):
-        h = self._tx(0, s, e, a)
+    def _recur(self, s, e, pos, segments, a=None, dsig=None):
+        if dsig is None:
+            h = self._tx(0, s, e, a)
+        elif self.f['t_depth_pos'] == 'add':  # L96: norm_out(s + W n(e) + c(i)), c added to the loop T's anchor
+            h = self.translators[0](s, e, anchor=(self.translators[0].anchor(e) if a is None else a[0]) + dsig.to(s.dtype))
+        else:  # 'film': T(s, e) * (1 + gamma(i)) + beta(i)
+            g, b = dsig.to(s.dtype).chunk(2, -1)
+            h = self._tx(0, s, e, a) * (1 + g) + b
         mids = dict(zip(self.t_mid_at, range(len(self._mids()))))
         for i, block in enumerate((self.blocks[1], self.blocks[2], *self.core_extra)):
             if i in mids:
@@ -522,7 +699,36 @@ class DotPair(DotRecurrent):
     def _recur_delta(self, s, e, d, pos, segments):
         return self.blocks[2](self.blocks[1](self.translators[0](s, e, delta=d), pos, segments), pos, segments)
 
+    def _recur_prev(self, s, p, e, pos, segments):
+        return self.blocks[2](self.blocks[1](self.translators[0](s, e, prev=p), pos, segments), pos, segments)
+
+    def _hidden_prev(self, x, segments):
+        """L94: the recurrence carries (s, p), p = the state entering the previous loop boundary (e before any).
+        Boundary i sees s = s_(i-1) and p = s_(i-2) (s_0 = e, s_(-1) := e); the coda T sees s_r and s_(r-1)."""
+        pos = torch.arange(x.shape[1], device=x.device).expand_as(x)
+        e = self.blocks[0](self.embed(x) * math.sqrt(self.c.d), pos, segments)
+        s, p = e, e
+        if self.training and torch.is_grad_enabled():
+            n, k = self.train_steps if self.train_steps is not None else self.sample_steps(0)
+        else:
+            n, k = self.eval_mode.get('steps', self.mean_recurrence), 0
+        dt = x.device.type
+        amp = (torch.autocast(dt, dtype=torch.get_autocast_dtype(dt), cache_enabled=False)
+               if torch.is_autocast_enabled(dt) else nullcontext())
+        with torch.no_grad(), amp:
+            for _ in range(n):
+                s, p = self._recur_prev(s, p, e, pos, segments), s
+        ckpt = self.f.get('full_backprop') and self.training and torch.is_grad_enabled() and self._checkpoint(k)
+        for _ in range(k):
+            s, p = (checkpoint(self._recur_prev, s, p, e, pos, segments, use_reentrant=False) if ckpt
+                    else self._recur_prev(s, p, e, pos, segments)), s
+        return self.blocks[3](self.translators[-1](s, e, prev=p), pos, segments)
+
     def hidden(self, x, path=None, *, skip=None, segments=None, **kwargs):
+        if self.f.get('t_form') in PREV_FORMS:
+            if skip is not None:
+                raise ValueError('skip is not defined for the recurrent DOT')
+            return self._hidden_prev(x, segments)
         if not self.use_delta:
             return super().hidden(x, path, skip=skip, segments=segments, **kwargs)
         if skip is not None:

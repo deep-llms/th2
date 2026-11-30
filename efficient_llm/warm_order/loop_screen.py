@@ -910,6 +910,41 @@ SPECS['dotpair_rand_inj_lin_si_coda_we_r8k2_lr14'] = dict(_W3, dotrec=dict(_W3['
 SPECS['dotpair_rand_inj_lin_si_coda_we_r8k2_tbp_lr14'] = dict(
     _W3, dotrec=dict(_W3['dotrec'], mean_recurrence=8, backprop=2, full_backprop=False))
 
+# L94 (user, 30 Nov): the previous state p (the state entering the previous loop boundary; e at the first) as the
+# injected source, linear W, d768 4x at the we LR (x1.4): replace e (sprev), concatenate with e (cat_pre: norms before
+# the concat; cat_post: one norm after), and the residual form norm(s + p + W n(p)) (sres)
+for _form, _tag in (('sprev', 'sprev'), ('cat_pre', 'catpre'), ('cat_post', 'catpost'), ('sres', 'sres')):
+    SPECS[f'dotpair_rand_inj_lin_si_coda_{_tag}_lr14'] = dict(_W3, dotrec=dict(_W3['dotrec'], t_form=_form))
+# L94b (user, 30 Nov): sres corrected to norm(s + p + W n(e)) (above); down-weighted: the previous state (0.5 p) or the
+# whole group (0.5 (p + W n(e)))
+SPECS['dotpair_rand_inj_lin_si_coda_sres_p05_lr14'] = dict(
+    _W3, dotrec=dict(_W3['dotrec'], t_form='sres', t_prev_w=.5))
+SPECS['dotpair_rand_inj_lin_si_coda_sres_g05_lr14'] = dict(
+    _W3, dotrec=dict(_W3['dotrec'], t_form='sres', t_group_w=.5))
+# L96 (user, 30 Nov ablation: does the loop T need to know the recurrence index?): a depth signal c(i), zero init, for
+# the loop translator of the we DOT: a learned table, fixed sincos with a learned scale, or sincos through a learned map,
+# added inside T (norm_out(s + W n(e) + c(i))); and the learned table as FiLM after T
+for _form, _pos, _tag in (('learn', 'add', 'dlearn'), ('sincos', 'add', 'dsin'), ('sincos_proj', 'add', 'dsinp'),
+                          ('learn', 'film', 'dlearnfilm')):
+    SPECS[f'dotpair_rand_inj_lin_si_coda_we_{_tag}_lr14'] = dict(
+        _W3, dotrec=dict(_W3['dotrec'], t_depth=_form, t_depth_pos=_pos))
+# L97 (user, 30 Nov: make more recurrences useful): self-distillation across depths for the we DOT, lambda 0.5
+SPECS['dotpair_rand_inj_lin_si_coda_we_sd05_lr14'] = dict(_W3, dotrec=dict(_W3['dotrec'], distill=.5))
+# L98 (user, 30 Nov): Huginn's real layout (prelude 2, core 4, coda 2) at r-mean 1, DOT (we T at the loop boundary,
+# full backprop) vs Huginn original (truncated k = 1), at the 4-core LRs (d768: DOT x1.4, Huginn x2.8; d1536: x1.0, x2.0)
+_C4 = SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14']
+SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14'] = dict(
+    _C4, dotrec=dict(_C4['dotrec'], prelude_layers=2, coda_layers=2))
+SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10_d1536'] = dict(
+    SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14'], lr_scale=1.0, config=D1536)
+SPECS['huginn_p2c4c2_r1_lr28'] = dict(SPECS['huginn_c4_r1_lr28'],
+                                      full=dict(SPECS['huginn_c4_r1_lr28']['full'], prelude=2, coda=2))
+SPECS['huginn_p2c4c2_r1_lr20_d1536'] = dict(SPECS['huginn_p2c4c2_r1_lr28'], lr_scale=2.0, config=D1536)
+# L95 (user, 30 Nov): the we MLP anchor bounded, norm_a(MLP(n(e))) (RMSNorm, learned gain), for the collapsed 3-layer
+# anchor (L88a) and the working one-layer 4096 anchor
+for _a in ('dotpair_rand_inj_mlp2k4k2k_si_coda_we_lr14', 'dotpair_rand_inj_mlp4096_si_coda_we_lr14'):
+    SPECS[_a.replace('_we_', '_we_anorm_')] = dict(SPECS[_a], dotrec=dict(SPECS[_a]['dotrec'], t_anorm=True))
+
 # L34: the 4x-token versions of the B200 batch (built from the registered 1x specs; only the step count changes)
 SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_r3_lr28', 'dotpair_rand_inj_t512_si_lr14', 'dotfull_rand_inj_t512_si_lr14', 'dotshared_rand_t512_si_lr14',
@@ -959,6 +994,16 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     # L79
     'dotpair_c4_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_tmid2_lr14',
     'dotpair_c4_r1_inj_lin_si_coda_we_tmid123_lr14', 'dotpair_c4_r1_inj_mlp2048_si_coda_we_lr14', 'huginn_c4_r1_lr28',
+    # L94, L95
+    'dotpair_rand_inj_lin_si_coda_sprev_lr14', 'dotpair_rand_inj_lin_si_coda_catpre_lr14',
+    'dotpair_rand_inj_lin_si_coda_catpost_lr14', 'dotpair_rand_inj_lin_si_coda_sres_lr14',
+    'dotpair_rand_inj_mlp2k4k2k_si_coda_we_anorm_lr14', 'dotpair_rand_inj_mlp4096_si_coda_we_anorm_lr14',
+    'dotpair_rand_inj_lin_si_coda_sres_p05_lr14', 'dotpair_rand_inj_lin_si_coda_sres_g05_lr14',
+    'dotpair_rand_inj_lin_si_coda_we_dlearn_lr14', 'dotpair_rand_inj_lin_si_coda_we_dsin_lr14',
+    'dotpair_rand_inj_lin_si_coda_we_dsinp_lr14', 'dotpair_rand_inj_lin_si_coda_we_dlearnfilm_lr14',
+    'dotpair_rand_inj_lin_si_coda_we_sd05_lr14',
+    'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10_d1536',
+    'huginn_p2c4c2_r1_lr28', 'huginn_p2c4c2_r1_lr20_d1536',
     # L93
     'huginn_r8k2_lr28', 'huginn_r8k2_lr28_fullbp', 'dotpair_rand_inj_lin_si_coda_we_r8k2_lr14',
     'dotpair_rand_inj_lin_si_coda_we_r8k2_tbp_lr14',
@@ -999,7 +1044,14 @@ for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc
            'dotpair_rand_inj_mlp4096_si_coda_we_r2_lr14', 'dotpair_c4_r1_inj_lin_si_coda_we_lr05_d2048',
            'dotpair_rand_inj_mlp2048x2_si_coda_we_lr14', 'dotpair_rand_inj_mlp2k4k2k_si_coda_we_lr14',
            'dotpair_rand_inj_lin_si_coda_we_lr025_d3072', 'dotpair_rand_inj_lin_si_coda_we_lr035_d3072',
-           'dotpair_rand_inj_lin_si_coda_we_r8k2_lr14',
+           'dotpair_rand_inj_lin_si_coda_we_r8k2_lr14', 'dotpair_rand_inj_lin_si_coda_sprev_lr14',
+           'dotpair_rand_inj_lin_si_coda_catpre_lr14', 'dotpair_rand_inj_lin_si_coda_catpost_lr14',
+           'dotpair_rand_inj_lin_si_coda_sres_lr14', 'dotpair_rand_inj_mlp2k4k2k_si_coda_we_anorm_lr14',
+           'dotpair_rand_inj_mlp4096_si_coda_we_anorm_lr14', 'dotpair_rand_inj_lin_si_coda_sres_p05_lr14',
+           'dotpair_rand_inj_lin_si_coda_sres_g05_lr14', 'dotpair_rand_inj_lin_si_coda_we_dlearn_lr14',
+           'dotpair_rand_inj_lin_si_coda_we_dsin_lr14', 'dotpair_rand_inj_lin_si_coda_we_dsinp_lr14',
+           'dotpair_rand_inj_lin_si_coda_we_dlearnfilm_lr14', 'dotpair_rand_inj_lin_si_coda_we_sd05_lr14',
+           'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10_d1536',
            'dotpair_rand_inj_mlp4096_si_coda_we_lr05_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr05_d1536',
     'dotpair_rand_inj_mlp8192_si_coda_we_lr10_d1536', 'dotpair_rand_inj_lin_si_coda_we_lr07_d1536',
            'dotpair_rand_inj_mlp4096x2_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp4k8k4k_si_coda_we_lr07_d1536',
@@ -1068,7 +1120,8 @@ def block_applications(arm, passes=3):
             return 3 * r + 1
         if spec['dotrec'].get('layout') == 'cycle3':
             return 2 * r + 2
-        return 1 + spec['dotrec'].get('core_layers', 2) * r + bool(spec['dotrec'].get('coda'))  # L79: core of n layers
+        f = spec['dotrec']  # L79: core of n layers; L98: prelude / coda of several layers
+        return f.get('prelude_layers', 1) + f.get('core_layers', 2) * r + bool(f.get('coda')) * f.get('coda_layers', 1)
     if spec.get('schedule'):
         return 4 if spec['schedule'] == 'dense' else spec.get('apps') or 2 * spec['depth'] + 1
     if spec.get('dot'):
