@@ -955,6 +955,15 @@ SPECS['huginn_p2c4c2_r1_lr10_d1536'] = dict(SPECS['huginn_p2c4c2_r1_lr20_d1536']
 SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d1536'] = dict(
     SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10_d1536'], lr_scale=.25)
 SPECS['huginn_p2c4c2_r1_lr07_d1536'] = dict(SPECS['huginn_p2c4c2_r1_lr20_d1536'], lr_scale=.7)
+# L99 (local, 30 Nov): one lower LR per side for the d768 (2, 4, 2), whose LRs were copied from the 4-core arms
+# (L98b showed the deeper layout needs a lower LR at d1536): DOT x1.0, Huginn x2.0
+SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10'] = dict(SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14'], lr_scale=1.0)
+SPECS['huginn_p2c4c2_r1_lr20'] = dict(SPECS['huginn_p2c4c2_r1_lr28'], lr_scale=2.0)
+# L87 shifted (30 Nov, before launch): the deeper layouts need lower LRs (L98b), so the d2048 4-core LRs move down one
+# step: DOT x0.35 / x0.5, Huginn x1.0 / x1.4
+SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr035_d2048'] = dict(
+    SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr05_d2048'], lr_scale=.35)
+SPECS['huginn_c4_r1_lr10_d2048'] = dict(SPECS['huginn_c4_r1_lr14_d2048'], lr_scale=1.0)
 # L95 (user, 30 Nov): the we MLP anchor bounded, norm_a(MLP(n(e))) (RMSNorm, learned gain), for the collapsed 3-layer
 # anchor (L88a) and the working one-layer 4096 anchor
 for _a in ('dotpair_rand_inj_mlp2k4k2k_si_coda_we_lr14', 'dotpair_rand_inj_mlp4096_si_coda_we_lr14'):
@@ -1023,6 +1032,8 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_p2c4c2_r1_lr14_d1536', 'huginn_p2c4c2_r1_lr28_d1536',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d1536', 'huginn_p2c4c2_r1_lr10_d1536',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d1536', 'huginn_p2c4c2_r1_lr07_d1536',
+    'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10', 'huginn_p2c4c2_r1_lr20',
+    'dotpair_c4_r1_inj_lin_si_coda_we_lr035_d2048', 'huginn_c4_r1_lr10_d2048',
     # L93
     'huginn_r8k2_lr28', 'huginn_r8k2_lr28_fullbp', 'dotpair_rand_inj_lin_si_coda_we_r8k2_lr14',
     'dotpair_rand_inj_lin_si_coda_we_r8k2_tbp_lr14',
@@ -1073,6 +1084,7 @@ for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10_d1536',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr05_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr07_d1536',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d1536',
+           'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10', 'dotpair_c4_r1_inj_lin_si_coda_we_lr035_d2048',
            'dotpair_rand_inj_mlp4096_si_coda_we_lr05_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp8192_si_coda_we_lr05_d1536',
     'dotpair_rand_inj_mlp8192_si_coda_we_lr10_d1536', 'dotpair_rand_inj_lin_si_coda_we_lr07_d1536',
            'dotpair_rand_inj_mlp4096x2_si_coda_we_lr07_d1536', 'dotpair_rand_inj_mlp4k8k4k_si_coda_we_lr07_d1536',
