@@ -1,12 +1,16 @@
-#1 +30+a
-#th2-pq5r-dot-data-rebuild-status-20261201-a01
-printf 'READ_ONLY_REBUILD_STATUS (never signals a process)\n'
+#1 +40+a
+#th2-pq5r-dot-gpu-inspection-after-reset-20261201-a01
+set -euo pipefail
+printf 'READ_ONLY_GPU_INSPECTION (never signals a process)\n'
 date -u
-p=/mnt/local/_outputs/deep-llms_th2/dot_rebuild_prep_20261201_a02
-tail -2 $p/wait.log 2>&1
-for s in e2 e2x; do echo "== $s"; cat $p/$s/status.json 2>/dev/null | tr -d '\n' | cut -c1-600; echo; tail -3 $p/$s/driver.log 2>/dev/null | cut -c1-200; done
-cat $p/exit.txt 2>/dev/null
-ls /mnt/local/conda-py311/envs 2>&1
-tmux ls 2>&1
-df -h /mnt/local | tail -1
-nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
+d=/mnt/local/_outputs/deep-llms_th2/dot_inspect_20261201_reset
+PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
+mkdir -p "$d"
+test -e "$d/inspection-a01.json" || "$PY" scripts/node_gpu_inspect.py "$d/inspection-a01.json"
+sha256sum "$d/inspection-a01.json"
+cat "$d/inspection-a01.json"
+echo
+ls -la /mnt/local/_gpu_guard/
+sha256sum /tmp/llm_pretrain_burn.py /mnt/local/_gpu_guard/gpu_guard.sh /mnt/local/_gpu_guard/polite_burn.py resources/llm_pretrain_burn.py 2>&1
+ps -eo pid,ppid,lstart,args | grep -E "burn|guard" | grep -v grep | cut -c1-200
+nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader
