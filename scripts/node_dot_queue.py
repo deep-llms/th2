@@ -74,6 +74,20 @@ def check_ownership(receipt, inspect, process, ownership, approved_launcher, nat
     return now
 
 
+def check_rows(rows):
+    """The rows dir must hold exactly the local E2 pins; an E2X rows dir (L108, user 1 Dec: 8x / 16x runs) may add
+    'train_ext' plus its 'extension' entry, and those must equal the pinned local E2X build."""
+    got = json.loads((Path(rows)/'manifest.json').read_text())
+    files = dict(got['files'])
+    if 'train_ext' in files or 'extension' in got:
+        e2x = json.loads((ROOT/'resources/dot_e2x_expected_20261201.json').read_text())
+        if files != e2x['files'] or got.get('extension', {}).get('data_sha256') != e2x['data_sha256']:
+            raise RuntimeError('E2X row pins differ from the pinned local build')
+        files.pop('train_ext')
+    if files != json.loads((ROOT/'docs/results/local_rows_20261126/manifest.json').read_text())['files']:
+        raise RuntimeError('row pins differ from the local pins')
+
+
 def run_jobs(jobs, base, rows, requests, python=sys.executable, poll=20, gpus=None):
     """jobs: [(seed, arm)], any number, queued over the GPUs. Each GPU runs one job at a time: its fit, then (on fit
     success) its downstream score on the same GPU, then the next pending job, so no GPU idles while work remains."""
@@ -168,9 +182,7 @@ def supervise(a):
         raise ValueError('unknown or duplicate job')
     if sha(a.requests) != '6282100c39545c6d14b219a4a6538e4ecf13b94a12b97c19c68c18c61a450091':
         raise RuntimeError('downstream requests differ from the pin')
-    pins = json.loads((ROOT/'docs/results/local_rows_20261126/manifest.json').read_text())['files']
-    if json.loads((a.rows/'manifest.json').read_text())['files'] != pins:
-        raise RuntimeError('row pins differ from the local pins')
+    check_rows(a.rows)
     native = native_of(receipt)
     from scripts.train_then_burn import APPROVED_BURNS
     if APPROVED_BURNS.get(native[0]) != native[1]:  # defense in depth: only a reviewed native burn is ever stopped
