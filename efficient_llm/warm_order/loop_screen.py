@@ -896,7 +896,7 @@ D3072 = dict(d=3072, heads=48, kv_heads=8, head_dim=64, ff=8192)
 for _lr, _tag in ((.25, '025'), (.35, '035')):
     SPECS[f'dotpair_rand_inj_lin_si_coda_we_lr{_tag}_d3072'] = dict(
         SPECS['dotpair_rand_inj_lin_si_coda_we_lr05_d2048'], lr_scale=_lr, config=D3072)
-for _lr, _tag in ((1.0, '10'), (1.4, '14'), (.7, '07')):  # L90b: x0.7 only if x1.0 ends at the lower edge
+for _lr, _tag in ((1.0, '10'), (1.4, '14'), (.7, '07'), (.5, '05'), (.35, '035')):  # L90b: x0.7; L90c: x0.5, x0.35
     SPECS[f'huginn_r3_lr{_tag}_d3072'] = dict(SPECS['huginn_r3_lr14_d2048'], lr_scale=_lr, config=D3072)
 # L90b: one DOT step down as well, only if DOT ends at x0.25
 SPECS['dotpair_rand_inj_lin_si_coda_we_lr018_d3072'] = dict(
@@ -904,6 +904,9 @@ SPECS['dotpair_rand_inj_lin_si_coda_we_lr018_d3072'] = dict(
 # L90b (1 Dec): L90 ended with DOT best at x0.35 (its upper edge), so the DOT step goes up instead
 SPECS['dotpair_rand_inj_lin_si_coda_we_lr05_d3072'] = dict(
     SPECS['dotpair_rand_inj_lin_si_coda_we_lr05_d2048'], lr_scale=.5, config=D3072)
+# L90c: seed 0's DOT best sat at x0.5 (by 0.0009), so one step above as well
+SPECS['dotpair_rand_inj_lin_si_coda_we_lr07_d3072'] = dict(
+    SPECS['dotpair_rand_inj_lin_si_coda_we_lr05_d2048'], lr_scale=.7, config=D3072)
 
 # L93 (user, 30 Nov: does either method need full backprop?): at r-mean 3 / k 3 truncation removes only 35% of the
 # recurrences (50% for the 4-core r-mean 1 / k 1), and neither method's NLL changed. Huginn's own recipe (r-mean 32,
@@ -1056,7 +1059,8 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     # L90
     'dotpair_rand_inj_lin_si_coda_we_lr025_d3072', 'dotpair_rand_inj_lin_si_coda_we_lr035_d3072', 'huginn_r3_lr10_d3072',
     'huginn_r3_lr14_d3072', 'huginn_r3_lr07_d3072', 'dotpair_rand_inj_lin_si_coda_we_lr018_d3072',
-    'dotpair_rand_inj_lin_si_coda_we_lr05_d3072',
+    'dotpair_rand_inj_lin_si_coda_we_lr05_d3072', 'huginn_r3_lr05_d3072', 'huginn_r3_lr035_d3072',
+    'dotpair_rand_inj_lin_si_coda_we_lr07_d3072',
     # L89
     'dotpair_rand_inj_mlp4096_si_coda_we_tbp_lr14',
     # L88
@@ -1092,6 +1096,7 @@ for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc
            'dotpair_rand_inj_mlp2048x2_si_coda_we_lr14', 'dotpair_rand_inj_mlp2k4k2k_si_coda_we_lr14',
            'dotpair_rand_inj_lin_si_coda_we_lr025_d3072', 'dotpair_rand_inj_lin_si_coda_we_lr035_d3072',
            'dotpair_rand_inj_lin_si_coda_we_lr018_d3072', 'dotpair_rand_inj_lin_si_coda_we_lr05_d3072',
+           'dotpair_rand_inj_lin_si_coda_we_lr07_d3072',
            'dotpair_rand_inj_lin_si_coda_we_r8k2_lr14', 'dotpair_rand_inj_lin_si_coda_sprev_lr14',
            'dotpair_rand_inj_lin_si_coda_catpre_lr14', 'dotpair_rand_inj_lin_si_coda_catpost_lr14',
            'dotpair_rand_inj_lin_si_coda_sres_lr14', 'dotpair_rand_inj_mlp2k4k2k_si_coda_we_anorm_lr14',
