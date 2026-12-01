@@ -679,6 +679,29 @@ class DotPair(DotRecurrent):
                                               or self.use_delta or self.pre_mlp is not None or self.pair_codes is not None
                                               or f.get('s0') or f.get('layout') != 'pair'):
             raise ValueError('the previous-state translators are defined for the base pair layout (coda, final T)')
+        # L109 (user, 1 Dec): a value residual at DOT's readout (after Value Residual Learning, ACL 2025). In the last
+        # coda attention block only, V_used = V_coda + alpha * V_prelude, V_prelude the value tensor already computed by
+        # the first prelude attention block (B0); alpha one learned scalar per KV head, zero init, so the model starts
+        # as the base DOT. The coda's own causal attention weights are reused (no extra attention pass). Built last.
+        self.v_alpha = None
+        if f.get('value_residual'):
+            if not self.coda or self.use_delta or f.get('t_form') in PREV_FORMS:
+                raise ValueError('the value residual is defined for the pair layout with a coda')
+            self.v_alpha = nn.Parameter(torch.zeros(config.kv_heads))
+            self._v_prelude = None
+            last = self.coda_extra[-1] if len(self.coda_extra) else self.blocks[3]
+            head_dim = config.head_dim
+
+            def capture(module, inputs, out):
+                self._v_prelude = out
+
+            def add(module, inputs, out):
+                v0 = self._v_prelude
+                if v0 is None or v0.shape != out.shape:
+                    raise RuntimeError('value residual: no prelude value tensor for this forward')
+                return out + v0 * self.v_alpha.repeat_interleave(head_dim).to(out.dtype)
+            self.blocks[0].self_attn.v_proj.register_forward_hook(capture)
+            last.self_attn.v_proj.register_forward_hook(add)
 
     def _mids(self):
         return () if self.t_mid is None else (self.t_mid, *self.t_mid_more)

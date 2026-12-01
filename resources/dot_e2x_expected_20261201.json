@@ -1,0 +1,180 @@
+{
+ "tokens": 4000000000,
+ "proof": {
+  "rows": 7812500,
+  "tokens": 4000000000,
+  "dropped_to_512": 0,
+  "source_document_starts": 3050726,
+  "maximum_id": 50276,
+  "order_sha256": "22765f03ae550eaa8530bbeddd4d260bdcb07ba4afccc393dc18a75aca1d2264",
+  "token_sha256": "53565597eb9f43260ab17d26a3aef5287ef3873a1564727bfd454cfd4aab8399",
+  "starts_sha256": "ad8a6286a6227dbe82cb6bc0d3f77a53a74842d8e976c6b890e8a970c5d69a7b"
+ },
+ "files": {
+  "measurement": "23da0f73a006cba9e6ec3c8a6736a2640a583463658a63970b2285b503b85a8a",
+  "calibration": "60e021787044e9ef664121f059c7b616594536417fcc76dc51a92f62ad153bb7",
+  "train_s0": "cc4539d3e7a33abd1aceac8535b6117d0d6eb52963dae11c4e0eeb1b8f0dc23c",
+  "train_s1": "7ea98e3cf958f5be07020bbbe54ec377ec75ee13f93e26d92f2aceb05237c6ce",
+  "train_ext": "3f0c98b5b4ed2a206ef8b85eef4656178e19c5f44e5a4174fec3ccf1aa1f3e11"
+ },
+ "data_sha256": {
+  ".bin": "53565597eb9f43260ab17d26a3aef5287ef3873a1564727bfd454cfd4aab8399",
+  ".starts": "ad8a6286a6227dbe82cb6bc0d3f77a53a74842d8e976c6b890e8a970c5d69a7b"
+ },
+ "offset": 3906250,
+ "rows": 7812500,
+ "eligible": 5307397,
+ "sources": [
+  {
+   "source_index": 14,
+   "skip": 75395518,
+   "tokens": 52561154
+  },
+  {
+   "source_index": 15,
+   "skip": 0,
+   "tokens": 137807787
+  },
+  {
+   "source_index": 16,
+   "skip": 0,
+   "tokens": 104534807
+  },
+  {
+   "source_index": 17,
+   "skip": 0,
+   "tokens": 121199892
+  },
+  {
+   "source_index": 18,
+   "skip": 0,
+   "tokens": 167610581
+  },
+  {
+   "source_index": 19,
+   "skip": 0,
+   "tokens": 213805379
+  },
+  {
+   "source_index": 20,
+   "skip": 0,
+   "tokens": 106335110
+  },
+  {
+   "source_index": 21,
+   "skip": 0,
+   "tokens": 118347432
+  },
+  {
+   "source_index": 22,
+   "skip": 0,
+   "tokens": 122154358
+  },
+  {
+   "source_index": 23,
+   "skip": 0,
+   "tokens": 96157157
+  },
+  {
+   "source_index": 24,
+   "skip": 0,
+   "tokens": 116437188
+  },
+  {
+   "source_index": 25,
+   "skip": 0,
+   "tokens": 167040529
+  },
+  {
+   "source_index": 26,
+   "skip": 0,
+   "tokens": 125103877
+  },
+  {
+   "source_index": 27,
+   "skip": 0,
+   "tokens": 114878576
+  },
+  {
+   "source_index": 28,
+   "skip": 0,
+   "tokens": 115359855
+  },
+  {
+   "source_index": 29,
+   "skip": 0,
+   "tokens": 148309568
+  },
+  {
+   "source_index": 30,
+   "skip": 0,
+   "tokens": 211181599
+  },
+  {
+   "source_index": 31,
+   "skip": 0,
+   "tokens": 212618265
+  },
+  {
+   "source_index": 32,
+   "skip": 0,
+   "tokens": 141609337
+  },
+  {
+   "source_index": 33,
+   "skip": 0,
+   "tokens": 117503750
+  },
+  {
+   "source_index": 34,
+   "skip": 0,
+   "tokens": 105732168
+  },
+  {
+   "source_index": 35,
+   "skip": 0,
+   "tokens": 138400342
+  },
+  {
+   "source_index": 36,
+   "skip": 0,
+   "tokens": 166436289
+  },
+  {
+   "source_index": 37,
+   "skip": 0,
+   "tokens": 140115239
+  },
+  {
+   "source_index": 38,
+   "skip": 0,
+   "tokens": 191412818
+  },
+  {
+   "source_index": 39,
+   "skip": 0,
+   "tokens": 116442939
+  },
+  {
+   "source_index": 40,
+   "skip": 0,
+   "tokens": 145046469
+  },
+  {
+   "source_index": 41,
+   "skip": 0,
+   "tokens": 114986806
+  },
+  {
+   "source_index": 42,
+   "skip": 0,
+   "tokens": 129806257
+  },
+  {
+   "source_index": 43,
+   "skip": 0,
+   "tokens": 41064472
+  }
+ ],
+ "built_locally": "/disk/thuat/dot_data_20261126 (1 Dec 2026)"
+}

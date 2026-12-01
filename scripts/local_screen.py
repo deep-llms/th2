@@ -54,14 +54,25 @@ def make_rows(data, out):
 
 
 def load(rows_dir):
-    from efficient_llm.warm_order.data import Rows
+    """Row pins of a rows dir. With an 'extension' entry (user, 1 Dec: 8x / 16x runs) the rows are E2 followed by its
+    continuation E2X (data.ConcatRows; E2 ids unchanged) and 'train_ext' holds the eligible E2X rows as global ids."""
+    from efficient_llm.warm_order.data import ConcatRows, Rows
     manifest = json.loads((rows_dir/'manifest.json').read_text())
     out = {}
     for name, digest in manifest['files'].items():
         if sha(rows_dir/f'{name}.npy') != digest:
             raise ValueError('Row pin changed: ' + name)
         out[name] = np.load(rows_dir/f'{name}.npy')
-    return Rows(manifest['stem']), out, manifest
+    rows = Rows(manifest['stem'])
+    ext = manifest.get('extension')
+    if ext is not None:
+        second = Rows(ext['stem'])
+        if len(rows.ids) != ext['offset'] or len(second.ids) != ext['rows']:
+            raise ValueError('E2 / E2X row counts differ from the manifest')
+        rows = ConcatRows(rows, second)
+        if out['train_ext'].min() < ext['offset']:
+            raise ValueError('train_ext must hold E2X rows only')
+    return rows, out, manifest
 
 
 def seed_rows(ids, files, seed):
@@ -78,13 +89,23 @@ def seed_rows(ids, files, seed):
     return order[:len(ids['train_s0'])], order, f"perm{20261126 + seed}:{files['train_s0']}+{files['train_s1']}"
 
 
+def seed_rows_ext(ids, files, seed):
+    """seed_rows, then (with an E2X extension) the E2X rows in a seeded order: an 8x / 16x run trains on exactly its
+    4x rows first, then new rows."""
+    own, full, pin = seed_rows(ids, files, seed)
+    if 'train_ext' not in ids:
+        return own, full, pin
+    ext = np.random.default_rng(20261201 + seed).permutation(ids['train_ext'])
+    return own, np.concatenate([full, ext]), f"{pin}+ext:perm{20261201 + seed}:{files['train_ext']}"
+
+
 def run(rows_dir, base, seed, arm):
     from unittest import mock
     import scripts.loop_screen_study as loop
     from efficient_llm.warm_order.loop_screen import config_for
     rows, ids, manifest = load(rows_dir)
     base.mkdir(parents=True, exist_ok=True)
-    own, full, pin = seed_rows(ids, manifest['files'], seed)
+    own, full, pin = seed_rows_ext(ids, manifest['files'], seed)
     pins = {0: manifest['files']['train_s0'], 1: manifest['files']['train_s1'], seed: pin}
     extended = lambda s: full
     with mock.patch.object(loop, 'DEVICE', 'cuda'), mock.patch.object(loop, 'ROW_PINS', pins), \
