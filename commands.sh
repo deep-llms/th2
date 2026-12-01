@@ -1,5 +1,5 @@
 #1 +30+a
-#th2-pq5r-dot-data-rebuild-status-20261201-a02
+#th2-pq5r-dot-data-rebuild-status-20261201-a03
 printf 'READ_ONLY_REBUILD_STATUS (never signals a process)\n'
 date -u
 p=/mnt/local/_outputs/deep-llms_th2/dot_rebuild_prep_20261201_a02
