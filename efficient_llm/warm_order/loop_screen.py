@@ -961,6 +961,10 @@ _P2 = SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14']
 SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_vres_lr14'] = dict(_P2, dotrec=dict(_P2['dotrec'], value_residual=True))
 SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_vres_lr035_d1536'] = dict(
     SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_vres_lr14'], lr_scale=.35, config=D1536)
+# L110 (1 Dec): the (1, 6, 1) DOT (L106) with the readout value residual (L109), both architecture-only; d768 x1.4
+SPECS['dotpair_c6_r1_inj_lin_si_coda_we_vres_lr14'] = dict(
+    SPECS['dotpair_c6_r1_inj_lin_si_coda_we_lr14'],
+    dotrec=dict(SPECS['dotpair_c6_r1_inj_lin_si_coda_we_lr14']['dotrec'], value_residual=True))
 SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10_d1536'] = dict(
     SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14'], lr_scale=1.0, config=D1536)
 SPECS['huginn_p2c4c2_r1_lr28'] = dict(SPECS['huginn_c4_r1_lr28'],
@@ -985,6 +989,35 @@ SPECS['huginn_p2c4c2_r1_lr07_d1536'] = dict(SPECS['huginn_p2c4c2_r1_lr20_d1536']
 # (L98b showed the deeper layout needs a lower LR at d1536): DOT x1.0, Huginn x2.0
 SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10'] = dict(SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14'], lr_scale=1.0)
 SPECS['huginn_p2c4c2_r1_lr20'] = dict(SPECS['huginn_p2c4c2_r1_lr28'], lr_scale=2.0)
+# L113 (user, 1 Dec: the memory caveat of full backprop): the (2, 4, 2) DOT with Huginn's exact truncation (k = 1: the
+# last recurrence gets gradients, the n sampled extra ones run frozen); d768 x1.4 and d1536 x0.35, the base arms' LRs
+for _base in ('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d1536'):
+    SPECS[_base.replace('_we_', '_we_tbp_')] = dict(SPECS[_base], dotrec=dict(SPECS[_base]['dotrec'], full_backprop=False))
+# L114 (user, 1 Dec): two parameter-free loop-T ideas on the we DOT (main (1, 2, 1) line at r-mean 3, d768 x1.4):
+#   drope  the injection W n(e) rotated by the recurrence index, RoPE-style ((i - 1) theta_j per channel pair)
+#   proj   the projection injection norm_out(s - (s . u_hat) u_hat + u), u = W n(e): no accumulation along u
+# and proj on the (2, 4, 2) DOT at r-mean 1 (d768 x1.4)
+_W14 = SPECS['dotpair_rand_inj_lin_si_coda_we_lr14']
+SPECS['dotpair_rand_inj_lin_si_coda_we_drope_lr14'] = dict(_W14, dotrec=dict(_W14['dotrec'], t_depth='rope', t_depth_pos='rot'))
+SPECS['dotpair_rand_inj_lin_si_coda_we_proj_lr14'] = dict(_W14, dotrec=dict(_W14['dotrec'], t_proj=True))
+SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_proj_lr14'] = dict(
+    SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14'],
+    dotrec=dict(SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14']['dotrec'], t_proj=True))
+# L115 (user, 1 Dec: does the (2, 4, 2) lead keep shrinking with width?): (2, 4, 2) at d2048, both LRs bracketed from the
+# d1536 optima (DOT x0.35 / x0.5, Huginn x0.7 / x1.0) moved one step down as width grows; DOT full backprop as at d768 / d1536
+for _lr, _tag in ((.25, '025'), (.35, '035')):
+    SPECS[f'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr{_tag}_d2048'] = dict(
+        SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14'], lr_scale=_lr, config=D2048)
+for _lr, _tag in ((.5, '05'), (.7, '07')):
+    SPECS[f'huginn_p2c4c2_r1_lr{_tag}_d2048'] = dict(SPECS['huginn_p2c4c2_r1_lr28'], lr_scale=_lr, config=D2048)
+# L116 (user, 1 Dec: if T already does the second prelude layer's job, (1, 6, 1) should beat (2, 4, 2) for DOT at d1536):
+# the (1, 6, 1) DOT at d1536, LRs at the (2, 4, 2) d1536 optimum x0.35 and x0.5
+for _lr, _tag in ((.35, '035'), (.5, '05')):
+    SPECS[f'dotpair_c6_r1_inj_lin_si_coda_we_lr{_tag}_d1536'] = dict(
+        SPECS['dotpair_c6_r1_inj_lin_si_coda_we_lr14'], lr_scale=_lr, config=D1536)
+# L111 (1 Dec): fairness control for L109 / L109b: Huginn (2, 4, 2) with the same readout value residual, d768 x2.8
+SPECS['huginn_p2c4c2_r1_vres_lr28'] = dict(SPECS['huginn_p2c4c2_r1_lr28'],
+                                           full=dict(SPECS['huginn_p2c4c2_r1_lr28']['full'], value_residual=True))
 # L87 shifted (30 Nov, before launch): the deeper layouts need lower LRs (L98b), so the d2048 4-core LRs move down one
 # step: DOT x0.35 / x0.5, Huginn x1.0 / x1.4
 SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr035_d2048'] = dict(
@@ -1062,9 +1095,16 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'dotpair_rand_inj_lin_si_coda_we_dsinp_lr14', 'dotpair_rand_inj_lin_si_coda_we_dlearnfilm_lr14',
     'dotpair_rand_inj_lin_si_coda_we_sd05_lr14', 'dotpair_rand_inj_mlp4096_si_coda_we_anorm_sd05_lr14',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10_d1536',
-    'huginn_p2c4c2_r1_lr28', 'huginn_p2c4c2_r1_lr20_d1536',
+    'huginn_p2c4c2_r1_lr28', 'huginn_p2c4c2_r1_lr20_d1536', 'huginn_p2c4c2_r1_vres_lr28',
+    'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr035_d1536',
+    'dotpair_rand_inj_lin_si_coda_we_drope_lr14', 'dotpair_rand_inj_lin_si_coda_we_proj_lr14',
+    'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_proj_lr14',
+    'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d2048', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d2048',
+    'huginn_p2c4c2_r1_lr05_d2048', 'huginn_p2c4c2_r1_lr07_d2048',
+    'dotpair_c6_r1_inj_lin_si_coda_we_lr035_d1536', 'dotpair_c6_r1_inj_lin_si_coda_we_lr05_d1536',
     'dotpair_c6_r1_inj_lin_si_coda_we_lr10', 'dotpair_c6_r1_inj_lin_si_coda_we_lr14', 'dotpair_c6_r1_inj_lin_si_coda_we_lr07',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_vres_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_vres_lr035_d1536',
+    'dotpair_c6_r1_inj_lin_si_coda_we_vres_lr14',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr05_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr07_d1536',
     'huginn_p2c4c2_r1_lr14_d1536', 'huginn_p2c4c2_r1_lr28_d1536',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d1536', 'huginn_p2c4c2_r1_lr10_d1536',
@@ -1127,6 +1167,11 @@ for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10_d1536',
            'dotpair_c6_r1_inj_lin_si_coda_we_lr10', 'dotpair_c6_r1_inj_lin_si_coda_we_lr14', 'dotpair_c6_r1_inj_lin_si_coda_we_lr07',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_vres_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_vres_lr035_d1536',
+           'dotpair_c6_r1_inj_lin_si_coda_we_vres_lr14',
+           'dotpair_rand_inj_lin_si_coda_we_drope_lr14', 'dotpair_rand_inj_lin_si_coda_we_proj_lr14',
+           'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_proj_lr14',
+           'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d2048', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d2048',
+           'dotpair_c6_r1_inj_lin_si_coda_we_lr035_d1536', 'dotpair_c6_r1_inj_lin_si_coda_we_lr05_d1536',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr05_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr07_d1536',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d1536',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10', 'dotpair_c4_r1_inj_lin_si_coda_we_lr035_d2048',

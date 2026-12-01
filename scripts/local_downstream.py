@@ -29,7 +29,7 @@ def load_requests(path):
     return json.loads(Path(path).read_text())
 
 
-def score(base, seed, arm, requests):
+def score(base, seed, arm, requests, steps=None):
     import torch
     from efficient_llm.warm_order.adaptation_runtime import measurement_runtime
     from efficient_llm.warm_order.embedding_anchor_runtime import anchor_runtime
@@ -45,6 +45,8 @@ def score(base, seed, arm, requests):
     model.load_state_dict(state['model'])
     model = model.to('cuda').eval()
     model.passes = SPECS[arm].get('passes', 3)
+    if steps is not None:  # user (1 Dec): downstream at another test-time depth; results go to *_r<steps> files
+        model.eval_mode = dict(steps=steps)
     for p in model.parameters():
         p.requires_grad_(False)
     torch.set_num_threads(4)
@@ -53,7 +55,8 @@ def score(base, seed, arm, requests):
     out = dict(prepared_sha256=digest(prepared), request_sha256=prepared['request_sha256'],
                max_length=prepared['protocol']['max_length'], precision='fp32_no_autocast_no_tf32',
                likelihood_requests=len(prepared['requests']), scores=scores, meta=meta)
-    (run/'downstream_scores.json').write_text(json.dumps(out) + '\n')
+    tag = '' if steps is None else f'_r{steps}'
+    (run/f'downstream_scores{tag}.json').write_text(json.dumps(out) + '\n')
     print('SCORED', seed, arm, json.dumps(meta), flush=True)
 
 
@@ -69,14 +72,15 @@ def template(scored, requests, out):
     print('TEMPLATE', out, flush=True)
 
 
-def accuracy(base, seed, arm, requests, raw):
+def accuracy(base, seed, arm, requests, raw, steps=None):
     from efficient_llm.warm_order.data import sha
     from efficient_llm.warm_order.loop_screen_downstream import items, save_items
     prepared = load_requests(requests)
     run = base/f's{seed}'/arm
-    scores = json.loads((run/'downstream_scores.json').read_text())['scores']
-    summary = save_items(items(json.loads(Path(raw).read_text()), prepared, scores), run/'downstream_items.npz')
-    (run/'downstream_summary.json').write_text(json.dumps(dict(arm=arm, seed=seed, tasks=summary, raw_template=str(raw),
+    tag = '' if steps is None else f'_r{steps}'
+    scores = json.loads((run/f'downstream_scores{tag}.json').read_text())['scores']
+    summary = save_items(items(json.loads(Path(raw).read_text()), prepared, scores), run/f'downstream_items{tag}.npz')
+    (run/f'downstream_summary{tag}.json').write_text(json.dumps(dict(arm=arm, seed=seed, tasks=summary, raw_template=str(raw),
                                                                raw_template_sha256=sha(raw)), indent=1) + '\n')
     print('DOWNSTREAM', seed, arm, json.dumps({t: round(v['accuracy'], 4) for t, v in summary.items()}), flush=True)
 
@@ -91,10 +95,11 @@ if __name__ == '__main__':
     p.add_argument('--scored', type=Path)
     p.add_argument('--raw', type=Path, default=Path(f'{DATA}/downstream/raw_template.json'))
     p.add_argument('--out', type=Path)
+    p.add_argument('--steps', type=int, help='score / items at this recurrence count (default: the native depth)')
     a = p.parse_args()
     if a.action == 'score':
-        score(a.base, a.seed, a.arm, a.requests)
+        score(a.base, a.seed, a.arm, a.requests, a.steps)
     elif a.action == 'template':
         template(a.scored, a.requests, a.out)
     else:
-        accuracy(a.base, a.seed, a.arm, a.requests, a.raw)
+        accuracy(a.base, a.seed, a.arm, a.requests, a.raw, a.steps)

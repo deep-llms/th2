@@ -62,6 +62,9 @@ class DepthSignal(nn.Module):
             self.proj = nn.Linear(width, out, bias=False)
             nn.init.zeros_(self.proj.weight)
             self.register_buffer('pe', self.sinusoid(rmax * 4, width), persistent=False)
+        elif form == 'rope':  # L114 (user, 1 Dec): RoPE-style rotation by the recurrence index, no parameters
+            self.register_buffer('theta', torch.exp(-math.log(10000.) * torch.arange(0, out, 2, dtype=torch.float32) / out),
+                                 persistent=False)
         else:
             raise ValueError(f'depth signal form {form}')
 
@@ -74,6 +77,9 @@ class DepthSignal(nn.Module):
         return pe
 
     def forward(self, i):
+        if self.form == 'rope':  # (cos, sin) of (i - 1) theta: recurrence 1 is not rotated
+            angle = (i - 1) * self.theta
+            return torch.stack([torch.cos(angle), torch.sin(angle)])
         if self.form == 'learn':
             return self.table[min(i, self.rmax) - 1]
         pe = self.pe[min(i, len(self.pe)) - 1]
@@ -672,9 +678,13 @@ class DotPair(DotRecurrent):
         # L96: the depth signal, built last (every other tensor keeps the base arm's init; zero init)
         self.depth_signal = None
         if f.get('t_depth'):
-            if f.get('t_form') != 'we' or self.t_mid is not None or self.use_delta or f.get('t_depth_pos') not in ('add', 'film'):
+            if f.get('t_form') != 'we' or self.t_mid is not None or self.use_delta or f.get('t_depth_pos') not in ('add', 'film', 'rot'):
                 raise ValueError('the depth signal is defined for the we pair layout, added in T or as FiLM after T')
+            if (f['t_depth'] == 'rope') != (f['t_depth_pos'] == 'rot'):
+                raise ValueError('the rope signal is a rotation (t_depth_pos rot), and only it')
             self.depth_signal = DepthSignal(config.d * (2 if f['t_depth_pos'] == 'film' else 1), f['t_depth'])
+        if f.get('t_proj') and (f.get('t_form') != 'we' or self.t_mid is not None or self.use_delta):
+            raise ValueError('the projection injection is defined for the we loop translator')
         if f.get('t_form') in PREV_FORMS and (not self.coda or not self.final_t or self.t_mid is not None or n_core != 2
                                               or self.use_delta or self.pre_mlp is not None or self.pair_codes is not None
                                               or f.get('s0') or f.get('layout') != 'pair'):
@@ -711,7 +721,22 @@ class DotPair(DotRecurrent):
         return a if a is None else a + tuple(t.anchor(e) for t in self._mids())
 
     def _recur(self, s, e, pos, segments, a=None, dsig=None):
-        if dsig is None:
+        if self.f.get('t_proj') or (dsig is not None and self.f['t_depth_pos'] == 'rot'):
+            # L114: the loop T's injection u = W n(e), optionally rotated by the recurrence index (RoPE-style, channel
+            # pairs (2j, 2j + 1) by angle (i - 1) theta_j; |u| is unchanged), and optionally a projection injection:
+            # norm_out(s - (s . u_hat) u_hat + u), so the state's component along u is replaced by u at every recurrence
+            # instead of accumulating (one rank-1 projection, no parameters)
+            u = self.translators[0].anchor(e) if a is None else a[0]
+            if dsig is not None:
+                c, sn = dsig.to(u.dtype)
+                ue, uo = u[..., 0::2], u[..., 1::2]
+                u = torch.stack([ue * c - uo * sn, ue * sn + uo * c], -1).flatten(-2)
+            if self.f.get('t_proj'):
+                uf = u.float()
+                uh = uf / uf.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+                s = (s.float() - (s.float() * uh).sum(-1, keepdim=True) * uh).to(s.dtype)
+            h = self.translators[0](s, e, anchor=u)
+        elif dsig is None:
             h = self._tx(0, s, e, a)
         elif self.f['t_depth_pos'] == 'add':  # L96: norm_out(s + W n(e) + c(i)), c added to the loop T's anchor
             h = self.translators[0](s, e, anchor=(self.translators[0].anchor(e) if a is None else a[0]) + dsig.to(s.dtype))

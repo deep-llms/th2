@@ -235,6 +235,28 @@ class HuginnLM(_Base):
             self.loop_t = Translator(c.d, 0, True, True, linear=True, form='we' if f['loop_t'] == 'we' else None)
             nn.init.normal_(self.loop_t.mlp.weight, std=.02)
             del self.adapter
+        # L111 analysis (not part of the published method): the readout value residual of the L109 DOT, as the fairness
+        # control for DOT + value residual. In the last coda attention block V_used = V_coda + alpha V_prelude, where
+        # V_prelude is the value slice of the first prelude block's packed Wqkv output; alpha one scalar per KV head,
+        # zero init, so the model starts as the published one (built after every init: no RNG is consumed).
+        self.v_alpha = None
+        if f.get('value_residual'):
+            if not f['prelude'] or not f['coda']:
+                raise ValueError('the value residual needs a prelude and a coda')
+            self.v_alpha = nn.Parameter(torch.zeros(c.kv_heads))
+            self._v_prelude, width = None, c.kv_heads * c.head_dim
+
+            def capture(module, inputs, out):
+                self._v_prelude = out[..., -width:]
+
+            def add(module, inputs, out):
+                v0 = self._v_prelude
+                if v0 is None or v0.shape[:-1] != out.shape[:-1]:
+                    raise RuntimeError('value residual: no prelude value tensor for this forward')
+                mix = v0 * self.v_alpha.repeat_interleave(c.head_dim).to(out.dtype)
+                return torch.cat([out[..., :-width], out[..., -width:] + mix], -1)
+            self.prelude[0].attn.Wqkv.register_forward_hook(capture)
+            self.coda[-1].attn.Wqkv.register_forward_hook(add)
 
     @torch.no_grad()
     def reset_parameters(self):
