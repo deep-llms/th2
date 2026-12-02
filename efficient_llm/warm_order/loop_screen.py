@@ -1008,13 +1008,26 @@ SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_proj_lr14'] = dict(
 for _lr, _tag in ((.25, '025'), (.35, '035')):
     SPECS[f'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr{_tag}_d2048'] = dict(
         SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14'], lr_scale=_lr, config=D2048)
-for _lr, _tag in ((.5, '05'), (.7, '07')):
+for _lr, _tag in ((.35, '035'), (.5, '05'), (.7, '07')):  # x0.35: L115 rule 2 (x0.5 was the lower edge)
     SPECS[f'huginn_p2c4c2_r1_lr{_tag}_d2048'] = dict(SPECS['huginn_p2c4c2_r1_lr28'], lr_scale=_lr, config=D2048)
 # L116 (user, 1 Dec: if T already does the second prelude layer's job, (1, 6, 1) should beat (2, 4, 2) for DOT at d1536):
 # the (1, 6, 1) DOT at d1536, LRs at the (2, 4, 2) d1536 optimum x0.35 and x0.5
 for _lr, _tag in ((.35, '035'), (.5, '05')):
     SPECS[f'dotpair_c6_r1_inj_lin_si_coda_we_lr{_tag}_d1536'] = dict(
         SPECS['dotpair_c6_r1_inj_lin_si_coda_we_lr14'], lr_scale=_lr, config=D1536)
+# L118 (2 Dec): at d1536 both the (1, 6, 1) core (L116) and Huginn's k = 1 truncation (L113) bring the DOT lead back to
+# about 0.04. Test them at d2048 (where the full-backprop (2, 4, 2) lead fell to 0.025), combine them, and close the
+# open LR edges: (2, 4, 2) truncated at d2048 x0.25 / x0.35; (1, 6, 1) d1536 x0.7 (L116 edge); (1, 6, 1) truncated at
+# d1536 x0.5 and d2048 x0.35 / x0.5
+SPECS['dotpair_c6_r1_inj_lin_si_coda_we_lr07_d1536'] = dict(
+    SPECS['dotpair_c6_r1_inj_lin_si_coda_we_lr14'], lr_scale=.7, config=D1536)
+for _lr, _tag in ((.35, '035'), (.5, '05')):
+    SPECS[f'dotpair_c6_r1_inj_lin_si_coda_we_lr{_tag}_d2048'] = dict(
+        SPECS['dotpair_c6_r1_inj_lin_si_coda_we_lr14'], lr_scale=_lr, config=D2048)
+for _base in ('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d2048', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d2048',
+              'dotpair_c6_r1_inj_lin_si_coda_we_lr05_d1536', 'dotpair_c6_r1_inj_lin_si_coda_we_lr035_d2048',
+              'dotpair_c6_r1_inj_lin_si_coda_we_lr05_d2048'):
+    SPECS[_base.replace('_we_', '_we_tbp_')] = dict(SPECS[_base], dotrec=dict(SPECS[_base]['dotrec'], full_backprop=False))
 # L111 (1 Dec): fairness control for L109 / L109b: Huginn (2, 4, 2) with the same readout value residual, d768 x2.8
 SPECS['huginn_p2c4c2_r1_vres_lr28'] = dict(SPECS['huginn_p2c4c2_r1_lr28'],
                                            full=dict(SPECS['huginn_p2c4c2_r1_lr28']['full'], value_residual=True))
@@ -1100,8 +1113,12 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'dotpair_rand_inj_lin_si_coda_we_drope_lr14', 'dotpair_rand_inj_lin_si_coda_we_proj_lr14',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_proj_lr14',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d2048', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d2048',
-    'huginn_p2c4c2_r1_lr05_d2048', 'huginn_p2c4c2_r1_lr07_d2048',
+    'huginn_p2c4c2_r1_lr035_d2048', 'huginn_p2c4c2_r1_lr05_d2048', 'huginn_p2c4c2_r1_lr07_d2048',
     'dotpair_c6_r1_inj_lin_si_coda_we_lr035_d1536', 'dotpair_c6_r1_inj_lin_si_coda_we_lr05_d1536',
+    'dotpair_c6_r1_inj_lin_si_coda_we_lr07_d1536', 'dotpair_c6_r1_inj_lin_si_coda_we_lr035_d2048',
+    'dotpair_c6_r1_inj_lin_si_coda_we_lr05_d2048', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr025_d2048',
+    'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr035_d2048', 'dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr05_d1536',
+    'dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr035_d2048', 'dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr05_d2048',
     'dotpair_c6_r1_inj_lin_si_coda_we_lr10', 'dotpair_c6_r1_inj_lin_si_coda_we_lr14', 'dotpair_c6_r1_inj_lin_si_coda_we_lr07',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_vres_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_vres_lr035_d1536',
     'dotpair_c6_r1_inj_lin_si_coda_we_vres_lr14',
@@ -1172,6 +1189,8 @@ for _a in ('dotfull_rand_inj_lin_si_coda3_we_lr14', 'dotfull_rand_inj_lin_si_cyc
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_proj_lr14',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d2048', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d2048',
            'dotpair_c6_r1_inj_lin_si_coda_we_lr035_d1536', 'dotpair_c6_r1_inj_lin_si_coda_we_lr05_d1536',
+           'dotpair_c6_r1_inj_lin_si_coda_we_lr07_d1536', 'dotpair_c6_r1_inj_lin_si_coda_we_lr035_d2048',
+           'dotpair_c6_r1_inj_lin_si_coda_we_lr05_d2048',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr05_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr07_d1536',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d1536', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d1536',
            'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr10', 'dotpair_c4_r1_inj_lin_si_coda_we_lr035_d2048',
@@ -1194,6 +1213,8 @@ for _base in ('dotpair_rand_inj_lin_si_coda_we_lr14', 'dotpair_rand_inj_lin_si_c
 for _a in ('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14', 'huginn_p2c4c2_r1_lr28'):
     SPECS[f'{_a}_8x'] = dict(SPECS[f'{_a}_4x'], steps=98304)
     SPECS[f'{_a}_16x'] = dict(SPECS[f'{_a}_4x'], steps=196608)
+# L117 (2 Dec): does the 25%-cheaper (1, 4, 1) DOT still match Huginn (2, 4, 2) at 8x tokens (L108 shows the lead shrinks)?
+SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14_8x'] = dict(SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14_4x'], steps=98304)
 ALL_ARMS = tuple(SPECS)
 
 
