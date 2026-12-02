@@ -1336,6 +1336,12 @@ for _lr, _lt in ((2e-3, '2e3'), (4e-3, '4e3'), (8e-3, '8e3')):
         for _tag, _steps in (('4x', 49152), ('c125', 61440)):
             SPECS[f'parcae_gpt8_lr{_lt}{_sz}_{_tag}'] = dict(
                 _common, blocks=8, steps=_steps, full=dict(kind='parcae_gpt_official', layers=8))
+# L134 (user, 3 Dec: can DOT beat Parcae with its current differences, in Parcae's setup?): the official Parcae arm with
+# DOT's loop combination, T_out and h_0 = e swapped in (ParcaeDotLM), at Parcae's LR from the 1x sweep; seeds 0 / 1
+SPECS['parcae_dot_p2c4c2_mu2_lr4e3_4x'] = dict(SPECS['parcae_off_p2c4c2_mu2_lr4e3_4x'],
+                                               full=dict(SPECS['parcae_off_p2c4c2_mu2_lr4e3_4x']['full'], kind='parcae_dot'))
+SPECS['parcae_dot_p2c4c2_mu2_lr8e3_d1536_4x'] = dict(
+    SPECS['parcae_off_p2c4c2_mu2_lr8e3_d1536_4x'], full=dict(SPECS['parcae_off_p2c4c2_mu2_lr8e3_d1536_4x']['full'], kind='parcae_dot'))
 ALL_ARMS = tuple(SPECS)
 
 
@@ -1387,7 +1393,7 @@ def block_applications(arm, passes=3):
         f = spec['full']
         if f['kind'] in ('huginn', 'huginn_official'):
             return f['prelude'] + f['core'] * f['mean_recurrence'] + f['coda']
-        if f['kind'] == 'parcae_official':  # native = the trained mean depth (r = 1 is scored as a variant)
+        if f['kind'] in ('parcae_official', 'parcae_dot'):  # native = the trained mean depth (r = 1 is a variant)
             return f['prelude'] + f['core'] * f['mean_recurrence'] + f['coda']
         if f['kind'] == 'parcae_gpt_official':
             return f['layers']

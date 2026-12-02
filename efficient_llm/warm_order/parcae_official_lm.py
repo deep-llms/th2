@@ -101,18 +101,22 @@ class ParcaeOfficialLM(_Base):
             h = block(h, freqs_cis, None, ve=ve)
         if m.config.prelude_norm:
             h = m.transformer.ln_prelude(h)
+        e = h  # the injected input of every recurrence (Parcae.forward: input_embeds)
         if self.training and torch.is_grad_enabled():
             m.step = self._step  # their sampler seeds from model.step
             pair = None
         else:
             pair = torch.tensor([int(self.eval_mode.get('steps', self.mean_recurrence)), 0])
         h = m.iterate_forward(h, freqs_cis, None, pair)[0]
-        h = m.transformer.C(h)
+        h = self._pre_coda(h, e)
         off = m.config.n_layers_in_prelude + m.config.n_layers_in_recurrent_block
         for i, block in enumerate(m.transformer.coda):
             ve = m.value_embeds[str(off + i)](x) if str(off + i) in m.value_embeds else None
             h = block(h, freqs_cis, None, ve=ve)
         return m.transformer.ln_f(h)
+
+    def _pre_coda(self, h, e):
+        return self.parcae.transformer.C(h)  # Parcae: C h_T
 
     def readout_hidden(self, h):
         return h * self.parcae.config.init.logit_scale  # 1.0 under the released scaled-zero init
@@ -215,3 +219,59 @@ class ParcaeGPTOfficialLM(ParcaeOfficialLM):
 
     def applications(self):
         return self.f['layers']
+
+
+class DotInjection(torch.nn.Module):
+    """DOT's loop translator (we form) in Parcae's adapter slot: u = norm_out(h + W norm_e(e)), replacing Parcae's
+    decay * h + dt * B e. W is initialised as Parcae initialises B (identity), so the combination rule is the only change."""
+
+    def __init__(self, cfg):
+        super().__init__()
+        d = cfg.n_embd
+        self.W = torch.nn.Linear(d, d, bias=False)
+        with torch.no_grad():
+            self.W.weight.copy_(torch.eye(d))
+        self.norm_e = cfg.Norm(d, eps=cfg.norm_eps)
+        self.norm_out = cfg.Norm(d, eps=cfg.norm_eps)
+
+    def forward(self, x, e):
+        return self.norm_out(x + self.W(self.norm_e(e)))
+
+
+class DotOut(torch.nn.Module):
+    """DOT's T_out in Parcae's C slot: h = norm_out(h_T + W norm_e(e)) re-injects the prelude output before the coda,
+    replacing Parcae's C h_T. W is initialised as Parcae initialises C (normal, the init table's std)."""
+
+    def __init__(self, cfg):
+        super().__init__()
+        d = cfg.n_embd
+        self.W = torch.nn.Linear(d, d, bias=False)
+        cfg.init.fn('C', cfg.n_layers_in_prelude)(self.W.weight)
+        self.norm_e = cfg.Norm(d, eps=cfg.norm_eps)
+        self.norm_out = cfg.Norm(d, eps=cfg.norm_eps)
+
+    def forward(self, h, e):
+        return self.norm_out(h + self.W(self.norm_e(e)))
+
+
+class ParcaeDotLM(ParcaeOfficialLM):
+    """L134 (user, 3 Dec: can DOT beat Parcae with its current differences, in Parcae's own setup?). The authors' Parcae
+    model, optimizer (MuonAdamW), schedule, depth sampler and truncation, with exactly DOT's three differences:
+      1. loop combination: norm_out(h + W norm_e(e)) instead of decay * h + dt * B e (DotInjection, adapter slot);
+      2. before the coda: norm_out(h_T + W' norm_e(e)) (DOT's T_out) instead of C h_T (DotOut; C is removed);
+      3. initial state h_0 = e (DOT) instead of Parcae's random like-init draw.
+    Only modules are swapped on the instance; the vendored files are unchanged."""
+
+    def __init__(self, c, arm, spec):
+        super().__init__(c, arm, spec)
+        m = self.parcae
+        cfg = m.config
+        m.transformer['adapter'] = DotInjection(cfg)
+        del m.transformer['C']
+        m.transformer['t_out'] = DotOut(cfg)  # inside the model, so the authors' param grouping sees it
+
+    def _initial_state(self, input_embeds):
+        return input_embeds  # DOT: s_0 = e
+
+    def _pre_coda(self, h, e):
+        return self.parcae.transformer.t_out(h, e)
