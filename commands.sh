@@ -1,5 +1,5 @@
 #1 +45+a
-#th2-gepj-dot-l126-l125-health-or-wrapup-20261202-a01
+#th2-gepj-dot-l126-l125-health-or-wrapup-20261202-a02
 set -uo pipefail
 printf 'READ_ONLY_GEPJ_BATCH_HEALTH_OR_WRAPUP (never signals a process)\n'
 date -u
@@ -38,4 +38,6 @@ tail -n 2 "$prep/wait.log" 2>&1 | cut -c1-200
 for s in e2 e2x; do printf '%s: ' "$s"; cat "$prep/$s/status.json" 2>/dev/null | tr -d '\n' | cut -c1-300; echo; tail -n 2 "$prep/$s/driver.log" 2>/dev/null | cut -c1-200; done
 cat "$prep/exit.txt" 2>/dev/null || echo NO_EXIT_YET
 tail -n 3 "$out/supervisor.log" 2>/dev/null | cut -c1-200
+sha256sum /tmp/llm_pretrain_burn.py /mnt/local/_gpu_guard/gpu_guard.sh /mnt/local/_gpu_guard/polite_burn.py 2>&1
+ps -eo pid,ppid,lstart,args | grep -E "burn|guard" | grep -v grep | cut -c1-160
 uptime
