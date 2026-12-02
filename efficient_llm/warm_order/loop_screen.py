@@ -1301,6 +1301,11 @@ for _lr, _tag in ((.7, '07'), (1.0, '10'), (1.4, '14')):
 for _lr, _tag in ((.5, '05'), (.7, '07'), (1.0, '10')):
     SPECS[f'dense8_sq_lr{_tag}_fa_d1536_4x'] = dict(SPECS['dense8_sq_lr10_fa_d1536_4x'], lr_scale=_lr)
     SPECS[f'dense8_sq_lr{_tag}_fa_d1536_c125'] = dict(SPECS[f'dense8_sq_lr{_tag}_fa_d1536_4x'], steps=61440)
+# (user, 3 Dec 03:30: tune the LR once, on one seed and a short budget, then apply it to every seed and the long runs)
+# the 1x (12288-step) sweep arms; dense8_sq_lr10_fa / _lr14_fa / _lr10_fa_d1536 already exist with these exact specs
+SPECS['dense8_sq_lr07_fa'] = dict(SPECS['dense8_sq_lr07_fa_4x'], steps=12288)
+for _tag in ('05', '07'):
+    SPECS[f'dense8_sq_lr{_tag}_fa_d1536'] = dict(SPECS[f'dense8_sq_lr{_tag}_fa_d1536_4x'], steps=12288)
 # (b) DOT ablations isolating its two differences from Parcae: the loop translator combines with Parcae's diagonal decay
 #     instead of renormalising (t_decay); no T_out before the coda (final_t=False); and both
 for _base in ('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14_4x', 'dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr05_d1536_4x'):
@@ -1326,6 +1331,8 @@ for _lr, _lt in ((2e-3, '2e3'), (4e-3, '4e3'), (8e-3, '8e3')):
         _common = dict(blocks=4, loop=None, mix='full', var=False, fast_attn=True, lr_scale=_lr / 6e-4, config=_cfg)
         SPECS[f'parcae_off_p2c4c2_mu2_lr{_lt}{_sz}_4x'] = dict(
             _common, steps=49152, full=dict(kind='parcae_official', prelude=2, core=4, coda=2, mean_recurrence=2, backprop=1))
+        SPECS[f'parcae_off_p2c4c2_mu2_lr{_lt}{_sz}'] = dict(SPECS[f'parcae_off_p2c4c2_mu2_lr{_lt}{_sz}_4x'], steps=12288)
+        SPECS[f'parcae_gpt8_lr{_lt}{_sz}'] = dict(_common, blocks=8, steps=12288, full=dict(kind='parcae_gpt_official', layers=8))
         for _tag, _steps in (('4x', 49152), ('c125', 61440)):
             SPECS[f'parcae_gpt8_lr{_lt}{_sz}_{_tag}'] = dict(
                 _common, blocks=8, steps=_steps, full=dict(kind='parcae_gpt_official', layers=8))
