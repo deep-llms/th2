@@ -1026,8 +1026,24 @@ for _lr, _tag in ((.35, '035'), (.5, '05')):
         SPECS['dotpair_c6_r1_inj_lin_si_coda_we_lr14'], lr_scale=_lr, config=D2048)
 for _base in ('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d2048', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d2048',
               'dotpair_c6_r1_inj_lin_si_coda_we_lr05_d1536', 'dotpair_c6_r1_inj_lin_si_coda_we_lr035_d2048',
-              'dotpair_c6_r1_inj_lin_si_coda_we_lr05_d2048'):
+              'dotpair_c6_r1_inj_lin_si_coda_we_lr05_d2048', 'dotpair_c6_r1_inj_lin_si_coda_we_lr07_d1536'):  # x0.7 d1536: L118 edge
     SPECS[_base.replace('_we_', '_we_tbp_')] = dict(SPECS[_base], dotrec=dict(SPECS[_base]['dotrec'], full_backprop=False))
+# L120 (user, 2 Dec: has Huginn (1, 6, 1) been tried?): Huginn original recipe with prelude 1, core 6, coda 1 at r-mean 1
+# (the layout control for DOT (1, 6, 1), L106 / L116); d768 x2.0 / x2.8 and d1536 x0.7 / x1.0 (the (2, 4, 2) optima)
+_H6 = dict(SPECS['huginn_c4_r1_lr28'], full=dict(SPECS['huginn_c4_r1_lr28']['full'], core=6))
+for _lr, _tag, _cfg in ((2.0, '20', None), (2.8, '28', None), (.7, '07_d1536', D1536), (1.0, '10_d1536', D1536),
+                        (.35, '035_d2048', D2048), (.5, '05_d2048', D2048)):  # d2048: L118 made it the key control
+    SPECS[f'huginn_p1c6c1_r1_lr{_tag}'] = dict(_H6, lr_scale=_lr, **({'config': _cfg} if _cfg else {}))
+# L121 (user, 2 Dec): ONE shared we translator (loop and coda, recipient codes) in the current main recipe: (2, 4, 2),
+# Huginn's k = 1 truncation; d768 x1.4 and d1536 x0.35
+for _base in ('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr035_d1536'):
+    SPECS[_base.replace('_we_tbp_', '_we1_tbp_')] = dict(SPECS[_base], dotrec=dict(SPECS[_base]['dotrec'], pair_shared_we=True))
+# L122 (user, 2 Dec): state-dependent injection strength per token, g(s) W n(e), in the current main recipe ((2, 4, 2),
+# k = 1 truncation); d768 x1.4 and d1536 x0.35
+for _base in ('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr035_d1536'):
+    SPECS[_base.replace('_we_tbp_', '_wesg_tbp_')] = dict(SPECS[_base], dotrec=dict(SPECS[_base]['dotrec'], t_sgate=True))
+    SPECS[_base.replace('_we_tbp_', '_wesgc_tbp_')] = dict(SPECS[_base], dotrec=dict(SPECS[_base]['dotrec'], t_sgate='cos'))
+    SPECS[_base.replace('_we_tbp_', '_wesgl_tbp_')] = dict(SPECS[_base], dotrec=dict(SPECS[_base]['dotrec'], t_sgate='lowrank'))
 # L111 (1 Dec): fairness control for L109 / L109b: Huginn (2, 4, 2) with the same readout value residual, d768 x2.8
 SPECS['huginn_p2c4c2_r1_vres_lr28'] = dict(SPECS['huginn_p2c4c2_r1_lr28'],
                                            full=dict(SPECS['huginn_p2c4c2_r1_lr28']['full'], value_residual=True))
@@ -1114,11 +1130,18 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_proj_lr14',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr025_d2048', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr035_d2048',
     'huginn_p2c4c2_r1_lr035_d2048', 'huginn_p2c4c2_r1_lr05_d2048', 'huginn_p2c4c2_r1_lr07_d2048',
+    'huginn_p1c6c1_r1_lr20', 'huginn_p1c6c1_r1_lr28', 'huginn_p1c6c1_r1_lr07_d1536', 'huginn_p1c6c1_r1_lr10_d1536',
+    'huginn_p1c6c1_r1_lr035_d2048', 'huginn_p1c6c1_r1_lr05_d2048',
+    'dotpair_c4_p2c2_r1_inj_lin_si_coda_we1_tbp_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we1_tbp_lr035_d1536',
+    'dotpair_c4_p2c2_r1_inj_lin_si_coda_wesg_tbp_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_wesg_tbp_lr035_d1536',
+    'dotpair_c4_p2c2_r1_inj_lin_si_coda_wesgc_tbp_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_wesgc_tbp_lr035_d1536',
+    'dotpair_c4_p2c2_r1_inj_lin_si_coda_wesgl_tbp_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_wesgl_tbp_lr035_d1536',
     'dotpair_c6_r1_inj_lin_si_coda_we_lr035_d1536', 'dotpair_c6_r1_inj_lin_si_coda_we_lr05_d1536',
     'dotpair_c6_r1_inj_lin_si_coda_we_lr07_d1536', 'dotpair_c6_r1_inj_lin_si_coda_we_lr035_d2048',
     'dotpair_c6_r1_inj_lin_si_coda_we_lr05_d2048', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr025_d2048',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr035_d2048', 'dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr05_d1536',
     'dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr035_d2048', 'dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr05_d2048',
+    'dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr07_d1536',
     'dotpair_c6_r1_inj_lin_si_coda_we_lr10', 'dotpair_c6_r1_inj_lin_si_coda_we_lr14', 'dotpair_c6_r1_inj_lin_si_coda_we_lr07',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_vres_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_vres_lr035_d1536',
     'dotpair_c6_r1_inj_lin_si_coda_we_vres_lr14',
@@ -1215,6 +1238,15 @@ for _a in ('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_lr14', 'huginn_p2c4c2_r1_lr28'
     SPECS[f'{_a}_16x'] = dict(SPECS[f'{_a}_4x'], steps=196608)
 # L117 (2 Dec): does the 25%-cheaper (1, 4, 1) DOT still match Huginn (2, 4, 2) at 8x tokens (L108 shows the lead shrinks)?
 SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14_8x'] = dict(SPECS['dotpair_c4_r1_inj_lin_si_coda_we_lr14_4x'], steps=98304)
+# L123 (user, 2 Dec: compare at equal training time): the truncated (2, 4, 2) DOT given Huginn's 4x wall-clock (B200 seed 0:
+# DOT 2806 s vs Huginn 3713 s at d768, 5167 s vs 6433 s at d1536), i.e. 65536 steps (x1.333) and 61440 steps (x1.25)
+SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14_tm'] = dict(SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14_4x'],
+                                                                 steps=65536)
+SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr035_d1536_tm'] = dict(
+    SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr035_d1536_4x'], steps=61440)
+# L119 (2 Dec): the truncated (2, 4, 2) DOT (the default since L113) at 8x, against the L108 Huginn 8x arms
+SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14_8x'] = dict(SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14_4x'],
+                                                                 steps=98304)
 ALL_ARMS = tuple(SPECS)
 
 

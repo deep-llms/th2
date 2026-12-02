@@ -397,7 +397,25 @@ class DotRecurrent(EmbeddingAnchor):
         codes = getattr(self, 'pair_codes', None)
         if codes is not None:
             return self.translators[0](s, e, codes[j])
+        we_codes = getattr(self, 'we_codes', None)
+        if we_codes is not None:  # L121: one shared we translator, the recipient code added to its injection
+            u = self.translators[0].anchor(e) if a is None else a[0]
+            return self.translators[0](s, e, anchor=u + we_codes[j].to(u.dtype))
         i = 0 if j == 0 else len(self.translators) - 1  # a may carry mid-translator anchors after the base ones
+        mode = getattr(self, 'sgate_mode', None)
+        if mode is not None:  # L122: per-token injection strength g(s)
+            u = self.translators[i].anchor(e) if a is None else a[i]
+            sf = s.float()
+            ns = sf * torch.rsqrt(sf.pow(2).mean(-1, keepdim=True) + 1e-6)
+            if mode == 'scalar':
+                g = 2 * torch.sigmoid(ns @ self.sgate_w[i].float() + self.sgate_b[i].float()).unsqueeze(-1)
+            elif mode == 'cos':
+                cos = F.cosine_similarity(sf, u.float(), dim=-1, eps=1e-6)
+                alpha, beta = self.sgate_ab[i].float()
+                g = 2 * torch.sigmoid(alpha * (1 - cos) + beta).unsqueeze(-1)
+            else:
+                g = 2 * torch.sigmoid((ns @ self.sgate_A[i].float().t()) @ self.sgate_B[i].float().t())
+            return self.translators[i](s, e, anchor=g.to(u.dtype) * u)
         return self.translators[i](s, e, anchor=None if a is None else a[i])
 
     def readout_hidden(self, h):
@@ -590,6 +608,15 @@ class DotPair(DotRecurrent):
                 raise ValueError('pair_shared_t needs both recipients and no extra translators')
             del self.translators[1]
             self.pair_codes = nn.Parameter(torch.zeros(2, config.d))
+        # L121 (user, 2 Dec: one translator only?): the we form with ONE translator for both recipients (the loop and the
+        # coda): T_j(s, e) = norm_out(s + W n(e) + c_j), W / norms shared, c_j a learned recipient code (zero init). The
+        # second translator is built and dropped, so every other tensor keeps the base arm's init.
+        self.we_codes = None
+        if f.get('pair_shared_we'):
+            if f.get('t_form') != 'we' or not self.final_t or f.get('t_mid') or f.get('delta') or f.get('pair_shared_t'):
+                raise ValueError('pair_shared_we is the we form with both recipients and no extra translators')
+            del self.translators[1]
+            self.we_codes = nn.Parameter(torch.zeros(2, config.d))
         # L53 analysis: Huginn's 4-norm sandwich in every block of the pair layout (prelude, core pair, coda); the new
         # norms start at 1 and are added after the base init, so every other tensor keeps the base arm's init
         if f.get('sandwich_blocks'):
@@ -712,6 +739,31 @@ class DotPair(DotRecurrent):
                 return out + v0 * self.v_alpha.repeat_interleave(head_dim).to(out.dtype)
             self.blocks[0].self_attn.v_proj.register_forward_hook(capture)
             last.self_attn.v_proj.register_forward_hook(add)
+        # L122 (user, 2 Dec): a state-dependent injection strength. Each token adds g(s) * W n(e) instead of the same
+        # W n(e): T_j(s, e) = norm_out(s + g_j(s) W_j n(e)), g_j(s) = 2 sigmoid(w_j . rms(s) + b_j), one scalar per token
+        # per translator (loop T, T_out); w_j, b_j zero init so g = 1 and the model starts exactly as the base arm.
+        # Built last (zeros, no RNG), so every other tensor keeps the base arm's init.
+        # Variants (t_sgate): True / 'scalar' (V1) as above; 'cos' (V3): g = 2 sigmoid(alpha (1 - cos(s, u)) + beta), two
+        # scalars per translator (geometry: a state already aligned with its injection gets less, a drifted one more);
+        # 'lowrank' (V5): a per-channel gate g = 2 sigmoid(B A rms(s)) in R^d, A (64 x d) N(0, 0.02), B (d x 64) zero init.
+        self.sgate_w = self.sgate_b = self.sgate_ab = self.sgate_A = self.sgate_B = None
+        self.sgate_mode = None
+        if f.get('t_sgate'):
+            if f.get('t_form') != 'we' or f.get('t_proj') or f.get('t_depth') or f.get('pair_shared_we') or self.t_mid is not None:
+                raise ValueError('t_sgate is defined for the plain we translators')
+            mode = 'scalar' if f['t_sgate'] is True else f['t_sgate']
+            nt = len(self.translators)
+            if mode == 'scalar':
+                self.sgate_w = nn.Parameter(torch.zeros(nt, config.d))
+                self.sgate_b = nn.Parameter(torch.zeros(nt))
+            elif mode == 'cos':
+                self.sgate_ab = nn.Parameter(torch.zeros(nt, 2))
+            elif mode == 'lowrank':
+                self.sgate_A = nn.Parameter(torch.randn(nt, 64, config.d) * .02)
+                self.sgate_B = nn.Parameter(torch.zeros(nt, config.d, 64))
+            else:
+                raise ValueError(f't_sgate {mode}')
+            self.sgate_mode = mode
 
     def _mids(self):
         return () if self.t_mid is None else (self.t_mid, *self.t_mid_more)
