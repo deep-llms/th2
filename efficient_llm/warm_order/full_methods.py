@@ -719,6 +719,15 @@ KINDS = dict(huginn=HuginnLM, ouro=OuroLM, mor=MoRLM)
 
 
 def make_full_model(config, arm, spec):
+    if spec['full']['kind'] == 'huginn_official':  # L126: Huginn with the authors' own model code (vendored unmodified)
+        from .huginn_official_lm import HuginnOfficialLM
+        return HuginnOfficialLM(config, arm, spec)
+    if spec['full']['kind'] == 'ouro_official':  # Ouro with the authors' own model code (vendored unmodified)
+        from .ouro_official_lm import OuroOfficialLM
+        return OuroOfficialLM(config, arm, spec)
+    if spec['full']['kind'] == 'mor_official':  # MoR with the authors' own model code (vendored unmodified)
+        from .mor_official_lm import MoROfficialLM
+        return MoROfficialLM(config, arm, spec)
     return KINDS[spec['full']['kind']](config, arm, spec)
 
 

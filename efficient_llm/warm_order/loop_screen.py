@@ -1044,6 +1044,26 @@ for _base in ('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14', 'dotpair_c4_p2c2
     SPECS[_base.replace('_we_tbp_', '_wesg_tbp_')] = dict(SPECS[_base], dotrec=dict(SPECS[_base]['dotrec'], t_sgate=True))
     SPECS[_base.replace('_we_tbp_', '_wesgc_tbp_')] = dict(SPECS[_base], dotrec=dict(SPECS[_base]['dotrec'], t_sgate='cos'))
     SPECS[_base.replace('_we_tbp_', '_wesgl_tbp_')] = dict(SPECS[_base], dotrec=dict(SPECS[_base]['dotrec'], t_sgate='lowrank'))
+# L126 (user, 2 Dec): baselines exactly as published, DOT keeps GQA. Huginn's published attention is MHA (kv heads = q heads;
+# official raven_modeling_minimal.py has no GQA), so Huginn (2, 4, 2) MHA at d768 / d1536 / d2048, two LRs each around the
+# GQA optima, compared with the existing GQA DOT arms. In MHA the port is the official math (parity test, 4/4 heads).
+_MHA = lambda cfg: dict(cfg, kv_heads=cfg['heads'])
+_D768 = dict(d=768, heads=12, kv_heads=4, head_dim=64, ff=2048)
+for _lr, _tag, _cfg in ((2.0, '20', _D768), (2.8, '28', _D768), (.7, '07_d1536', D1536), (1.0, '10_d1536', D1536),
+                        (.35, '035_d2048', D2048), (.5, '05_d2048', D2048)):
+    SPECS[f'huginn_p2c4c2_r1_mha_lr{_tag}'] = dict(SPECS['huginn_p2c4c2_r1_lr28'], lr_scale=_lr, config=_MHA(_cfg))
+    # the same arms run with the authors' own model code (efficient_llm/baselines/huginn_official): L126 uses these
+    SPECS[f'huginn_off_p2c4c2_r1_lr{_tag}'] = dict(SPECS[f'huginn_p2c4c2_r1_mha_lr{_tag}'],
+                                                  full=dict(SPECS['huginn_p2c4c2_r1_lr28']['full'], kind='huginn_official'))
+# Ouro with the authors' own model code (efficient_llm/baselines/ouro_official; published MHA, rope_theta 1e6), T = 4 as
+# published, d768 at the f19 LR and two neighbours; needs envs/ouro_env.txt (transformers 4.55.0)
+for _lr, _tag in ((1.0, '10'), (.7, '07'), (1.4, '14')):
+    SPECS[f'ouro_off_t4_lr{_tag}'] = dict(SPECS['ouro_t4'], lr_scale=_lr, config=_MHA(_D768),
+                                         full=dict(SPECS['ouro_t4']['full'], kind='ouro_official'))
+# MoR with the authors' own model code (efficient_llm/baselines/mor_official; published GQA 3:1 = our 12 / 4 at d768),
+# Middle-Cycle 1 + 3 + 1 as mor_mc3, three LRs; needs envs/mor_env.txt (transformers 4.52.4, omegaconf)
+for _lr, _tag in ((1.0, '10'), (1.4, '14'), (2.0, '20')):
+    SPECS[f'mor_off_mc3_lr{_tag}'] = dict(SPECS['mor_mc3'], lr_scale=_lr, full=dict(SPECS['mor_mc3']['full'], kind='mor_official'))
 # L111 (1 Dec): fairness control for L109 / L109b: Huginn (2, 4, 2) with the same readout value residual, d768 x2.8
 SPECS['huginn_p2c4c2_r1_vres_lr28'] = dict(SPECS['huginn_p2c4c2_r1_lr28'],
                                            full=dict(SPECS['huginn_p2c4c2_r1_lr28']['full'], value_residual=True))
@@ -1132,6 +1152,12 @@ SPECS.update({f'{a}_4x': dict(SPECS[a], steps=49152) for a in (
     'huginn_p2c4c2_r1_lr035_d2048', 'huginn_p2c4c2_r1_lr05_d2048', 'huginn_p2c4c2_r1_lr07_d2048',
     'huginn_p1c6c1_r1_lr20', 'huginn_p1c6c1_r1_lr28', 'huginn_p1c6c1_r1_lr07_d1536', 'huginn_p1c6c1_r1_lr10_d1536',
     'huginn_p1c6c1_r1_lr035_d2048', 'huginn_p1c6c1_r1_lr05_d2048',
+    'huginn_p2c4c2_r1_mha_lr20', 'huginn_p2c4c2_r1_mha_lr28', 'huginn_p2c4c2_r1_mha_lr07_d1536',
+    'huginn_p2c4c2_r1_mha_lr10_d1536', 'huginn_p2c4c2_r1_mha_lr035_d2048', 'huginn_p2c4c2_r1_mha_lr05_d2048',
+    'huginn_off_p2c4c2_r1_lr20', 'huginn_off_p2c4c2_r1_lr28', 'huginn_off_p2c4c2_r1_lr07_d1536',
+    'huginn_off_p2c4c2_r1_lr10_d1536', 'huginn_off_p2c4c2_r1_lr035_d2048', 'huginn_off_p2c4c2_r1_lr05_d2048',
+    'ouro_off_t4_lr10', 'ouro_off_t4_lr07', 'ouro_off_t4_lr14',
+    'mor_off_mc3_lr10', 'mor_off_mc3_lr14', 'mor_off_mc3_lr20',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_we1_tbp_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we1_tbp_lr035_d1536',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_wesg_tbp_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_wesg_tbp_lr035_d1536',
     'dotpair_c4_p2c2_r1_inj_lin_si_coda_wesgc_tbp_lr14', 'dotpair_c4_p2c2_r1_inj_lin_si_coda_wesgc_tbp_lr035_d1536',
@@ -1247,6 +1273,12 @@ SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr035_d1536_tm'] = dict(
 # L119 (2 Dec): the truncated (2, 4, 2) DOT (the default since L113) at 8x, against the L108 Huginn 8x arms
 SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14_8x'] = dict(SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14_4x'],
                                                                  steps=98304)
+# L127 (2 Dec): the best DOT layout, (1, 6, 1) with k = 1 truncation, at d768 4x and 8x (does it keep the lead with more tokens?)
+SPECS['dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr14'] = dict(
+    SPECS['dotpair_c6_r1_inj_lin_si_coda_we_lr14'],
+    dotrec=dict(SPECS['dotpair_c6_r1_inj_lin_si_coda_we_lr14']['dotrec'], full_backprop=False))
+SPECS['dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr14_4x'] = dict(SPECS['dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr14'], steps=49152)
+SPECS['dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr14_8x'] = dict(SPECS['dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr14'], steps=98304)
 ALL_ARMS = tuple(SPECS)
 
 
@@ -1296,9 +1328,9 @@ def block_applications(arm, passes=3):
     spec = SPECS[arm]
     if spec.get('full'):  # nominal layer applications at inference (MoR: expected under its capacities)
         f = spec['full']
-        if f['kind'] == 'huginn':
+        if f['kind'] in ('huginn', 'huginn_official'):
             return f['prelude'] + f['core'] * f['mean_recurrence'] + f['coda']
-        if f['kind'] == 'ouro':
+        if f['kind'] in ('ouro', 'ouro_official'):
             return f['layers'] * f['steps']
         caps = f.get('capacity') or [(f['recursions'] - i) / f['recursions'] for i in range(f['recursions'])]
         return 2 + f['base_depth'] * sum(caps)
