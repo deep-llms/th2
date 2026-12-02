@@ -1,0 +1,14 @@
+# manager: conda
+# fresh: true
+# python: 3.11
+# Ouro official model code (efficient_llm/baselines/ouro_official) needs transformers 4.55.0 (its check_model_inputs API
+# fails under 4.57). Same torch / data stack as a2_env; tokenizers / hub resolved by pip for transformers 4.55.0.
+pip
+torch==2.14.1
+transformers==4.55.0
+accelerate==1.13.0
+datasets==4.8.5
+safetensors==0.8.0
+numpy==2.4.6
+pyarrow==26.0.0
+zstandard
