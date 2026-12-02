@@ -402,6 +402,11 @@ class DotRecurrent(EmbeddingAnchor):
             u = self.translators[0].anchor(e) if a is None else a[0]
             return self.translators[0](s, e, anchor=u + we_codes[j].to(u.dtype))
         i = 0 if j == 0 else len(self.translators) - 1  # a may carry mid-translator anchors after the base ones
+        if j == 0 and getattr(self, 'tdecay_alog', None) is not None:  # Parcae-style combination (ablation)
+            u = self.translators[0].anchor(e) if a is None else a[0]
+            dt = F.softplus(self.tdecay_dtb.float())
+            decay = torch.exp(-dt * torch.exp(self.tdecay_alog.float()))
+            return (s.float() * decay + dt * u.float()).to(s.dtype)
         mode = getattr(self, 'sgate_mode', None)
         if mode is not None:  # L122: per-token injection strength g(s)
             u = self.translators[i].anchor(e) if a is None else a[i]
@@ -764,6 +769,18 @@ class DotPair(DotRecurrent):
             else:
                 raise ValueError(f't_sgate {mode}')
             self.sgate_mode = mode
+        # Ablation (user, 3 Dec: side-by-side with Parcae): the loop translator keeps its injection W n(e) but combines
+        # it with the state as Parcae does, u = decay * s + dt * W n(e), decay = exp(-softplus(dt_b) * exp(A_log))
+        # per channel (Parcae's DiagonalInjection; A_log = 0 and decay sqrt(1/5) at init, as in its init.py), instead of
+        # renormalising the sum. T_out is unchanged. Built last (no RNG), so every other tensor keeps the base arm's init.
+        self.tdecay_alog = self.tdecay_dtb = None
+        if f.get('t_decay'):
+            if f.get('t_form') != 'we' or f.get('t_sgate') or f.get('t_proj') or f.get('t_depth') or \
+                    f.get('pair_shared_we') or self.t_mid is not None or f.get('layout') != 'pair':
+                raise ValueError('t_decay is defined for the plain we translators of the pair layout')
+            dt0 = -math.log(math.sqrt(1 / 5))
+            self.tdecay_alog = nn.Parameter(torch.zeros(config.d))
+            self.tdecay_dtb = nn.Parameter(torch.full((config.d,), dt0 + math.log(-math.expm1(-dt0))))
 
     def _mids(self):
         return () if self.t_mid is None else (self.t_mid, *self.t_mid_more)

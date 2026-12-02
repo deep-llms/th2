@@ -1292,6 +1292,22 @@ for _base, _cfg in (('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14', _D768), (
     _mha = _base.replace('_we_tbp_', '_we_tbp_mha_')
     SPECS[_mha] = dict(SPECS[_base], config=_MHA(_cfg))
     SPECS[f'{_mha}_4x'] = dict(SPECS[_mha], steps=49152)
+# L132 (user, 3 Dec): side by side with Parcae and with a properly tuned dense model.
+# (a) dense8 (same 8 layers, same GQA config as DOT) LR sweep at 4x, and at x1.25 steps (61440) for training-compute
+#     parity with truncated DOT at r-bar = 1 (forward ~12-14 layer passes, backward 8: ~1.17-1.25x dense8 FLOPs)
+for _lr, _tag in ((.7, '07'), (1.0, '10'), (1.4, '14')):
+    SPECS[f'dense8_sq_lr{_tag}_fa_4x'] = dict(SPECS['dense8'], emb_sqrt_d=True, lr_scale=_lr, fast_attn=True, steps=49152)
+    SPECS[f'dense8_sq_lr{_tag}_fa_c125'] = dict(SPECS[f'dense8_sq_lr{_tag}_fa_4x'], steps=61440)
+for _lr, _tag in ((.5, '05'), (.7, '07'), (1.0, '10')):
+    SPECS[f'dense8_sq_lr{_tag}_fa_d1536_4x'] = dict(SPECS['dense8_sq_lr10_fa_d1536_4x'], lr_scale=_lr)
+    SPECS[f'dense8_sq_lr{_tag}_fa_d1536_c125'] = dict(SPECS[f'dense8_sq_lr{_tag}_fa_d1536_4x'], steps=61440)
+# (b) DOT ablations isolating its two differences from Parcae: the loop translator combines with Parcae's diagonal decay
+#     instead of renormalising (t_decay); no T_out before the coda (final_t=False); and both
+for _base in ('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14_4x', 'dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr05_d1536_4x'):
+    _d = SPECS[_base]['dotrec']
+    SPECS[_base.replace('_we_tbp_', '_wedecay_tbp_')] = dict(SPECS[_base], dotrec=dict(_d, t_decay=True))
+    SPECS[_base.replace('_we_tbp_', '_wenotout_tbp_')] = dict(SPECS[_base], dotrec=dict(_d, final_t=False))
+    SPECS[_base.replace('_we_tbp_', '_wedecaynotout_tbp_')] = dict(SPECS[_base], dotrec=dict(_d, t_decay=True, final_t=False))
 # L131 (2 Dec): the state gates of L122 (V1 scalar, V3 cos, V5 low-rank) on the best DOT layout, (1, 6, 1) with k = 1
 # truncation, at d1536 x0.5; seed-0 screen first (user: fewer repeats)
 for _g, _mode in (('wesg', True), ('wesgc', 'cos'), ('wesgl', 'lowrank')):
