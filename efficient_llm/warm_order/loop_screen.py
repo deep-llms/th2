@@ -1279,6 +1279,25 @@ SPECS['dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr14'] = dict(
     dotrec=dict(SPECS['dotpair_c6_r1_inj_lin_si_coda_we_lr14']['dotrec'], full_backprop=False))
 SPECS['dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr14_4x'] = dict(SPECS['dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr14'], steps=49152)
 SPECS['dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr14_8x'] = dict(SPECS['dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr14'], steps=98304)
+# L128 (2 Dec): Huginn (2, 4, 2) as published (authors' code, MHA) at d768 8x, the faithful baseline for L119 / L127
+SPECS['huginn_off_p2c4c2_r1_lr28_8x'] = dict(SPECS['huginn_off_p2c4c2_r1_lr28_4x'], steps=98304)
+# L130 (2 Dec, proposed after L126 d768 s0: MHA gives Huginn ~0.03): the truncated DOT arms with MHA too (kv heads = q
+# heads, everything else unchanged), (2, 4, 2) and (1, 6, 1) at d768 / d1536 / d2048, at each arm's GQA LR; the GQA arms stay
+# the main line
+for _base, _cfg in (('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14', _D768), ('dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr14', _D768),
+                    ('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr035_d1536', D1536),
+                    ('dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr05_d1536', D1536),
+                    ('dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr035_d2048', D2048),
+                    ('dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr035_d2048', D2048)):
+    _mha = _base.replace('_we_tbp_', '_we_tbp_mha_')
+    SPECS[_mha] = dict(SPECS[_base], config=_MHA(_cfg))
+    SPECS[f'{_mha}_4x'] = dict(SPECS[_mha], steps=49152)
+# L131 (2 Dec): the state gates of L122 (V1 scalar, V3 cos, V5 low-rank) on the best DOT layout, (1, 6, 1) with k = 1
+# truncation, at d1536 x0.5; seed-0 screen first (user: fewer repeats)
+for _g, _mode in (('wesg', True), ('wesgc', 'cos'), ('wesgl', 'lowrank')):
+    _b = 'dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr05_d1536'
+    SPECS[_b.replace('_we_tbp_', f'_{_g}_tbp_')] = dict(SPECS[_b], dotrec=dict(SPECS[_b]['dotrec'], t_sgate=_mode))
+    SPECS[_b.replace('_we_tbp_', f'_{_g}_tbp_') + '_4x'] = dict(SPECS[_b.replace('_we_tbp_', f'_{_g}_tbp_')], steps=49152)
 ALL_ARMS = tuple(SPECS)
 
 

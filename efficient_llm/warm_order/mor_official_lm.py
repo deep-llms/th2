@@ -55,12 +55,29 @@ class MoROfficialLM(_Base):
                                'include_first': True, 'coeff': self.coeff, 'gating': 'weighted'}}})
         model = MoRLlamaForCausalLM._from_config(config, attn_implementation=f.get('attn_implementation', 'sdpa'),
                                                  torch_dtype=torch.float32)
-        model, _ = sharing_strategy(cfg, model)
+        # The published run (middle_cycle_random) picks the shared block's source layers with np.random.choice; the
+        # authors' training seeds numpy with the run seed (HF set_seed). Do the same, from this build's torch seed, and
+        # restore numpy's state, so equal seeds give equal models (the trainer's CPU-vs-GPU qualification needs it).
+        import numpy as np
+        state = np.random.get_state()
+        np.random.seed(torch.initial_seed() % 2**32)
+        try:
+            model, _ = sharing_strategy(cfg, model)
+        finally:
+            np.random.set_state(state)
         model.transform_layer_to_mor_expert(cfg)
         self.mor = model
         self._sampling_loss = None
         # the causal-rule evaluator: the verified port, not a registered submodule (weights copied in before each use)
         object.__setattr__(self, '_twin', None)
+        # the trainer's CPU-vs-device qualification shares the discrete routing decided on CPU with the device model
+        # (as for the port: a sigmoid >= 0.5 decision can flip between CPU and GPU rounding at a random init)
+        self.forced_decisions = None
+
+    @property
+    def decisions(self):
+        """The causal evaluator's last per-recursion decisions (None before the first causal evaluation)."""
+        return None if self._twin is None else self._twin.decisions
 
     @property
     def embed(self):
@@ -89,6 +106,7 @@ class MoROfficialLM(_Base):
         t.load_state_dict({k: v.detach() for k, v in self.port_state().items()}, strict=True)
         t.eval()
         t.eval_mode = dict(self.eval_mode)
+        t.forced_decisions = self.forced_decisions
         return t
 
     def token_losses(self, x, path=None, skip=None, segments=None):

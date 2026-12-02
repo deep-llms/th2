@@ -88,17 +88,29 @@ def check_rows(rows):
         raise RuntimeError('row pins differ from the local pins')
 
 
-def run_jobs(jobs, base, rows, requests, python=sys.executable, poll=20, gpus=None):
+def arm_python(arm, python, kind_python):
+    """The interpreter for one arm: an official-code baseline whose authors' code needs another transformers version
+    (spec full.kind in kind_python, e.g. ouro_official -> ouro_env) runs its fit and score there; every other arm
+    runs on `python`."""
+    if not kind_python:
+        return python
+    from efficient_llm.warm_order.loop_screen import SPECS
+    return kind_python.get(SPECS.get(arm, {}).get('full', {}).get('kind'), python)
+
+
+def run_jobs(jobs, base, rows, requests, python=sys.executable, poll=20, gpus=None, kind_python=None):
     """jobs: [(seed, arm)], any number, queued over the GPUs. Each GPU runs one job at a time: its fit, then (on fit
-    success) its downstream score on the same GPU, then the next pending job, so no GPU idles while work remains."""
+    success) its downstream score on the same GPU, then the next pending job, so no GPU idles while work remains.
+    kind_python: {spec kind: interpreter} for the arms that need their own environment (arm_python)."""
     gpus = list(GPUS if gpus is None else gpus)
     (base/'logs').mkdir(parents=True, exist_ok=True)
     pending, results, running = list(jobs), {}, {}
 
     def start(gpu, seed, arm, stage):
-        argv = ([python, '-u', 'scripts/local_screen.py', 'run', '--rows', str(rows), '--base', str(base),
+        py = arm_python(arm, python, kind_python)
+        argv = ([py, '-u', 'scripts/local_screen.py', 'run', '--rows', str(rows), '--base', str(base),
                  '--seed', str(seed), '--arm', arm] if stage == 'fit' else
-                [python, '-u', 'scripts/local_downstream.py', 'score', '--base', str(base), '--seed', str(seed),
+                [py, '-u', 'scripts/local_downstream.py', 'score', '--base', str(base), '--seed', str(seed),
                  '--arm', arm, '--requests', str(requests)])
         env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), OMP_NUM_THREADS='8', PYTHONDONTWRITEBYTECODE='1')
         log = (base/'logs'/f'{stage}-s{seed}-{arm}.log').open('x')
@@ -180,6 +192,13 @@ def supervise(a):
     from efficient_llm.warm_order.loop_screen import SPECS
     if any(arm not in SPECS for _, arm in jobs) or len(set(jobs)) != len(jobs):
         raise ValueError('unknown or duplicate job')
+    kind_python = dict(kv.split('=', 1) for kv in a.kind_python)
+    if set(kind_python) - {'ouro_official', 'mor_official'} or \
+            any(not (Path(v).is_file() and os.access(v, os.X_OK)) for v in kind_python.values()):
+        raise ValueError(f'bad --kind-python {kind_python}')
+    needed = {SPECS[arm].get('full', {}).get('kind') for _, arm in jobs} & {'ouro_official', 'mor_official'}
+    if needed - set(kind_python):  # refuse before any stop: these arms cannot run in the training env
+        raise ValueError(f'no interpreter for {sorted(needed - set(kind_python))}')
     if sha(a.requests) != '6282100c39545c6d14b219a4a6538e4ecf13b94a12b97c19c68c18c61a450091':
         raise RuntimeError('downstream requests differ from the pin')
     check_rows(a.rows)
@@ -194,7 +213,7 @@ def supervise(a):
     if shutil.disk_usage(a.base).free < 200 * 1024**3:
         raise RuntimeError('insufficient disk')
     write_json(a.base/'admission.json', dict(jobs=jobs, native=native, inspection_sha256=a.inspection_sha256,
-                                             utc=time.time()))
+                                             kind_python=kind_python, utc=time.time()))
     guard_marker = None
     if GUARD.is_dir() and (GUARD/'gpu_guard.sh').is_file():
         if sha(GUARD/'gpu_guard.sh') != GUARD_HASH:
@@ -216,7 +235,7 @@ def supervise(a):
         write_json(a.base/'before-reclaim.json', before)
         reclaimed = True
         stop_burns(a.base, {native[0]: native[1]})
-        results = run_jobs(jobs, a.base, a.rows, a.requests)
+        results = run_jobs(jobs, a.base, a.rows, a.requests, kind_python=kind_python)
         success = all(r.get('fit') == 0 and r.get('downstream') == 0 for r in results.values()) and \
             len(results) == len(jobs)
     except BaseException as failure:
@@ -252,4 +271,6 @@ if __name__ == '__main__':
     p.add_argument('--inspection', type=Path, required=True)
     p.add_argument('--inspection-sha256', required=True)
     p.add_argument('--jobs', nargs='+', required=True)
+    p.add_argument('--kind-python', nargs='*', default=[], metavar='KIND=PYTHON',
+                   help='interpreter for official-code baselines, e.g. ouro_official=/mnt/local/conda-py311/envs/ouro_env/bin/python3.11')
     sys.exit(supervise(p.parse_args()))
