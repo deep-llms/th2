@@ -2,7 +2,7 @@
 pinned revisions, and with copied weights the official-code model equals the verified port (same checks as
 tests/test_dot_recurrent.py Huginn/Ouro/MoROfficialCodeTests; the runner's exec tree ships code only, not tests).
 
-usage: python scripts/official_code_check.py huginn|ouro|mor     (huginn: a2_env; ouro: ouro_env; mor: mor_env)
+usage: python scripts/official_code_check.py huginn|ouro|mor|parcae  (huginn, parcae: a2_env; ouro: ouro_env; mor: mor_env)
 Prints OFFICIAL_CODE_CHECK <kind> PASS / FAIL and exits non-zero on failure.
 """
 import hashlib
@@ -36,9 +36,9 @@ def tokens(c):
 
 def files(kind):
     root = ROOT/'efficient_llm/baselines'/f'{kind}_official'
-    if kind == 'mor':
+    if kind in ('mor', 'parcae'):
         pins = dict(line.split(maxsplit=1)[::-1] for line in (root/'SHA256SUMS').read_text().splitlines())
-        assert len(pins) == 22, len(pins)
+        assert len(pins) == {'mor': 22, 'parcae': 48}[kind], len(pins)
     else:
         pins = PINS[kind]
     for name, digest in pins.items():
@@ -127,13 +127,36 @@ def mor():
         close(off.token_losses(x), port.token_losses(x), 'eval causal rule')
 
 
+def parcae():
+    """Parcae and its GPT (no port: the wrapper calls the authors' modules): the wrapper's final hidden state equals the
+    ln_f output of the authors' own forward, exactly, at r = 1 and 2 (Parcae) and for the 8-layer GPT. Their code imports
+    triton at load, so a GPU must be visible (the check itself runs on CPU)."""
+    c = Config(d=256, heads=2, kv_heads=2, head_dim=128, ff=1024, vocab=97, prefix=4, length=256)
+    x = torch.randint(0, c.vocab, (2, c.length), generator=torch.Generator().manual_seed(1))
+    for f, pairs in ((dict(kind='parcae_official', prelude=2, core=4, coda=2, mean_recurrence=2, backprop=1), (1, 2)),
+                     (dict(kind='parcae_gpt_official', layers=8), (None,))):
+        torch.manual_seed(0)
+        m = make_full_model(c, 'parcae_check', dict(full=f)).eval()
+        for r in pairs:
+            got = {}
+            hook = m.parcae.transformer.ln_f.register_forward_hook(lambda mod, i, o: got.__setitem__('h', o))
+            with torch.no_grad():
+                kw = {} if r is None else dict(num_steps_pair=torch.tensor([r, 0]))
+                m.parcae(x, **kw)  # no labels: their plain logits path (the fused training head is triton-only)
+                if r is not None:
+                    m.eval_mode = dict(steps=r)
+                ours = m.hidden(x)
+            hook.remove()
+            torch.testing.assert_close(ours, got['h'], rtol=0, atol=0, msg=f'{f["kind"]} r={r}')
+
+
 def main():
     kind = sys.argv[1]
     import transformers
     out = dict(kind=kind, torch=torch.__version__, transformers=transformers.__version__)
     try:
         out['vendored_files'] = files(kind)
-        {'huginn': huginn, 'ouro': ouro, 'mor': mor}[kind]()
+        {'huginn': huginn, 'ouro': ouro, 'mor': mor, 'parcae': parcae}[kind]()
         out['status'] = 'PASS'
     except Exception as e:  # report and fail
         out.update(status='FAIL', error=f'{type(e).__name__}: {e}'[:400])

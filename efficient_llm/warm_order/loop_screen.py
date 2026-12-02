@@ -1314,6 +1314,21 @@ for _g, _mode in (('wesg', True), ('wesgc', 'cos'), ('wesgl', 'lowrank')):
     _b = 'dotpair_c6_r1_inj_lin_si_coda_we_tbp_lr05_d1536'
     SPECS[_b.replace('_we_tbp_', f'_{_g}_tbp_')] = dict(SPECS[_b], dotrec=dict(SPECS[_b]['dotrec'], t_sgate=_mode))
     SPECS[_b.replace('_we_tbp_', f'_{_g}_tbp_') + '_4x'] = dict(SPECS[_b.replace('_we_tbp_', f'_{_g}_tbp_')], steps=49152)
+# L133 (user, 3 Dec: "is Parcae at 1x better than dense"; side by side with DOT): Parcae and the dense Transformer of the
+# Parcae paper, both with the authors' own code, optimizer (MuonAdamW) and schedule (efficient_llm/baselines/parcae_official,
+# parcae_official_lm.py). Published head size 128 (MHA), FFN 4d, value embeddings; Parcae (2, 4, 2) with mean recurrence 2
+# and backprop depth 1 (scored at r = 1: the same 8 layer passes as the 8-layer GPT); the GPT also at x1.25 steps (Parcae's
+# mean training FLOPs are ~1.17x the GPT's). Published LR 8e-3 is for 32x our batch, so 2e-3 / 4e-3 / 8e-3.
+_P768 = dict(d=768, heads=6, kv_heads=6, head_dim=128, ff=3072)
+_P1536 = dict(d=1536, heads=12, kv_heads=12, head_dim=128, ff=6144)
+for _lr, _lt in ((2e-3, '2e3'), (4e-3, '4e3'), (8e-3, '8e3')):
+    for _sz, _cfg in (('', _P768), ('_d1536', _P1536)):
+        _common = dict(blocks=4, loop=None, mix='full', var=False, fast_attn=True, lr_scale=_lr / 6e-4, config=_cfg)
+        SPECS[f'parcae_off_p2c4c2_mu2_lr{_lt}{_sz}_4x'] = dict(
+            _common, steps=49152, full=dict(kind='parcae_official', prelude=2, core=4, coda=2, mean_recurrence=2, backprop=1))
+        for _tag, _steps in (('4x', 49152), ('c125', 61440)):
+            SPECS[f'parcae_gpt8_lr{_lt}{_sz}_{_tag}'] = dict(
+                _common, blocks=8, steps=_steps, full=dict(kind='parcae_gpt_official', layers=8))
 ALL_ARMS = tuple(SPECS)
 
 
@@ -1365,6 +1380,10 @@ def block_applications(arm, passes=3):
         f = spec['full']
         if f['kind'] in ('huginn', 'huginn_official'):
             return f['prelude'] + f['core'] * f['mean_recurrence'] + f['coda']
+        if f['kind'] == 'parcae_official':  # native = the trained mean depth (r = 1 is scored as a variant)
+            return f['prelude'] + f['core'] * f['mean_recurrence'] + f['coda']
+        if f['kind'] == 'parcae_gpt_official':
+            return f['layers']
         if f['kind'] in ('ouro', 'ouro_official'):
             return f['layers'] * f['steps']
         caps = f.get('capacity') or [(f['recursions'] - i) / f['recursions'] for i in range(f['recursions'])]
