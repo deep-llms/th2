@@ -275,3 +275,44 @@ class ParcaeDotLM(ParcaeOfficialLM):
 
     def _pre_coda(self, h, e):
         return self.parcae.transformer.t_out(h, e)
+
+
+class LowRankStateGate(torch.nn.Module):
+    """DOT's L122 V5 / L131 state gate (wesgl): g(s) = 2 sigmoid(B A rmsnorm(s)) per channel, rank 64, A ~ N(0, .02),
+    B = 0 so g = 1 at init (the gated model starts as the ungated one)."""
+
+    def __init__(self, d, rank=64):
+        super().__init__()
+        self.gate_A = torch.nn.Parameter(torch.randn(rank, d) * .02)
+        self.gate_B = torch.nn.Parameter(torch.zeros(d, rank))
+
+    def forward(self, s):
+        sf = s.float()
+        ns = sf * torch.rsqrt(sf.pow(2).mean(-1, keepdim=True) + 1e-6)
+        return (2 * torch.sigmoid((ns @ self.gate_A.float().t()) @ self.gate_B.float().t())).to(s.dtype)
+
+
+class GatedDiagonalInjection(torch.nn.Module):
+    """Parcae's DiagonalInjection with the state gate on its input term: decay * h + g(h) * dt * B e. The authors' module
+    is kept as `inner` (same A_log / dt_bias / B parameters, init and optimizer grouping); only the gate is added."""
+
+    def __init__(self, inner, d):
+        super().__init__()
+        self.inner = inner
+        self.gate = LowRankStateGate(d)
+
+    def forward(self, x_t, e):
+        a = self.inner
+        dt = torch.nn.functional.softplus(a.dt_bias)
+        decay = torch.exp(-dt * torch.exp(a.A_log))
+        return x_t * decay + self.gate(x_t) * (dt * (e @ a.B.T))
+
+
+class ParcaeGateLM(ParcaeOfficialLM):
+    """L134 (user, 3 Dec: the state gate is the only new piece; test it where it matters): the authors' Parcae and recipe
+    with DOT's low-rank state gate (which passed at d1536 in L131) on the injection term of Parcae's update."""
+
+    def __init__(self, c, arm, spec):
+        super().__init__(c, arm, spec)
+        m = self.parcae
+        m.transformer['adapter'] = GatedDiagonalInjection(m.transformer['adapter'], m.config.n_embd)

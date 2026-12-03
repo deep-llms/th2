@@ -1342,6 +1342,9 @@ SPECS['parcae_dot_p2c4c2_mu2_lr4e3_4x'] = dict(SPECS['parcae_off_p2c4c2_mu2_lr4e
                                                full=dict(SPECS['parcae_off_p2c4c2_mu2_lr4e3_4x']['full'], kind='parcae_dot'))
 SPECS['parcae_dot_p2c4c2_mu2_lr8e3_d1536_4x'] = dict(
     SPECS['parcae_off_p2c4c2_mu2_lr8e3_d1536_4x'], full=dict(SPECS['parcae_off_p2c4c2_mu2_lr8e3_d1536_4x']['full'], kind='parcae_dot'))
+# L134b: Parcae + DOT's low-rank state gate (L131 wesgl passed at d1536) on the injection term of Parcae's update
+for _a in ('parcae_off_p2c4c2_mu2_lr4e3_4x', 'parcae_off_p2c4c2_mu2_lr8e3_d1536_4x'):
+    SPECS[_a.replace('parcae_off_', 'parcae_gate_')] = dict(SPECS[_a], full=dict(SPECS[_a]['full'], kind='parcae_gate'))
 ALL_ARMS = tuple(SPECS)
 
 
@@ -1393,7 +1396,7 @@ def block_applications(arm, passes=3):
         f = spec['full']
         if f['kind'] in ('huginn', 'huginn_official'):
             return f['prelude'] + f['core'] * f['mean_recurrence'] + f['coda']
-        if f['kind'] in ('parcae_official', 'parcae_dot'):  # native = the trained mean depth (r = 1 is a variant)
+        if f['kind'] in ('parcae_official', 'parcae_dot', 'parcae_gate'):  # native = the trained mean depth (r = 1 is a variant)
             return f['prelude'] + f['core'] * f['mean_recurrence'] + f['coda']
         if f['kind'] == 'parcae_gpt_official':
             return f['layers']

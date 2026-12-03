@@ -734,6 +734,9 @@ def make_full_model(config, arm, spec):
     if spec['full']['kind'] == 'parcae_dot':  # L134: DOT's three differences inside the authors' Parcae and recipe
         from .parcae_official_lm import ParcaeDotLM
         return ParcaeDotLM(config, arm, spec)
+    if spec['full']['kind'] == 'parcae_gate':  # L134: Parcae (authors' code and recipe) + DOT's low-rank state gate
+        from .parcae_official_lm import ParcaeGateLM
+        return ParcaeGateLM(config, arm, spec)
     if spec['full']['kind'] == 'parcae_gpt_official':  # L133: the dense Transformer of the Parcae paper, its code and recipe
         from .parcae_official_lm import ParcaeGPTOfficialLM
         return ParcaeGPTOfficialLM(config, arm, spec)
