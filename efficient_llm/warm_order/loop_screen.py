@@ -1345,6 +1345,10 @@ SPECS['parcae_dot_p2c4c2_mu2_lr8e3_d1536_4x'] = dict(
 # L134b: Parcae + DOT's low-rank state gate (L131 wesgl passed at d1536) on the injection term of Parcae's update
 for _a in ('parcae_off_p2c4c2_mu2_lr4e3_4x', 'parcae_off_p2c4c2_mu2_lr8e3_d1536_4x'):
     SPECS[_a.replace('parcae_off_', 'parcae_gate_')] = dict(SPECS[_a], full=dict(SPECS[_a]['full'], kind='parcae_gate'))
+# L135 (user, 3 Dec): which of DOT's three differences beats Parcae: each one alone inside the official Parcae recipe, d1536
+for _part, _tag in (('combine', 'dotcomb'), ('tout', 'dottout'), ('s0', 'dots0')):
+    _a = 'parcae_dot_p2c4c2_mu2_lr8e3_d1536_4x'
+    SPECS[_a.replace('parcae_dot_', f'parcae_{_tag}_')] = dict(SPECS[_a], full=dict(SPECS[_a]['full'], dot_parts=(_part,)))
 ALL_ARMS = tuple(SPECS)
 
 

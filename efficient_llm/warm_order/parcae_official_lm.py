@@ -262,19 +262,31 @@ class ParcaeDotLM(ParcaeOfficialLM):
       3. initial state h_0 = e (DOT) instead of Parcae's random like-init draw.
     Only modules are swapped on the instance; the vendored files are unchanged."""
 
+    PARTS = ('combine', 'tout', 's0')
+
     def __init__(self, c, arm, spec):
         super().__init__(c, arm, spec)
+        # L135 (user, 3 Dec): single-difference ablations swap in only some of DOT's three differences
+        self.parts = tuple(self.f.get('dot_parts', self.PARTS))
+        if not self.parts or set(self.parts) - set(self.PARTS):
+            raise ValueError(f'dot_parts must be a non-empty subset of {self.PARTS}')
         m = self.parcae
         cfg = m.config
-        m.transformer['adapter'] = DotInjection(cfg)
-        del m.transformer['C']
-        m.transformer['t_out'] = DotOut(cfg)  # inside the model, so the authors' param grouping sees it
+        if 'combine' in self.parts:
+            m.transformer['adapter'] = DotInjection(cfg)
+        if 'tout' in self.parts:
+            del m.transformer['C']
+            m.transformer['t_out'] = DotOut(cfg)  # inside the model, so the authors' param grouping sees it
 
     def _initial_state(self, input_embeds):
-        return input_embeds  # DOT: s_0 = e
+        if 's0' in self.parts:
+            return input_embeds  # DOT: s_0 = e
+        return super()._initial_state(input_embeds)  # Parcae's like-init draw (fixed draw in evaluation)
 
     def _pre_coda(self, h, e):
-        return self.parcae.transformer.t_out(h, e)
+        if 'tout' in self.parts:
+            return self.parcae.transformer.t_out(h, e)
+        return super()._pre_coda(h, e)
 
 
 class LowRankStateGate(torch.nn.Module):
