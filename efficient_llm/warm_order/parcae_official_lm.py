@@ -221,11 +221,36 @@ class ParcaeGPTOfficialLM(ParcaeOfficialLM):
         return self.f['layers']
 
 
+class CosStateGate(torch.nn.Module):
+    """DOT's L122 V3 / L131 cos gate (wesgc): g = 2 sigmoid(alpha (1 - cos(s, u)) + beta), one scalar per token, alpha =
+    beta = 0 at init (g = 1)."""
+
+    def __init__(self):
+        super().__init__()
+        self.gate_ab = torch.nn.Parameter(torch.zeros(2))
+
+    def forward(self, s, u):
+        cos = torch.nn.functional.cosine_similarity(s.float(), u.float(), dim=-1, eps=1e-6)
+        alpha, beta = self.gate_ab.float()
+        return (2 * torch.sigmoid(alpha * (1 - cos) + beta)).unsqueeze(-1).to(s.dtype)
+
+
+def _make_gate(kind, d):
+    if kind is None:
+        return None
+    if kind == 'lowrank':
+        return LowRankStateGate(d)
+    if kind == 'cos':
+        return CosStateGate()
+    raise ValueError(f'gate {kind}')
+
+
 class DotInjection(torch.nn.Module):
     """DOT's loop translator (we form) in Parcae's adapter slot: u = norm_out(h + W norm_e(e)), replacing Parcae's
-    decay * h + dt * B e. W is initialised as Parcae initialises B (identity), so the combination rule is the only change."""
+    decay * h + dt * B e. W is initialised as Parcae initialises B (identity), so the combination rule is the only change.
+    L136: with a state gate (DOT's L131 wesgl / wesgc), u = norm_out(h + g(h) * W norm_e(e))."""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, gate=None):
         super().__init__()
         d = cfg.n_embd
         self.W = torch.nn.Linear(d, d, bias=False)
@@ -233,25 +258,24 @@ class DotInjection(torch.nn.Module):
             self.W.weight.copy_(torch.eye(d))
         self.norm_e = cfg.Norm(d, eps=cfg.norm_eps)
         self.norm_out = cfg.Norm(d, eps=cfg.norm_eps)
+        self.gate_kind = gate
+        self.gate = _make_gate(gate, d)
 
     def forward(self, x, e):
-        return self.norm_out(x + self.W(self.norm_e(e)))
+        u = self.W(self.norm_e(e))
+        if self.gate is not None:
+            u = (self.gate(x) if self.gate_kind == 'lowrank' else self.gate(x, u)) * u
+        return self.norm_out(x + u)
 
 
-class DotOut(torch.nn.Module):
+class DotOut(DotInjection):
     """DOT's T_out in Parcae's C slot: h = norm_out(h_T + W norm_e(e)) re-injects the prelude output before the coda,
-    replacing Parcae's C h_T. W is initialised as Parcae initialises C (normal, the init table's std)."""
+    replacing Parcae's C h_T. W is initialised as Parcae initialises C (normal, the init table's std). Gated as the loop
+    translator when a state gate is set (DOT's L131 gates both translators)."""
 
-    def __init__(self, cfg):
-        super().__init__()
-        d = cfg.n_embd
-        self.W = torch.nn.Linear(d, d, bias=False)
+    def __init__(self, cfg, gate=None):
+        super().__init__(cfg, gate)
         cfg.init.fn('C', cfg.n_layers_in_prelude)(self.W.weight)
-        self.norm_e = cfg.Norm(d, eps=cfg.norm_eps)
-        self.norm_out = cfg.Norm(d, eps=cfg.norm_eps)
-
-    def forward(self, h, e):
-        return self.norm_out(h + self.W(self.norm_e(e)))
 
 
 class ParcaeDotLM(ParcaeOfficialLM):
@@ -272,11 +296,14 @@ class ParcaeDotLM(ParcaeOfficialLM):
             raise ValueError(f'dot_parts must be a non-empty subset of {self.PARTS}')
         m = self.parcae
         cfg = m.config
+        gate = self.f.get('gate')  # L136: DOT's state gate on both translators (requires both of them)
+        if gate is not None and not {'combine', 'tout'} <= set(self.parts):
+            raise ValueError('the state gate is defined for the full DOT translators')
         if 'combine' in self.parts:
-            m.transformer['adapter'] = DotInjection(cfg)
+            m.transformer['adapter'] = DotInjection(cfg, gate)
         if 'tout' in self.parts:
             del m.transformer['C']
-            m.transformer['t_out'] = DotOut(cfg)  # inside the model, so the authors' param grouping sees it
+            m.transformer['t_out'] = DotOut(cfg, gate)  # inside the model, so the authors' param grouping sees it
 
     def _initial_state(self, input_embeds):
         if 's0' in self.parts:

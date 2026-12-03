@@ -1349,6 +1349,11 @@ for _a in ('parcae_off_p2c4c2_mu2_lr4e3_4x', 'parcae_off_p2c4c2_mu2_lr8e3_d1536_
 for _part, _tag in (('combine', 'dotcomb'), ('tout', 'dottout'), ('s0', 'dots0')):
     _a = 'parcae_dot_p2c4c2_mu2_lr8e3_d1536_4x'
     SPECS[_a.replace('parcae_dot_', f'parcae_{_tag}_')] = dict(SPECS[_a], full=dict(SPECS[_a]['full'], dot_parts=(_part,)))
+# L136 (user, 3 Dec: DOT in Parcae + the state gate): DOT's L131 gates (low-rank wesgl, cos wesgc) on both translators of
+# DOT inside the official Parcae recipe (ParcaeDotLM), d768 4e-3 and d1536 8e-3, seeds 0 / 1
+for _g, _tag in (('lowrank', 'dotgl'), ('cos', 'dotgc')):
+    for _a in ('parcae_dot_p2c4c2_mu2_lr4e3_4x', 'parcae_dot_p2c4c2_mu2_lr8e3_d1536_4x'):
+        SPECS[_a.replace('parcae_dot_', f'parcae_{_tag}_')] = dict(SPECS[_a], full=dict(SPECS[_a]['full'], gate=_g))
 ALL_ARMS = tuple(SPECS)
 
 
