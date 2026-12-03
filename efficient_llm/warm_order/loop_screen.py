@@ -1361,6 +1361,28 @@ for _lt, _sz in (('4e3', ''), ('8e3', '_d1536')):
     for _tag in ('off', 'dot'):
         _a = f'parcae_{_tag}_p2c4c2_mu2_lr{_lt}{_sz}_4x'
         SPECS[_a.replace('_p2c4c2_', '_p1c6c1_')] = dict(SPECS[_a], full=dict(SPECS[_a]['full'], prelude=1, core=6, coda=1))
+# L138 (user, 4 Dec: compare our DOT and DOT-in-Parcae fairly; does the value embedding help Parcae / DOT-in-Parcae?),
+# d768, seed 0 first. Single swaps of one recipe ingredient in DOT-in-Parcae (2, 4, 2) at 4e-3, plus Parcae without value
+# embeddings, plus our DOT at the same wall-clock as DOT-in-Parcae (B200: 281K vs 168K tokens/s -> x1.68 steps)
+_PD = 'parcae_dot_p2c4c2_mu2_lr4e3_4x'
+for _a in (_PD, 'parcae_off_p2c4c2_mu2_lr4e3_4x'):
+    SPECS[_a.replace('_lr4e3_', '_lr4e3_nove_')] = dict(SPECS[_a], full=dict(SPECS[_a]['full'], no_ve=True))
+SPECS[_PD.replace('_lr4e3_', '_lr4e3_pbatch_')] = dict(SPECS[_PD], full=dict(SPECS[_PD]['full'], depth='per-batch'))
+SPECS[_PD.replace('_lr4e3_', '_lr4e3_ourblk_')] = dict(SPECS[_PD], full=dict(SPECS[_PD]['full'], blocks='ours'))
+for _lr, _lt in ((8.4e-4, '8p4e4'), (2e-3, '2e3')):  # DOT's AdamW at DOT's tuned peak (6e-4 x 1.4) and a higher one
+    SPECS[f'parcae_dot_p2c4c2_mu2_adamw_lr{_lt}_4x'] = dict(SPECS[_PD], lr_scale=_lr / 6e-4,
+                                                         full=dict(SPECS[_PD]['full'], optim='adamw'))
+SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14_eqt'] = dict(
+    SPECS['dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14_4x'], steps=82432)
+# L139 (user, 4 Dec: direction 1 with pure math): per-loop orthogonal transforms of the shared core weights in
+# DOT-in-Parcae (2, 4, 2) d768 4e-3 (efficient_llm/warm_order/loop_rotation.py); loop 0 untouched, same transform at the
+# same depth, 8 distinct transforms cycled (hdpow: powers of one step; givens: learned angles from 0)
+for _k in ('sign', 'blk64', 'part25', 'hd', 'hdpow', 'haar', 'givens'):
+    SPECS[f'parcae_dotrot_{_k}_ffn_p2c4c2_mu2_lr4e3_4x'] = dict(
+        SPECS[_PD], full=dict(SPECS[_PD]['full'], rot=dict(kind=_k, where=('ffn',))))
+for _k, _w, _tag in (('hd', ('qk',), 'qk'), ('hd', ('q',), 'q'), ('hd', ('ffn', 'qk'), 'ffnqk'), ('haar', ('qk',), 'qk')):
+    SPECS[f'parcae_dotrot_{_k}_{_tag}_p2c4c2_mu2_lr4e3_4x'] = dict(
+        SPECS[_PD], full=dict(SPECS[_PD]['full'], rot=dict(kind=_k, where=_w)))
 ALL_ARMS = tuple(SPECS)
 
 

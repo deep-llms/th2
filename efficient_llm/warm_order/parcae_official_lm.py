@@ -36,19 +36,41 @@ def compute_scaled_muon_wd(base, d_model, d_ref=768):
 
 def parcae_config(c, f):
     """The released parcae-small-140m config, loaded through the authors' own Config.from_name, with only our sizes
-    overridden (head size kept at the published 128, MHA; FFN 4d as published)."""
+    overridden (head size kept at the published 128, MHA; FFN 4d as published).
+
+    L138 fairness ladder (user, 4 Dec): optional swaps of single recipe ingredients, each through the authors' own config
+    fields: f['blocks'] = 'ours' uses DOT's block shapes (GQA, 12 query / 4 key-value heads of 64 at d768, SwiGLU FFN of
+    width 2048 x d / 768) via their GatedMLP + SiLU; f['depth'] = 'per-batch' draws one depth per step for the whole batch
+    (their 'per-batch' method, as our DOT and Huginn do) instead of one per sequence."""
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     from parcae_lm.models.parcae.config import ParcaeConfig
-    head = 128  # the published head size (768 / 6)
-    if c.d % head:
-        raise ValueError('width must be a multiple of the published head size 128')
-    return ParcaeConfig.from_name(
-        'parcae-small-140m', block_size=c.length, vocab_size=c.vocab, n_embd=c.d, num_attention_heads=c.d // head,
-        num_key_value_heads=c.d // head, intermediate_size=4 * c.d, recurrent_embedding_dimension=c.d,
-        recurrent_intermediation_embedding_dimension=4 * c.d, n_layers_in_prelude=f['prelude'],
+    extra = {}
+    if f.get('blocks', 'parcae') == 'ours':
+        heads, kv, ff = c.d // 64, c.d // 192, 2048 * c.d // 768
+        extra = dict(mlp_class_name='GatedMLP', nonlin_name='SiLU')
+    elif f.get('blocks', 'parcae') == 'parcae':
+        head = 128  # the published head size (768 / 6)
+        if c.d % head:
+            raise ValueError('width must be a multiple of the published head size 128')
+        heads = kv = c.d // head
+        ff = 4 * c.d
+    else:
+        raise ValueError(f"blocks {f['blocks']}")
+    if f.get('depth', 'per-sequence') not in ('per-sequence', 'per-batch'):
+        raise ValueError(f"depth {f['depth']}")
+    cfg = ParcaeConfig.from_name(
+        'parcae-small-140m', block_size=c.length, vocab_size=c.vocab, n_embd=c.d, num_attention_heads=heads,
+        num_key_value_heads=kv, intermediate_size=ff, recurrent_embedding_dimension=c.d,
+        recurrent_intermediation_embedding_dimension=ff, n_layers_in_prelude=f['prelude'],
         n_layers_in_recurrent_block=f['core'], n_layers_in_coda=f['coda'], mean_recurrence=f['mean_recurrence'],
-        mean_backprop_depth=f['backprop'])
+        mean_backprop_depth=f['backprop'], recurrent_iteration_method=f.get('depth', 'per-sequence'), **extra)
+    rc = cfg.recurrent_block_config
+    if rc is not cfg and rc.num_key_value_heads != kv:
+        # their _create_recurrent_block_config always makes the core MHA (num_key_value_heads = heads); give the core the
+        # same GQA as the prelude / coda (the value-embedding tables are built with the outer config's kv width)
+        rc.num_key_value_heads = rc.n_query_groups = kv
+    return cfg
 
 
 class ParcaeOfficialLM(_Base):
@@ -61,6 +83,11 @@ class ParcaeOfficialLM(_Base):
         self.parcae = Parcae(cfg)
         self._step, self._total = 0, 1
         self._opt = None
+        if f.get('no_ve'):  # L138 (user, 4 Dec): does the value embedding help? No tables and no gates at all
+            self.parcae.value_embeds = torch.nn.ModuleDict()
+            for sec in ('prelude', 'core_block', 'coda'):
+                for blk in self.parcae.transformer[sec]:
+                    blk.attn.ve_gate = None
         # The authors draw the initial state h0 with torch.randn inside iterate_forward at every call, evaluation
         # included (two identical calls differ by up to ~0.08 in a logit). Keep their law (like-init: truncated normal,
         # std = init.get_std('embedding'), +-3 std) but draw it from a fixed CPU generator in every no-grad forward, so
@@ -132,6 +159,11 @@ class ParcaeOfficialLM(_Base):
         return [(f'r{v}', dict(steps=v)) for v in r]
 
     def optimizer(self, peak):
+        if self.f.get('optim') == 'adamw':  # L138: DOT's optimizer (AdamW 0.9 / 0.95, eps 1e-8, no weight decay) on all
+            self._opt = torch.optim.AdamW(self.parcae.parameters(), lr=peak, betas=(.9, .95), eps=1e-8, weight_decay=0.)
+            for g in self._opt.param_groups:
+                g['kind'] = 'adamw'
+            return self._opt
         sys.path.insert(0, str(ROOT)) if str(ROOT) not in sys.path else None
         from recpre_optim.muon_adamw import MuonAdamW, get_muon_param_groups
         o = OPTIM
@@ -304,6 +336,46 @@ class ParcaeDotLM(ParcaeOfficialLM):
         if 'tout' in self.parts:
             del m.transformer['C']
             m.transformer['t_out'] = DotOut(cfg, gate)  # inside the model, so the authors' param grouping sees it
+        rot = self.f.get('rot')  # L139 (user, 4 Dec): per-loop orthogonal transforms of the core weights
+        if rot is not None:
+            from .loop_rotation import LoopRotation
+            m.transformer['loop_rot'] = LoopRotation(cfg.recurrent_block_config, len(m.transformer.core_block), rot)
+            object.__setattr__(m, 'update_recurrent_state', self._rot_update)
+
+    def _rot_update(self, x, input_embeds, freqs_cis, mask, step, total_steps, **kwargs):
+        """Parcae.core_block_forward with loop r's transformed weights. The loop index of a sequence is the number of
+        updates it has received: the global step in the no-grad phase (every active sequence started together), and
+        n_i + j in the gradient phase (the authors' per-sequence sampler runs the gradient steps after the longest
+        no-grad prefix of the batch). Sequences with different indices run as separate sub-batches."""
+        m = self.parcae
+        if kwargs.get('past_key_values') is not None:
+            raise NotImplementedError('no KV cache with loop rotations')
+        t, ids, nps = int(step), m._current_input_ids, m._current_n_per_sample
+        if nps is None or t < int(nps.max()):
+            return self._rot_core(x, input_embeds, ids, freqs_cis, mask, t)
+        idx = nps.to(x.device) + (t - int(nps.max()))
+        vals = sorted(set(idx.tolist()))
+        if len(vals) == 1:
+            return self._rot_core(x, input_embeds, ids, freqs_cis, mask, vals[0])
+        out = torch.zeros_like(x)
+        for v in vals:
+            sel = (idx == v).nonzero().squeeze(1)
+            y = self._rot_core(x.index_select(0, sel), input_embeds.index_select(0, sel), ids.index_select(0, sel),
+                               freqs_cis, mask, v)
+            out = out.index_copy(0, sel, y)
+        return out
+
+    def _rot_core(self, x, e, ids, freqs_cis, mask, r):
+        from torch.func import functional_call
+        m = self.parcae
+        x = m.transformer.adapter(x, e)
+        off = m.config.n_layers_in_prelude
+        for j, block in enumerate(m.transformer.core_block):
+            k = str(off + j)
+            ve = m.value_embeds[k](ids) if k in m.value_embeds else None
+            o = m.transformer.loop_rot.overrides(block, r, j)
+            x = functional_call(block, o, (x, freqs_cis, mask), dict(ve=ve)) if o else block(x, freqs_cis, mask, ve=ve)
+        return x
 
     def _initial_state(self, input_embeds):
         if 's0' in self.parts:
