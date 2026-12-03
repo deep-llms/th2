@@ -1354,6 +1354,13 @@ for _part, _tag in (('combine', 'dotcomb'), ('tout', 'dottout'), ('s0', 'dots0')
 for _g, _tag in (('lowrank', 'dotgl'), ('cos', 'dotgc')):
     for _a in ('parcae_dot_p2c4c2_mu2_lr4e3_4x', 'parcae_dot_p2c4c2_mu2_lr8e3_d1536_4x'):
         SPECS[_a.replace('parcae_dot_', f'parcae_{_tag}_')] = dict(SPECS[_a], full=dict(SPECS[_a]['full'], gate=_g))
+# L137 (user, 4 Dec: does DOT-in-Parcae beat Parcae more clearly with a (1, 6, 1) layout; plus seeds 2 / 3 of the (2, 4, 2)
+# pair): official Parcae and DOT-in-Parcae with prelude 1 / core 6 / coda 1 (same 8 unique layers, same 4 value-embedding
+# tables, same parameters), at the (2, 4, 2) LRs; mean recurrence 2 (14 layer passes at r = 2, 8 at r = 1)
+for _lt, _sz in (('4e3', ''), ('8e3', '_d1536')):
+    for _tag in ('off', 'dot'):
+        _a = f'parcae_{_tag}_p2c4c2_mu2_lr{_lt}{_sz}_4x'
+        SPECS[_a.replace('_p2c4c2_', '_p1c6c1_')] = dict(SPECS[_a], full=dict(SPECS[_a]['full'], prelude=1, core=6, coda=1))
 ALL_ARMS = tuple(SPECS)
 
 
