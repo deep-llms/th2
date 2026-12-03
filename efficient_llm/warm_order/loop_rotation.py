@@ -81,8 +81,8 @@ def apply_rows(spec, m):
     if 'dense' in spec:
         return spec['dense'] @ m
     if 'subset' in spec:
-        s = spec['subset']
-        return m.index_copy(0, s, spec['sub_q'] @ m.index_select(0, s))
+        s = spec['subset']  # under autocast the product is bf16: cast back so index_copy sees one dtype
+        return m.index_copy(0, s, (spec['sub_q'] @ m.index_select(0, s)).to(m.dtype))
     out = m
     if 'perm' in spec:
         out = out.index_select(0, spec['perm'])
@@ -96,7 +96,7 @@ def apply_rows(spec, m):
         h = spec['shared_block']
         b = h.shape[0]
         out = torch.matmul(h, out.reshape(-1, b, m.shape[1])).reshape(m.shape)
-    return out
+    return out.to(m.dtype)
 
 
 def apply_givens(m, pairs, theta):
@@ -142,9 +142,12 @@ class LoopRotation(torch.nn.Module):
     def _spec(self, part, n, j, t, head, device):
         key = (part, j, t, head, str(device))
         if key not in self._cache:
-            sp = fixed_transform('hd' if self.kind == 'hdpow' else self.kind, n, j, 1 if self.kind == 'hdpow' else t,
-                                 head, self.base + (0 if part == 'ffn' else 500_009))
-            self._cache[key] = {k: v.to(device) for k, v in sp.items()}
+            # The first use can happen inside torch.inference_mode (the trainer scores calibration rows at step 0 before
+            # training); tensors made there cannot be saved for backward later, so build the cache in normal mode.
+            with torch.inference_mode(False):
+                sp = fixed_transform('hd' if self.kind == 'hdpow' else self.kind, n, j, 1 if self.kind == 'hdpow' else t,
+                                     head, self.base + (0 if part == 'ffn' else 500_009))
+                self._cache[key] = {k: v.to(device) for k, v in sp.items()}
         return self._cache[key]
 
     def _rows(self, part, m, n, j, r, head=0):
