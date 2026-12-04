@@ -1,36 +1,15 @@
-#1 +240+a
-#th2-gepj-dot-l142b-launch-20261204-a01
-set -euo pipefail
-export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1 CUBLAS_WORKSPACE_CONFIG=:4096:8
+#1 +45+a
+#th2-gepj-dot-l142b-diag-20261204-a01
+set -uo pipefail
+printf 'READ_ONLY_GEPJ_DIAG (never signals a process)\n'
 date -u
-hostname
-prev=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l143_20261204
-out=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l142b_20261204
-src=$out/src
-base=$out/run
-data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
+base=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l142b_20261204/run
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-receipt=$prev/inspection-a01.json
-rsha=34c2ccb6055605c4d7ed72003a3305cd61ca45dbcde711b2a5c9b89de13e7299
-if [ -e "$out" ]; then echo BATCH_ALREADY_LAUNCHED; cat "$base/jobs.json" 2>/dev/null || true; exit 0; fi
-python3 -c "import json,sys;t=json.load(open(sys.argv[1]));sys.exit(0 if t.get('native_restored') else 1)" "$prev/run/terminal.json"
-echo "$rsha  $receipt" | sha256sum -c -
-test -x "$PY"
-command -v tmux >/dev/null
-mkdir -p "$src/docs/results/local_rows_20261126"
-cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
-cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
-(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
-wc -l "$out/src.sha256"
-jobs="0:swl_prior 0:swl_fixed 0:swl_prior_noa 0:parcae_gpt8_lr8e3_d1536_eqt 1:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_muon_lr2e3_d1536_eqt 0:parcae_gpt8_lr8e3_eqt 1:parcae_gpt8_lr8e3_eqt 2:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr2e3_eqt"
-cmd="DOT_NO_CKPT_MAX=8 $PY -u scripts/node_dot_queue.py --base $base --rows $data/norm/local_rows_e2x --requests $data/downstream/requests.json --inspection $receipt --inspection-sha256 $rsha --jobs $jobs > $out/supervisor.log 2>&1"
-tmux new-session -d -s dotl142b_20261204 -c "$src" "$cmd"
-tmux set-option -w -t dotl142b_20261204 remain-on-exit on
-echo LAUNCHED_TMUX dotl142b_20261204
-sleep 200
-tmux ls 2>/dev/null || true
-tail -n 30 "$out/supervisor.log" | cut -c1-300
-cat "$base/jobs.json" 2>/dev/null | head -c 1500 || echo NO_JOBS_YET
-ls -la /mnt/local/_gpu_guard/
-nvidia-smi --query-gpu=index,memory.used,utilization.gpu,power.draw --format=csv,noheader
-nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader
+for a in swl_prior swl_prior_noa; do
+  printf '== %s\n' "$a"
+  tail -n 45 "$base/logs/fit-s0-$a.log" 2>&1 | cut -c1-300
+done
+ls "$base/s0/" 2>&1
+for d in "$base"/s0/qualification-*; do printf '%s ' "${d##*/}"; ls "$d" 2>&1 | tr '\n' ' '; printf '\n'; done
+"$PY" -c "import torch, sys; print('torch', torch.__version__, sys.version.split()[0])"
+nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
