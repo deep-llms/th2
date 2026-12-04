@@ -1459,6 +1459,11 @@ for _tag, _mode, _prior, _a in (('prior', 'route', True, .5), ('fixed', 'fixed',
     if _prior:
         _sw['prior'] = True
     SPECS[f'swl_{_tag}'] = dict(_SWL, sandwich=_sw)
+# L144 (4 Dec, after L143: our DOT + Muon at equal wall-clock beats DOT-in-Parcae at d768 (3 seeds) and d1536): the
+# dense Transformer of the Parcae paper (GPT8, Muon, its LR 8e-3) at the SAME wall-clock as DOT-in-Parcae 4x on the B200
+# (GPT8 260K vs 168K tokens/s at d768 -> 76,288 steps; 134.4K vs 85.2K at d1536 -> 77,312 steps)
+SPECS['parcae_gpt8_lr8e3_eqt'] = dict(SPECS['parcae_gpt8_lr8e3_4x'], steps=76288)
+SPECS['parcae_gpt8_lr8e3_d1536_eqt'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_4x'], steps=77312)
 _PD6 = 'parcae_dot_p1c6c1_mu2_lr4e3_4x'  # a 6-block core: more orders to choose from
 for _o in ('cyc', 'rand'):
     SPECS[f'parcae_dotord_{_o}_p1c6c1_mu2_lr4e3_4x'] = dict(SPECS[_PD6], full=dict(SPECS[_PD6]['full'], reorder=_o))
