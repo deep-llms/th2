@@ -28,6 +28,18 @@ from .embedding_anchor import EmbeddingAnchor
 from .full_methods import HuginnLM
 
 
+class ReLU2MLP(nn.Module):
+    """Parcae's FFN (their BaseMLP with nonlin ReLU2): down(relu(up(x))^2); two maps, no gate."""
+
+    def __init__(self, d, ff):
+        super().__init__()
+        self.up_proj = nn.Linear(d, ff, bias=False)
+        self.down_proj = nn.Linear(ff, d, bias=False)
+
+    def forward(self, x):
+        return self.down_proj(F.relu(self.up_proj(x)).square())
+
+
 class TMLP(nn.Module):
     """SwiGLU MLP d_in -> f -> d (as dot_pool MLP, with a possibly wider input)."""
     def __init__(self, d_in, d, f):
@@ -814,6 +826,31 @@ class DotPair(DotRecurrent):
             dt0 = -math.log(math.sqrt(1 / 5))
             self.tdecay_alog = nn.Parameter(torch.zeros(config.d))
             self.tdecay_dtb = nn.Parameter(torch.full((config.d,), dt0 + math.log(-math.expm1(-dt0))))
+        # L141 (user, 4 Dec: "and ReLU^2?"): Parcae's FFN form, relu(W_fc x)^2 -> W_proj, at width mlp_ff (Parcae: 4d =
+        # 3072 at d768; same parameters as our SwiGLU 2048), in every block of the model. Built last (fresh normal 0.02
+        # init, the base arm's scaled init on the output map), so every other tensor keeps the base arm's init.
+        if f.get('mlp') == 'relu2':
+            self._swap_relu2(int(f['mlp_ff']), config.d)
+        elif f.get('mlp') is not None:
+            raise ValueError('mlp is relu2 or unset')
+
+    def _swap_relu2(self, ff, d):
+        from efficient_llm.dot_pool.model import MLP
+        f = self.f
+        scale = 1.
+        if f.get('scaled_init'):  # as DotRecurrent's scaled init: std / sqrt(2 L), L = applications at r = mean
+            apps = f.get('prelude_layers', 1) + f.get('core_layers', 2) * self.mean_recurrence + self.coda * f.get('coda_layers', 1)
+            scale = 1 / math.sqrt(2 * apps)
+        n = 0
+        for module in list(self.modules()):
+            if isinstance(module.__dict__.get('_modules', {}).get('mlp'), MLP):
+                new = ReLU2MLP(d, ff)
+                nn.init.normal_(new.up_proj.weight, std=.02)
+                nn.init.normal_(new.down_proj.weight, std=.02 * scale)
+                module.mlp = new
+                n += 1
+        if n == 0:
+            raise ValueError('no block MLP to replace')
 
     def _mids(self):
         return () if self.t_mid is None else (self.t_mid, *self.t_mid_more)

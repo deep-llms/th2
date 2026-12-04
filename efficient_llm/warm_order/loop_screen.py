@@ -1406,6 +1406,38 @@ SPECS['parcae_dottall_p2c4c2_mu2_lr4e3_4x'] = dict(SPECS[_PD], full=dict(SPECS[_
 # shape (MHA, 6 heads of 128: q / k / v all 768-wide); the FFN stays SwiGLU 2048 (same parameters as Parcae's ReLU^2 3072)
 SPECS[_OD.replace('_lr14_4x', '_mha128_muon_lr4e3_4x')] = dict(
     SPECS[_OD.replace('_lr14_4x', '_muon_lr4e3_4x')], config=dict(_D768, heads=6, kv_heads=6, head_dim=128))
+# L140 follow-up (4 Dec, after the 4x results: Muon 2e-3 >> 4e-3 for our DOT): a lower LR, the equal-wall-clock run at
+# 2e-3, and Parcae's attention shape at 2e-3
+SPECS[_OD.replace('_lr14_4x', '_muon_lr1e3_4x')] = dict(SPECS[_OD.replace('_lr14_4x', '_muon_lr4e3_4x')], lr_scale=1e-3 / 6e-4)
+SPECS[_OD.replace('_lr14_4x', '_muon_lr2e3_eqt')] = dict(SPECS[_OD.replace('_lr14_4x', '_muon_lr2e3_4x')], steps=82432)
+SPECS[_OD.replace('_lr14_4x', '_mha128_muon_lr2e3_4x')] = dict(
+    SPECS[_OD.replace('_lr14_4x', '_mha128_muon_lr4e3_4x')], lr_scale=2e-3 / 6e-4)
+# L141 (user, 4 Dec "ok" to ReLU^2): Parcae's FFN form (ReLU^2, width 3072 = 4d; same parameters as our SwiGLU 2048) in
+# our DOT + Muon 2e-3, with our GQA attention and with Parcae's attention shape (MHA 6 x 128)
+for _base, _tag in (('_muon_lr2e3_4x', '_relu2_muon_lr2e3_4x'), ('_mha128_muon_lr2e3_4x', '_mha128_relu2_muon_lr2e3_4x')):
+    _b = SPECS[_OD.replace('_lr14_4x', _base)]
+    SPECS[_OD.replace('_lr14_4x', _tag)] = dict(_b, dotrec=dict(_b['dotrec'], mlp='relu2', mlp_ff=3072))
+# L141 (user, 4 Dec: warm up identical copies in different core orders, then merge): DOT-in-Parcae (2, 4, 2) d768, K = 4
+# copies (the 'cyc' orders, one per loop position), warm-up 2048 (short) or 12288 (long) steps on the same batches, then
+# parameter + optimizer-state averaging and the usual training with the loop-dependent order. Position vectors: none,
+# p_k at every loop of copy k ('every'), or only at loop k with depth bias and full backprop in the warm-up ('at_k').
+# Controls: the loop order + position vectors from scratch (no warm-up), and the warm-up/merge with one order (no reorder)
+_W = SPECS[_PD]['full']
+for _tag, _w, _extra in (('s', dict(steps=2048), {}), ('l', dict(steps=12288), {}),
+                         ('s_every', dict(steps=2048, pos='every'), dict(loop_pos=4)),
+                         ('l_every', dict(steps=12288, pos='every'), dict(loop_pos=4)),
+                         ('s_atkb', dict(steps=2048, pos='at_k', bias=True, full_bp=True), dict(loop_pos=4)),
+                         ('l_atkb', dict(steps=12288, pos='at_k', bias=True, full_bp=True), dict(loop_pos=4))):
+    SPECS[f'parcae_dotwarm_{_tag}_p2c4c2_mu2_lr4e3_4x'] = dict(
+        SPECS[_PD], full=dict(_W, kind='parcae_dotwarm', reorder='cyc', warm=dict(k=4, **_w), **_extra))
+SPECS['parcae_dotwarm_s_same_p2c4c2_mu2_lr4e3_4x'] = dict(
+    SPECS[_PD], full=dict(_W, kind='parcae_dotwarm', warm=dict(k=4, steps=2048, same_order=True)))
+SPECS['parcae_dotord_cyc_pos_p2c4c2_mu2_lr4e3_4x'] = dict(SPECS[_PD], full=dict(_W, reorder='cyc', loop_pos=4))
+# L141 (user, 4 Dec: the early DOT trained with random layer orders lost nothing): one model, random core order per step
+# for the first 25% (or for all of training), then the loop-dependent 'cyc' order; with a core translator; random per loop
+for _tag, _ow, _extra in (('l', dict(steps=12288, mode='step'), {}), ('l_tmid', dict(steps=12288, mode='step'), dict(tmid='shared')),
+                          ('l_loop', dict(steps=12288, mode='loop'), {}), ('all', dict(steps=49152, mode='step'), {})):
+    SPECS[f'parcae_dotrwarm_{_tag}_p2c4c2_mu2_lr4e3_4x'] = dict(SPECS[_PD], full=dict(_W, reorder='cyc', order_warm=_ow, **_extra))
 _PD6 = 'parcae_dot_p1c6c1_mu2_lr4e3_4x'  # a 6-block core: more orders to choose from
 for _o in ('cyc', 'rand'):
     SPECS[f'parcae_dotord_{_o}_p1c6c1_mu2_lr4e3_4x'] = dict(SPECS[_PD6], full=dict(SPECS[_PD6]['full'], reorder=_o))
@@ -1460,7 +1492,7 @@ def block_applications(arm, passes=3):
         f = spec['full']
         if f['kind'] in ('huginn', 'huginn_official'):
             return f['prelude'] + f['core'] * f['mean_recurrence'] + f['coda']
-        if f['kind'] in ('parcae_official', 'parcae_dot', 'parcae_gate'):  # native = the trained mean depth (r = 1 is a variant)
+        if f['kind'] in ('parcae_official', 'parcae_dot', 'parcae_gate', 'parcae_dotwarm'):  # native = the trained mean depth (r = 1 is a variant)
             return f['prelude'] + f['core'] * f['mean_recurrence'] + f['coda']
         if f['kind'] == 'parcae_gpt_official':
             return f['layers']

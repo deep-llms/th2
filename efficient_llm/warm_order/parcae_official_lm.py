@@ -134,13 +134,17 @@ class ParcaeOfficialLM(_Base):
             pair = None
         else:
             pair = torch.tensor([int(self.eval_mode.get('steps', self.mean_recurrence)), 0])
-        h = m.iterate_forward(h, freqs_cis, None, pair)[0]
+        depth = self._depth_override(x.shape[0]) if pair is None else None  # L141 warm-up copies: own depth law
+        h = m.iterate_forward(h, freqs_cis, None, pair, **(depth or {}))[0]
         h = self._pre_coda(h, e)
         off = m.config.n_layers_in_prelude + m.config.n_layers_in_recurrent_block
         for i, block in enumerate(m.transformer.coda):
             ve = m.value_embeds[str(off + i)](x) if str(off + i) in m.value_embeds else None
             h = block(h, freqs_cis, None, ve=ve)
         return m.transformer.ln_f(h)
+
+    def _depth_override(self, batch):
+        return None  # the authors' per-sequence sampler
 
     def _pre_coda(self, h, e):
         return self.parcae.transformer.C(h)  # Parcae: C h_T
@@ -158,7 +162,7 @@ class ParcaeOfficialLM(_Base):
         r = sorted({1, 2, 3, 4, 6, 8, 16, 32, 2 * self.mean_recurrence} - {self.mean_recurrence})
         return [(f'r{v}', dict(steps=v)) for v in r]
 
-    def optimizer(self, peak):
+    def optimizer(self, peak, named=None):
         if self.f.get('optim') == 'adamw':  # L138: DOT's optimizer (AdamW 0.9 / 0.95, eps 1e-8, no weight decay) on all
             self._opt = torch.optim.AdamW(self.parcae.parameters(), lr=peak, betas=(.9, .95), eps=1e-8, weight_decay=0.)
             for g in self._opt.param_groups:
@@ -168,7 +172,7 @@ class ParcaeOfficialLM(_Base):
         from recpre_optim.muon_adamw import MuonAdamW, get_muon_param_groups
         o = OPTIM
         wd = compute_scaled_muon_wd(o['muon_wd'], self.c.d)
-        groups = get_muon_param_groups(self.parcae.named_parameters(), adamw_lr=peak, adamw_betas=o['betas'],
+        groups = get_muon_param_groups(self.parcae.named_parameters() if named is None else named, adamw_lr=peak, adamw_betas=o['betas'],
                                        adamw_eps=o['eps'], adamw_wd=o['weight_decay'], muon_lr=peak,
                                        muon_momentum=o['muon_momentum'], muon_wd=wd, muon_ns_steps=o['muon_ns_steps'])
         model = self
@@ -362,10 +366,32 @@ class ParcaeDotLM(ParcaeOfficialLM):
                 for t in mids:
                     t.W.weight.zero_()
             m.transformer['t_mid'] = mids
-        if rot is not None or self.reorder is not None or self.tmid is not None:
+        # L141 (user, 4 Dec): a learned loop-position vector p_k (zero init) added to the loop translator's output at
+        # loop r (main model: p_(r mod K)). Warm-up copies (ParcaeDotWarmLM) set fixed_order / pos_slot / pos_mode: copy
+        # k runs order pi_k at every loop and adds p_k at every loop ('every') or only at loop k ('at_k').
+        self.fixed_order = self.pos_slot = self.pos_mode = None
+        if self.f.get('loop_pos'):
+            m.transformer['loop_pos'] = LoopPosition(int(self.f['loop_pos']), cfg.n_embd)
+        if rot is not None or self.reorder is not None or self.tmid is not None or self.f.get('loop_pos') \
+                or self.f.get('warm'):
             object.__setattr__(m, 'update_recurrent_state', self._rot_update)
 
+    def _warm_roles(self):
+        return self.fixed_order, self.pos_slot  # (None, None) for the main model
+
     def core_order(self, r):
+        fixed, _ = self._warm_roles()
+        ow = self.f.get('order_warm')
+        if fixed is None and ow and self.training and torch.is_grad_enabled() and self._step < int(ow['steps']):
+            # L141 (user, 4 Dec: "early DOT trained with random layer orders lost nothing"): an order-robust warm-up of
+            # ONE model: random core order per training step ('step': one order for every loop of the step; 'loop': one
+            # per loop index), then the loop-dependent order. Evaluation always uses the loop-dependent order.
+            n = len(self.parcae.transformer.core_block)
+            g = torch.Generator().manual_seed(20261205 + 1_000_003 * int(self._step) + (7_919 * r if ow['mode'] == 'loop' else 0))
+            return torch.randperm(n, generator=g).tolist()
+        return self._order_for(r if fixed is None else fixed)
+
+    def _order_for(self, r):
         n = len(self.parcae.transformer.core_block)
         if self.reorder is None or r == 0:
             return list(range(n))
@@ -388,7 +414,9 @@ class ParcaeDotLM(ParcaeOfficialLM):
         if kwargs.get('past_key_values') is not None:
             raise NotImplementedError('no KV cache with loop rotations')
         t, ids, nps = int(step), m._current_input_ids, m._current_n_per_sample
-        if 'loop_rot' not in m.transformer and self.reorder is None:  # T_mid only: nothing depends on the loop index
+        fixed, _ = self._warm_roles()
+        if 'loop_rot' not in m.transformer and 'loop_pos' not in m.transformer and (self.reorder is None or fixed is not None):
+            # nothing depends on the loop index (T_mid only, or a warm-up copy with one fixed order and no position)
             return self._rot_core(x, input_embeds, ids, freqs_cis, mask, 0)
         if nps is None or t < int(nps.max()):
             return self._rot_core(x, input_embeds, ids, freqs_cis, mask, t)
@@ -408,6 +436,13 @@ class ParcaeDotLM(ParcaeOfficialLM):
         from torch.func import functional_call
         m = self.parcae
         x = m.transformer.adapter(x, e)
+        if 'loop_pos' in m.transformer:
+            vec = m.transformer.loop_pos.vec
+            _, slot = self._warm_roles()
+            if slot is None:
+                x = x + vec[r % vec.shape[0]].to(x.dtype)
+            elif self.pos_mode == 'every' or (self.pos_mode == 'at_k' and r == slot):
+                x = x + vec[slot].to(x.dtype)
         off = m.config.n_layers_in_prelude
         mids = m.transformer['t_mid'] if 't_mid' in m.transformer else None
         for pos, j in enumerate(self.core_order(r)):  # block j keeps its own value-embedding table and gate
@@ -429,6 +464,14 @@ class ParcaeDotLM(ParcaeOfficialLM):
         if 'tout' in self.parts:
             return self.parcae.transformer.t_out(h, e)
         return super()._pre_coda(h, e)
+
+
+class LoopPosition(torch.nn.Module):
+    """K learned loop-position vectors (zero init), stored 3-D so the authors' grouping sends them to AdamW."""
+
+    def __init__(self, k, d):
+        super().__init__()
+        self.vec = torch.nn.Parameter(torch.zeros(k, 1, d))
 
 
 class LowRankStateGate(torch.nn.Module):
@@ -470,3 +513,159 @@ class ParcaeGateLM(ParcaeOfficialLM):
         super().__init__(c, arm, spec)
         m = self.parcae
         m.transformer['adapter'] = GatedDiagonalInjection(m.transformer['adapter'], m.config.n_embd)
+
+
+class _OptProxy:
+    """The trainer keeps one optimizer object; the warm-up model swaps the optimizer it points to at the merge."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    @property
+    def param_groups(self):
+        return self.inner.param_groups
+
+    def zero_grad(self, set_to_none=True):
+        self.inner.zero_grad(set_to_none=set_to_none)
+
+    def step(self):
+        self.inner.step()
+
+    def state_dict(self):
+        return self.inner.state_dict()
+
+
+class ParcaeDotWarmLM(ParcaeDotLM):
+    """L141 (user, 4 Dec: "warm up, then merge"): K identical copies of DOT-in-Parcae from one init; copy k runs the core
+    in order pi_k (the order the merged model will use at loop k) at every loop, with random depth, on the same batches,
+    for `steps` optimizer steps. Then the K copies are merged by averaging every parameter and the optimizer state
+    (loop-position vector k is taken from copy k), and the merged model trains on with the loop-dependent order (loop r
+    -> pi_(r mod K)) and random depth as usual. Options (f['warm']): k, steps, pos (None / 'every' / 'at_k': copy k adds
+    p_k at every loop or only at loop k), bias (copy k draws half of its depths as k + 1 + Poisson(1), the last copy as
+    exactly K), full_bp (gradients through every loop during the warm-up), same_order (control: every copy runs pi_0 and
+    the merged model keeps the authors' order). Copy 0 is this module; the others live in warm_copies."""
+
+    def __init__(self, c, arm, spec):
+        super().__init__(c, arm, spec)
+        w = self.f['warm']
+        self.n_copies, self.warm_steps = int(w['k']), int(w['steps'])
+        self.same_order, self.bias, self.full_bp = bool(w.get('same_order')), bool(w.get('bias')), bool(w.get('full_bp'))
+        if w.get('pos') not in (None, 'every', 'at_k') or (w.get('pos') and int(self.f.get('loop_pos') or 0) != self.n_copies):
+            raise ValueError('warm pos needs loop_pos = k')
+        if (self.reorder is None) != self.same_order or (self.reorder not in (None, 'cyc')):
+            raise ValueError("warm-up copies represent the 'cyc' orders (or same_order with no reorder)")
+        copies = []
+        for _ in range(self.n_copies - 1):
+            cp = ParcaeDotLM(c, arm, spec)
+            cp.parcae.load_state_dict(self.parcae.state_dict())  # identical init
+            copies.append(cp)
+        self.warm_copies = torch.nn.ModuleList(copies)
+        for k, cp in enumerate([self] + copies):
+            cp.fixed_order, cp.pos_slot, cp.pos_mode = (0 if self.same_order else k), k, w.get('pos')
+            cp.warm_bias, cp.warm_full_bp, cp.warm_k = self.bias, self.full_bp, self.n_copies
+            if cp is not self:
+                object.__setattr__(cp, '_depth_override', ParcaeDotWarmLM._copy_depths.__get__(cp))
+        self.register_buffer('warm_merged', torch.zeros((), dtype=torch.long))
+        # user (4 Dec): keep the warm-up set so later runs can merge it differently. Copies 1..K-1 stop changing at the
+        # merge (the new optimizer holds only copy 0); copy 0's pre-merge weights are kept here (saved with the model).
+        snap = torch.nn.Module()
+        for n, p in self.parcae.named_parameters():
+            snap.register_buffer(n.replace('.', '__'), torch.zeros_like(p))
+        self.warm_snapshot0 = snap
+        self._proxy = None
+
+    def _warm_roles(self):
+        return (None, None) if int(self.warm_merged) else (self.fixed_order, self.pos_slot)
+
+    def _depth_override(self, batch):
+        return None if int(self.warm_merged) else ParcaeDotWarmLM._copy_depths(self, batch)
+
+    @staticmethod
+    def _copy_depths(cp, batch):
+        """Per-sequence depth of warm-up copy cp: the authors' law (Poisson(mean) clamped at 1) or, with bias, half the
+        sequences at k + 1 + Poisson(1) (the last copy: exactly K); truncated to the last `backprop` loops unless
+        full_bp. Deterministic in (copy, step)."""
+        if not (cp.warm_bias or cp.warm_full_bp):
+            return None
+        g = torch.Generator().manual_seed(1_000_003 * (cp.pos_slot + 1) + 7_919 * cp._step + 20261204)
+        mu = float(cp.mean_recurrence)
+        total = torch.clamp(torch.poisson(torch.full((batch,), mu), generator=g), min=1).long()
+        if cp.warm_bias:
+            k = cp.pos_slot
+            pick = torch.rand(batch, generator=g) < .5
+            biased = (torch.full((batch,), cp.warm_k).long() if k == cp.warm_k - 1 else
+                      k + 1 + torch.poisson(torch.ones(batch), generator=g).long())
+            total = torch.where(pick, biased, total)
+        s = total if cp.warm_full_bp else torch.clamp(total, max=int(cp.backprop))
+        return dict(n_per_sample=total - s, k_per_sample=s)
+
+    def _all(self):
+        return [self] + list(self.warm_copies)
+
+    def train_loss(self, x, path, step, total):
+        if not int(self.warm_merged) and step >= self.warm_steps:
+            self._merge()
+        if int(self.warm_merged):
+            return super().train_loss(x, path, step, total)
+        # Independent parameters: each copy gets its own gradient (scaled 1/K, the mean loss). The other copies are
+        # backpropagated here one at a time (only one copy's activations are alive at once); the returned tensor has the
+        # mean loss as its value and copy 0's graph for the trainer's backward.
+        k = len(self._all())
+        others = []
+        for cp in self.warm_copies:
+            cp._step, cp._total = self._step, self._total
+            loss = ParcaeDotLM.train_loss(cp, x, path, step, total)
+            if torch.is_grad_enabled() and loss.requires_grad:
+                (loss / k).backward()
+            others.append(loss.detach())
+        own = ParcaeDotLM.train_loss(self, x, path, step, total)
+        return own / k + torch.stack(others).sum() / k
+
+    def optimizer(self, peak):
+        self._peak = peak
+        if int(self.warm_merged):
+            self._proxy = _OptProxy(super().optimizer(peak))
+            return self._proxy
+        from itertools import chain
+        named = chain(*[cp.parcae.named_parameters(prefix=f'copy{k}') for k, cp in enumerate(self._all())])
+        self._proxy = _OptProxy(super().optimizer(peak, named=named))
+        return self._proxy
+
+    @torch.no_grad()
+    def _merge(self):
+        copies = self._all()
+        named = [dict(cp.parcae.named_parameters()) for cp in copies]
+        for n, p in named[0].items():
+            getattr(self.warm_snapshot0, n.replace('.', '__')).copy_(p)
+        for n, p in named[0].items():
+            if n == 'transformer.loop_pos.vec':
+                for k in range(1, len(copies)):
+                    p[k].copy_(named[k][n][k])  # p_k comes from the copy that learned it
+            else:
+                p.copy_(torch.stack([nk[n] for nk in named]).mean(0))
+        old = self._proxy.inner if self._proxy is not None else None
+        new = ParcaeOfficialLM.optimizer(self, self._peak)
+        if old is not None:
+            self._merge_state(old, new, named)
+            self._proxy.inner = new
+        self.warm_merged.fill_(1)
+
+    @staticmethod
+    def _merge_state(old, new, named):
+        name_of = {id(p): n for n, p in named[0].items()}
+        for g in new.param_groups:
+            if g['kind'] == 'adamw':
+                for p in g['params']:
+                    olds = [old.state.get(nk[name_of[id(p)]]) for nk in named]
+                    if all(s and 'm' in s for s in olds):
+                        new.state[p] = dict(step=olds[0]['step'], m=torch.stack([s['m'] for s in olds]).mean(0),
+                                            v=torch.stack([s['v'] for s in olds]).mean(0))
+            else:  # Muon: one stacked state per shape group; average each parameter's slice over the copies
+                og = next((o for o in old.param_groups if o['kind'] == 'muon' and o['params'][0].shape == g['params'][0].shape), None)
+                if og is None or 'm' not in old.state[og['params'][0]]:
+                    continue
+                pos = {id(p): i for i, p in enumerate(og['params'])}
+                so = old.state[og['params'][0]]
+                idx = [[pos[id(nk[name_of[id(p)]])] for nk in named] for p in g['params']]
+                new.state[g['params'][0]] = dict(m=torch.stack([so['m'][i].mean(0) for i in idx]),
+                                                 v=torch.stack([so['v'][i].mean(0) for i in idx]))
