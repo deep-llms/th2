@@ -40,6 +40,95 @@ class ReLU2MLP(nn.Module):
         return self.down_proj(F.relu(self.up_proj(x)).square())
 
 
+class LoopModMLP(nn.Module):
+    """L145 (user, 5 Dec, direction B: "a layer that changes the core's weights", few parameters, no slowdown).
+    Wraps a core block's SwiGLU FFN, down(silu(g) * u) with g = W_gate x, u = W_up x, x the FFN's normalized input, and
+    changes the weights per token and per loop r (set by the recurrence before the block runs). Both kinds act before
+    the nonlinearity, the only place where a weight change is not the same as a translator on the activations
+    (W (R x) = (W R) x). Dense matmuls and elementwise ops only (no gathers of weights).
+
+    kind 'lora' (B2): g = W_gate x + B (c * A x). A bank of k rank-q adapters (A: d -> k q, B: k q -> ff, zero init, so
+    the model starts as DOT); c keeps the top-`top` adapters of the router logits W_r x + E[r] (softmax over those) and
+    zeros the rest. use_state / use_loop drop the token or the loop term (controls); balance: Switch load balancing.
+
+    kind 'sign' (B3): each token picks one of k reflections D_v of the FFN neuron basis (D_0 = I, the others fixed
+    random +-1). W_down D (silu(D g) * D u) = W_down (silu(D g) * u) since D D = I, so the choice flips the gate's
+    pre-activation of half the neurons (no parameters but the router). Router W_r x + E[r] + prior on D_0, argmax; the
+    output is scaled by p / p.detach() (exactly 1 in the forward: the model starts as DOT; the router gets the gradient
+    of the chosen variant's scale)."""
+
+    def __init__(self, base, d, ff, kind, k, rank=4, top=2, use_state=True, use_loop=True, rmax=33, balance=.01,
+                 prior=3., seed=0):
+        super().__init__()
+        if kind not in ('lora', 'sign') or not (use_state or use_loop):
+            raise ValueError('loop_mod kind is lora or sign, with the token and / or the loop term')
+        self.base, self.kind, self.k, self.top = base, kind, int(k), int(top)
+        self.use_state, self.use_loop, self.balance, self.prior = use_state, use_loop, float(balance), float(prior)
+        self.loop = 1  # the recurrence index (1-based), set by DotPair._recur
+        self.aux = []
+        self.router = nn.Linear(d, self.k, bias=False) if use_state else None
+        if self.router is not None:
+            nn.init.normal_(self.router.weight, std=.02)
+        # loop term: a learned row per recurrence ('embed' in the name: AdamW, as Parcae groups embeddings); a loop-only
+        # router starts from random rows (zero rows would tie every loop to the same adapters)
+        self.loop_embed = nn.Parameter(torch.randn(rmax, self.k) * (1. if not use_state else 0.)) if use_loop else None
+        if kind == 'lora':
+            if not 1 <= self.top <= self.k:
+                raise ValueError('top must be in 1..k')
+            self.rank = int(rank)
+            self.mod_a = nn.Linear(d, self.k * self.rank, bias=False)
+            self.mod_b = nn.Linear(self.k * self.rank, ff, bias=False)
+            nn.init.normal_(self.mod_a.weight, std=.02)
+            nn.init.zeros_(self.mod_b.weight)
+        else:
+            g = torch.Generator().manual_seed(20261205 + int(seed))
+            signs = torch.ones(self.k, ff)
+            signs[1:] = torch.randint(0, 2, (self.k - 1, ff), generator=g).float() * 2 - 1
+            self.register_buffer('signs', signs)
+
+    def _logits(self, x):
+        with torch.autocast(x.device.type, enabled=False):  # router in float32 (also under bf16 autocast)
+            return self._logits32(x)
+
+    def _logits32(self, x):
+        logits = 0.
+        if self.router is not None:
+            logits = F.rms_norm(x.float(), (x.shape[-1],), eps=1e-6) @ self.router.weight.float().t()
+        if self.loop_embed is not None:
+            row = self.loop_embed[min(int(self.loop), self.loop_embed.shape[0] - 1)].float()
+            logits = logits + (row if self.router is not None else row.expand(*x.shape[:-1], self.k))
+        if self.kind == 'sign' and self.prior:
+            logits = logits + self.prior * F.one_hot(torch.tensor(0, device=x.device), self.k).float()
+        return logits
+
+    def _balance(self, probs, chosen):
+        if self.balance and self.training and torch.is_grad_enabled():
+            frac = chosen.reshape(-1, self.k).float().mean(0) / chosen.reshape(-1, self.k).sum(-1).float().mean()
+            self.aux.append(self.balance * self.k * (frac.detach() * probs.reshape(-1, self.k).mean(0)).sum())
+
+    def forward(self, x):
+        m = self.base
+        g, u = m.gate_proj(x), m.up_proj(x)
+        logits = self._logits(x)
+        probs = torch.softmax(logits, -1)
+        if self.kind == 'lora':
+            top_v, top_i = logits.topk(self.top, -1)
+            w = torch.zeros_like(logits).scatter(-1, top_i, torch.softmax(top_v, -1))
+            self._balance(probs, torch.zeros_like(logits).scatter(-1, top_i, 1.))
+            c = w.to(x.dtype).repeat_interleave(self.rank, -1)
+            g = g + self.mod_b(c * self.mod_a(x))
+            return m.down_proj(F.silu(g) * u)
+        choice = logits.argmax(-1)
+        self._balance(probs, F.one_hot(choice, self.k))
+        p = probs.gather(-1, choice.unsqueeze(-1))
+        out = m.down_proj(F.silu(g * self.signs[choice].to(g.dtype)) * u)
+        return out * (p / p.detach()).to(out.dtype)
+
+    def pop_aux(self):
+        aux, self.aux = self.aux, []
+        return aux
+
+
 class TMLP(nn.Module):
     """SwiGLU MLP d_in -> f -> d (as dot_pool MLP, with a possibly wider input)."""
     def __init__(self, d_in, d, f):
@@ -414,16 +503,17 @@ class DotRecurrent(EmbeddingAnchor):
         # as HuginnLM.hidden: no autocast weight cache in the no-grad recurrences (it would cut later gradients)
         amp = (torch.autocast(dt, dtype=torch.get_autocast_dtype(dt), cache_enabled=False)
                if torch.is_autocast_enabled(dt) else nullcontext())
+        lk = (lambda i: dict(loop=i)) if getattr(self, 'loop_mods', None) else (lambda i: {})  # L145: loop index
         with torch.no_grad(), amp:
             for i in range(n):
-                s = self._recur(s, e, pos, segments, a, *self._depth(i + 1))
+                s = self._recur(s, e, pos, segments, a, *self._depth(i + 1), **lk(i + 1))
         # full_backprop (A') keeps every recurrence on the gradient path (up to 20 in Huginn's sequence): checkpoint
         # each recurrence so activations fit (same values and gradients, one extra forward per recurrence)
         ckpt = self.f.get('full_backprop') and self.training and torch.is_grad_enabled() and self._checkpoint(k)
         for j in range(k):
             dsig = self._depth(n + j + 1)  # L96: the depth signal is an explicit argument (checkpoint recomputes)
-            s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False) if ckpt
-                 else self._recur(s, e, pos, segments, a, *dsig))
+            s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
+                 else self._recur(s, e, pos, segments, a, *dsig, **lk(n + j + 1)))
         return self._out(s, e, pos, segments, a)
 
     def _out(self, s, e, pos, segments, a=None):
@@ -535,7 +625,11 @@ class DotRecurrent(EmbeddingAnchor):
         if self.f.get('fixed_r'):  # L25 diagnostic (as Huginn's f22 'fixed_r'): r = mean_recurrence, full backprop
             self.train_steps = (0, self.mean_recurrence)
         try:
-            return self.token_losses(x, path).mean()
+            loss = self.token_losses(x, path).mean()
+            for m in getattr(self, 'loop_mods', ()):  # L145: router load balancing (gradient recurrences only)
+                for t in m.pop_aux():
+                    loss = loss + t
+            return loss
         finally:
             self.train_steps = None
 
@@ -833,6 +927,16 @@ class DotPair(DotRecurrent):
             self._swap_relu2(int(f['mlp_ff']), config.d)
         elif f.get('mlp') is not None:
             raise ValueError('mlp is relu2 or unset')
+        # L145 (user, 5 Dec, direction B): the core FFNs' weights change per token and per loop (LoopModMLP). Built last,
+        # so every other tensor keeps the base arm's init; the model starts as DOT.
+        self.loop_mods = []
+        lm = f.get('loop_mod')
+        if lm is not None:
+            if f.get('mlp') is not None or f.get('t_form') in PREV_FORMS or f.get('delta') or f.get('full_backprop'):
+                raise ValueError('loop_mod is defined for the SwiGLU core of the plain pair layout (truncated backprop)')
+            for i, block in enumerate((self.blocks[1], self.blocks[2], *self.core_extra)):
+                block.mlp = LoopModMLP(block.mlp, config.d, config.ff, seed=i, **lm)
+                self.loop_mods.append(block.mlp)
 
     def _swap_relu2(self, ff, d):
         from efficient_llm.dot_pool.model import MLP
@@ -859,7 +963,10 @@ class DotPair(DotRecurrent):
         a = super()._anchors(e)  # the mid translators' anchors too, once per forward (we / weraw)
         return a if a is None else a + tuple(t.anchor(e) for t in self._mids())
 
-    def _recur(self, s, e, pos, segments, a=None, dsig=None):
+    def _recur(self, s, e, pos, segments, a=None, dsig=None, loop=None):
+        if loop is not None:  # L145: the recurrence index for the loop-modulated core FFNs (set inside: recompute-safe)
+            for m in self.loop_mods:
+                m.loop = loop
         if self.f.get('t_proj') or (dsig is not None and self.f['t_depth_pos'] == 'rot'):
             # L114: the loop T's injection u = W n(e), optionally rotated by the recurrence index (RoPE-style, channel
             # pairs (2j, 2j + 1) by angle (i - 1) theta_j; |u| is unchanged), and optionally a projection injection:

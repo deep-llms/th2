@@ -1459,11 +1459,27 @@ for _tag, _mode, _prior, _a in (('prior', 'route', True, .5), ('fixed', 'fixed',
     if _prior:
         _sw['prior'] = True
     SPECS[f'swl_{_tag}'] = dict(_SWL, sandwich=_sw)
+    SPECS[f'swl_{_tag}_4x'] = dict(SPECS[f'swl_{_tag}'], steps=49152)  # L142c (user, 5 Dec: "run it full on the B200")
+SPECS['sw_prior_4x'] = dict(SPECS['sw_prior'], steps=49152)  # L142c depth-3 baselines at the same 4x budget
+SPECS['sw_fixed_4x'] = dict(SPECS['sw_fixed'], steps=49152)
+# L145 (user, 5 Dec, direction B, "few parameters, no slowdown"): our DOT + Muon 2e-3 (2, 4, 2) d768 4x with the core
+# FFNs' weights changed per token and per loop (LoopModMLP, efficient_llm/warm_order/dot_recurrent.py). B2: a bank of
+# 16 rank-4 adapters on the gate pre-activation, top-2 by a token + loop router (and the loop-only / token-only
+# controls); B3: each token picks one of 4 sign reflections of the FFN neuron basis (identity prior +3)
+_BM = _OD.replace('_lr14_4x', '_muon_lr2e3_4x')
+for _tag, _lm in (('bmlora', dict(kind='lora', k=16, rank=4, top=2)),
+                  ('bmlora_loop', dict(kind='lora', k=16, rank=4, top=2, use_state=False, balance=0.)),
+                  ('bmlora_state', dict(kind='lora', k=16, rank=4, top=2, use_loop=False)),
+                  ('bmsign', dict(kind='sign', k=4))):
+    SPECS[_BM.replace('_4x', f'_{_tag}_4x')] = dict(SPECS[_BM], dotrec=dict(SPECS[_BM]['dotrec'], loop_mod=_lm))
 # L144 (4 Dec, after L143: our DOT + Muon at equal wall-clock beats DOT-in-Parcae at d768 (3 seeds) and d1536): the
 # dense Transformer of the Parcae paper (GPT8, Muon, its LR 8e-3) at the SAME wall-clock as DOT-in-Parcae 4x on the B200
 # (GPT8 260K vs 168K tokens/s at d768 -> 76,288 steps; 134.4K vs 85.2K at d1536 -> 77,312 steps)
 SPECS['parcae_gpt8_lr8e3_eqt'] = dict(SPECS['parcae_gpt8_lr8e3_4x'], steps=76288)
 SPECS['parcae_gpt8_lr8e3_d1536_eqt'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_4x'], steps=77312)
+# L144b (5 Dec): parcae_gpt8_lr8e3_eqt used LR 8e-3 at d768, but the tuned d768 GPT8 baseline is LR 4e-3 (4x: 3.6179 /
+# 3.6175; at 8e-3 the equal-wall-clock run ended at 3.653 / 3.657, worse than 4x at 4e-3): rerun at 4e-3
+SPECS['parcae_gpt8_lr4e3_eqt'] = dict(SPECS['parcae_gpt8_lr4e3_4x'], steps=76288)
 _PD6 = 'parcae_dot_p1c6c1_mu2_lr4e3_4x'  # a 6-block core: more orders to choose from
 for _o in ('cyc', 'rand'):
     SPECS[f'parcae_dotord_{_o}_p1c6c1_mu2_lr4e3_4x'] = dict(SPECS[_PD6], full=dict(SPECS[_PD6]['full'], reorder=_o))
