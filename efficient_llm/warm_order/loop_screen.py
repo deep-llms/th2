@@ -1383,6 +1383,32 @@ for _k in ('sign', 'blk64', 'part25', 'hd', 'hdpow', 'haar', 'givens'):
 for _k, _w, _tag in (('hd', ('qk',), 'qk'), ('hd', ('q',), 'q'), ('hd', ('ffn', 'qk'), 'ffnqk'), ('haar', ('qk',), 'qk')):
     SPECS[f'parcae_dotrot_{_k}_{_tag}_p2c4c2_mu2_lr4e3_4x'] = dict(
         SPECS[_PD], full=dict(SPECS[_PD]['full'], rot=dict(kind=_k, where=_w)))
+# L140 (user, 4 Dec): (a) our DOT with Parcae's MuonAdamW (our blocks, data, schedule shape and depth sampler), at 4e-3
+# (Parcae's d768 peak) and 2e-3, plus 4e-3 at the same wall-clock as DOT-in-Parcae; (b) "DOT looped + DOT dynamic order":
+# DOT-in-Parcae (2, 4, 2) d768 with a loop-dependent order of the 4 core blocks, with / without a DOT translator between
+# core blocks (shared or per boundary), and the translator alone as the control
+_OD = 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr14_4x'
+for _lr, _lt in ((4e-3, '4e3'), (2e-3, '2e3')):
+    SPECS[_OD.replace('_lr14_4x', f'_muon_lr{_lt}_4x')] = dict(SPECS[_OD], lr_scale=_lr / 6e-4,
+                                                            dotrec=dict(SPECS[_OD]['dotrec'], optim='muon'))
+SPECS[_OD.replace('_lr14_4x', '_muon_lr4e3_eqt')] = dict(SPECS[_OD.replace('_lr14_4x', '_muon_lr4e3_4x')], steps=82432)
+for _o in ('cyc', 'rev', 'rand'):
+    SPECS[f'parcae_dotord_{_o}_p2c4c2_mu2_lr4e3_4x'] = dict(SPECS[_PD], full=dict(SPECS[_PD]['full'], reorder=_o))
+# user (4 Dec): only two kinds of T: 'all' = one single T (loop boundary, between core blocks, before the coda);
+# 'shared' = the current loop T and T_out plus one extra T shared by every boundary between core blocks
+# ('pos', one T per boundary, is kept only as a spec for completeness and is not run)
+for _t, _tag in (('shared', 'tmid'), ('pos', 'tmidpos'), ('all', 'tall')):
+    SPECS[f'parcae_dotord_cyc_{_tag}_p2c4c2_mu2_lr4e3_4x'] = dict(
+        SPECS[_PD], full=dict(SPECS[_PD]['full'], reorder='cyc', tmid=_t))
+SPECS['parcae_dottmid_p2c4c2_mu2_lr4e3_4x'] = dict(SPECS[_PD], full=dict(SPECS[_PD]['full'], tmid='shared'))
+SPECS['parcae_dottall_p2c4c2_mu2_lr4e3_4x'] = dict(SPECS[_PD], full=dict(SPECS[_PD]['full'], tmid='all'))
+# L140 (user, 4 Dec: "our DOT with the same attention heads and dims as Parcae?"): our DOT + Muon with Parcae's attention
+# shape (MHA, 6 heads of 128: q / k / v all 768-wide); the FFN stays SwiGLU 2048 (same parameters as Parcae's ReLU^2 3072)
+SPECS[_OD.replace('_lr14_4x', '_mha128_muon_lr4e3_4x')] = dict(
+    SPECS[_OD.replace('_lr14_4x', '_muon_lr4e3_4x')], config=dict(_D768, heads=6, kv_heads=6, head_dim=128))
+_PD6 = 'parcae_dot_p1c6c1_mu2_lr4e3_4x'  # a 6-block core: more orders to choose from
+for _o in ('cyc', 'rand'):
+    SPECS[f'parcae_dotord_{_o}_p1c6c1_mu2_lr4e3_4x'] = dict(SPECS[_PD6], full=dict(SPECS[_PD6]['full'], reorder=_o))
 ALL_ARMS = tuple(SPECS)
 
 

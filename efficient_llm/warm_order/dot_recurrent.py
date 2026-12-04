@@ -303,8 +303,41 @@ class DotRecurrent(EmbeddingAnchor):
         # trainer uses a model's optimizer / lr when it has them; every other DOT arm keeps AdamW and our schedule.
         if f.get('optim') == 'huginn':
             self.optimizer, self.lr = self._huginn_optimizer, self._huginn_lr
+        elif f.get('optim') == 'muon':  # L140 (user, 4 Dec): DOT with Parcae's MuonAdamW; our schedule is kept
+            self.optimizer = self._muon_optimizer
         elif f.get('optim') is not None:
-            raise ValueError('optim is huginn or unset')
+            raise ValueError('optim is huginn, muon or unset')
+
+    def _muon_optimizer(self, peak):
+        """The vendored Parcae MuonAdamW with the authors' grouping (2-D matrices -> Muon; embeddings, norms, vectors ->
+        AdamW) and their settings (AdamW betas 0.8 / 0.95, eps 1e-10, no AdamW decay; Muon momentum warmed 0.85 -> 0.95
+        over 300 steps, Muon weight decay 0.2 (768 / d)^2 decayed linearly to 0), as ParcaeOfficialLM.optimizer. Both
+        groups get the same scheduled LR (ours: warm-up, constant, linear decay), as Parcae gives both its peak."""
+        import sys
+        from .parcae_official_lm import OPTIM, ROOT, compute_scaled_muon_wd
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from recpre_optim.muon_adamw import MuonAdamW, get_muon_param_groups
+        o, total = OPTIM, max(int(self.spec['steps']), 1)
+        wd = compute_scaled_muon_wd(o['muon_wd'], self.embed.weight.shape[1])
+        groups = get_muon_param_groups(self.named_parameters(), adamw_lr=peak, adamw_betas=o['betas'],
+                                       adamw_eps=o['eps'], adamw_wd=o['weight_decay'], muon_lr=peak,
+                                       muon_momentum=o['muon_momentum'], muon_wd=wd, muon_ns_steps=o['muon_ns_steps'])
+
+        class Scheduled(MuonAdamW):
+            t = 0
+
+            @torch.no_grad()
+            def step(self):
+                frac = min(self.t / o['momentum_warmup_steps'], 1.)
+                for g in self.param_groups:
+                    if g['kind'] == 'muon':
+                        g['weight_decay'] = max(0., wd * (1 - self.t / total))
+                        g['momentum'] = o['momentum_warmup_start'] + frac * (o['muon_momentum'] - o['momentum_warmup_start'])
+                super().step()
+                self.t += 1
+
+        return Scheduled(groups)
 
     def _huginn_optimizer(self, peak):
         from .full_methods import ELLISAdam, _no_decay

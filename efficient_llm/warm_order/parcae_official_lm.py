@@ -340,7 +340,44 @@ class ParcaeDotLM(ParcaeOfficialLM):
         if rot is not None:
             from .loop_rotation import LoopRotation
             m.transformer['loop_rot'] = LoopRotation(cfg.recurrent_block_config, len(m.transformer.core_block), rot)
+        # L140 (user, 4 Dec: "DOT looped + DOT dynamic order in the core"): the core blocks run in a loop-dependent order
+        # (reorder: 'cyc' = shift by r, 'rev' = reversed on odd loops, 'rand' = fixed random permutations cycled over 8),
+        # with an optional DOT translator between consecutive core blocks (tmid: 'shared' = one T for every boundary,
+        # 'pos' = one per boundary). T_mid(s, e) = norm_out(s + W norm_e(e)) with W = 0 at init (a normalising boundary that
+        # learns how much prelude output to re-inject). Loop 0 keeps the authors' order.
+        self.reorder, self.tmid = self.f.get('reorder'), self.f.get('tmid')
+        if self.reorder not in (None, 'cyc', 'rev', 'rand') or self.tmid not in (None, 'shared', 'pos', 'all'):
+            raise ValueError('reorder in cyc / rev / rand; tmid in shared / pos / all')
+        if self.tmid == 'all':
+            # user (4 Dec): "one single T": the loop translator itself (identity-initialised W) is also the translator
+            # between core blocks and before the coda (one module, one set of parameters)
+            if set(self.parts) != set(self.PARTS) or gate is not None:
+                raise ValueError("tmid 'all' is defined for the full ungated DOT translators")
+            m.transformer['t_out'] = m.transformer['adapter']
+            m.transformer['t_mid'] = torch.nn.ModuleList([m.transformer['adapter']])
+        elif self.tmid is not None:
+            n_mid = 1 if self.tmid == 'shared' else len(m.transformer.core_block) - 1
+            mids = torch.nn.ModuleList(DotInjection(cfg) for _ in range(n_mid))
+            with torch.no_grad():
+                for t in mids:
+                    t.W.weight.zero_()
+            m.transformer['t_mid'] = mids
+        if rot is not None or self.reorder is not None or self.tmid is not None:
             object.__setattr__(m, 'update_recurrent_state', self._rot_update)
+
+    def core_order(self, r):
+        n = len(self.parcae.transformer.core_block)
+        if self.reorder is None or r == 0:
+            return list(range(n))
+        if self.reorder == 'cyc':
+            return [(j + r) % n for j in range(n)]
+        if self.reorder == 'rev':
+            return list(range(n))[::-1] if r % 2 else list(range(n))
+        g = torch.Generator().manual_seed(20261204 + ((r - 1) % 8) + 1)
+        while True:  # 'rand': a fixed non-identity permutation per loop index (cycled over 8)
+            p = torch.randperm(n, generator=g).tolist()
+            if p != list(range(n)):
+                return p
 
     def _rot_update(self, x, input_embeds, freqs_cis, mask, step, total_steps, **kwargs):
         """Parcae.core_block_forward with loop r's transformed weights. The loop index of a sequence is the number of
@@ -351,6 +388,8 @@ class ParcaeDotLM(ParcaeOfficialLM):
         if kwargs.get('past_key_values') is not None:
             raise NotImplementedError('no KV cache with loop rotations')
         t, ids, nps = int(step), m._current_input_ids, m._current_n_per_sample
+        if 'loop_rot' not in m.transformer and self.reorder is None:  # T_mid only: nothing depends on the loop index
+            return self._rot_core(x, input_embeds, ids, freqs_cis, mask, 0)
         if nps is None or t < int(nps.max()):
             return self._rot_core(x, input_embeds, ids, freqs_cis, mask, t)
         idx = nps.to(x.device) + (t - int(nps.max()))
@@ -370,10 +409,14 @@ class ParcaeDotLM(ParcaeOfficialLM):
         m = self.parcae
         x = m.transformer.adapter(x, e)
         off = m.config.n_layers_in_prelude
-        for j, block in enumerate(m.transformer.core_block):
+        mids = m.transformer['t_mid'] if 't_mid' in m.transformer else None
+        for pos, j in enumerate(self.core_order(r)):  # block j keeps its own value-embedding table and gate
+            if pos and mids is not None:
+                x = mids[0 if len(mids) == 1 else pos - 1](x, e)
+            block = m.transformer.core_block[j]
             k = str(off + j)
             ve = m.value_embeds[k](ids) if k in m.value_embeds else None
-            o = m.transformer.loop_rot.overrides(block, r, j)
+            o = m.transformer.loop_rot.overrides(block, r, j) if 'loop_rot' in m.transformer else {}
             x = functional_call(block, o, (x, freqs_cis, mask), dict(ve=ve)) if o else block(x, freqs_cis, mask, ve=ve)
         return x
 
