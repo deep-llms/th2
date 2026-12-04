@@ -369,6 +369,12 @@ def fit(base, seed, arm, meta, config, rows, ids, cal, measurement):
             finally:
                 model.test_depth = None
         halting = halting_stats(model, rows, np.asarray(measurement[:HALT_ROWS]), path)
+    for d in SPECS[arm].get('depth_eval', ()):  # L142: NLL at other depths (e.g. the looped sandwich at 3 / 6 / 9 steps)
+        model.test_depth = d
+        try:
+            values[f'depth{d}'] = evaluate(measurement)
+        finally:
+            model.test_depth = None
     if (SPECS[arm].get('sandwich') or {}).get('random_order') or SPECS[arm].get('order_eval'):
         depth = SPECS[arm]['sandwich']['depth']
         k = len(model.middles)

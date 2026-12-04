@@ -1412,6 +1412,16 @@ SPECS[_OD.replace('_lr14_4x', '_muon_lr1e3_4x')] = dict(SPECS[_OD.replace('_lr14
 SPECS[_OD.replace('_lr14_4x', '_muon_lr2e3_eqt')] = dict(SPECS[_OD.replace('_lr14_4x', '_muon_lr2e3_4x')], steps=82432)
 SPECS[_OD.replace('_lr14_4x', '_mha128_muon_lr2e3_4x')] = dict(
     SPECS[_OD.replace('_lr14_4x', '_mha128_muon_lr4e3_4x')], lr_scale=2e-3 / 6e-4)
+SPECS[_OD.replace('_lr14_4x', '_mha128_muon_lr2e3_eqt')] = dict(SPECS[_OD.replace('_lr14_4x', '_mha128_muon_lr2e3_4x')], steps=82432)
+# L143 (4 Dec, after our DOT + Muon 2e-3 at equal wall-clock beat DOT-in-Parcae at d768 s0): the d1536 version of the
+# comparison. Our DOT (2, 4, 2) d1536 runs 154.7K tokens/s on the B200 vs DOT-in-Parcae d1536 85.2K -> x1.82 steps
+# (89,088) for the same wall-clock; Muon at 1e-3 and 2e-3 (d768's best was 2e-3), at 4x and at equal wall-clock
+_OD15 = 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_lr035_d1536_4x'
+for _lr, _lt in ((1e-3, '1e3'), (2e-3, '2e3')):
+    SPECS[_OD15.replace('_lr035_d1536_4x', f'_muon_lr{_lt}_d1536_4x')] = dict(
+        SPECS[_OD15], lr_scale=_lr / 6e-4, dotrec=dict(SPECS[_OD15]['dotrec'], optim='muon'))
+    SPECS[_OD15.replace('_lr035_d1536_4x', f'_muon_lr{_lt}_d1536_eqt')] = dict(
+        SPECS[_OD15.replace('_lr035_d1536_4x', f'_muon_lr{_lt}_d1536_4x')], steps=89088)
 # L141 (user, 4 Dec "ok" to ReLU^2): Parcae's FFN form (ReLU^2, width 3072 = 4d; same parameters as our SwiGLU 2048) in
 # our DOT + Muon 2e-3, with our GQA attention and with Parcae's attention shape (MHA 6 x 128)
 for _base, _tag in (('_muon_lr2e3_4x', '_relu2_muon_lr2e3_4x'), ('_mha128_muon_lr2e3_4x', '_mha128_relu2_muon_lr2e3_4x')):
@@ -1438,6 +1448,17 @@ SPECS['parcae_dotord_cyc_pos_p2c4c2_mu2_lr4e3_4x'] = dict(SPECS[_PD], full=dict(
 for _tag, _ow, _extra in (('l', dict(steps=12288, mode='step'), {}), ('l_tmid', dict(steps=12288, mode='step'), dict(tmid='shared')),
                           ('l_loop', dict(steps=12288, mode='loop'), {}), ('all', dict(steps=49152, mode='step'), {})):
     SPECS[f'parcae_dotrwarm_{_tag}_p2c4c2_mu2_lr4e3_4x'] = dict(SPECS[_PD], full=dict(_W, reorder='cyc', order_warm=_ow, **_extra))
+# L142 (user, 4 Dec: make the order-robust DOT sandwich, then take it looped): the 1x DOT sandwich (T -> M -> T, tied T
+# with recipient ids, 3 middles; docs/DOT_SANDWICH_20261123.md). Phase A (first half): the plain sandwich at depth 3
+# (sw_prior: token router with the fixed-order prior, which kept quality while using ~27 orders); phase B: a random
+# depth of 3..9 steps per training step, revisiting middles (looping), routers of steps >= 3 copied from step (s mod 3).
+# Controls: the same with the fixed cyclic order (a plain looped sandwich), and the routed loop without phase A.
+_SWL = dict(blocks=4, loop=None, mix='sandwich', var=False, steps=12288, depth_eval=(3, 6, 9))
+for _tag, _mode, _prior, _a in (('prior', 'route', True, .5), ('fixed', 'fixed', False, .5), ('prior_noa', 'route', True, 0.)):
+    _sw = dict(depth=9, mode=_mode, residual='plain', recipient=True, loop_phase=dict(a=_a, depth_a=3, lo=3, hi=9))
+    if _prior:
+        _sw['prior'] = True
+    SPECS[f'swl_{_tag}'] = dict(_SWL, sandwich=_sw)
 _PD6 = 'parcae_dot_p1c6c1_mu2_lr4e3_4x'  # a 6-block core: more orders to choose from
 for _o in ('cyc', 'rand'):
     SPECS[f'parcae_dotord_{_o}_p1c6c1_mu2_lr4e3_4x'] = dict(SPECS[_PD6], full=dict(SPECS[_PD6]['full'], reorder=_o))

@@ -81,6 +81,16 @@ class DotSandwich(EmbeddingAnchor):
         self.rollout = None  # mpg: list collecting (step, detached state, sampled choice) of a no-grad rollout
         self.test_depth = None  # evaluation-time depth override (extra steps reuse the last trained router)
         self._logp, self._logits, self._choices = [], [], []
+        # L142 (user, 4 Dec: "make the order-robust DOT sandwich, then take it looped"): with sw['loop_phase'] =
+        # dict(a=fraction, depth_a=D_a, lo=..., hi=...), training runs phase A (the plain sandwich at depth D_a, e.g. the
+        # order-robust sw_prior) for the first `a` of training, then phase B: a random depth in [lo, hi] per step, so the
+        # path revisits middles (looping); the routers of steps >= D_a start as copies of step (s mod D_a). Evaluation
+        # runs at sw['depth'] (the deepest trained depth) unless test_depth says otherwise.
+        self.train_progress = 0.
+        self._looped = False
+        lp = self.sw.get('loop_phase')
+        if lp is not None and not (1 <= int(lp['depth_a']) <= int(lp['lo']) <= int(lp['hi']) == depth):
+            raise ValueError('loop_phase needs depth_a <= lo <= hi == depth')
 
     # ----- helpers -------------------------------------------------------------------------------
     @staticmethod
@@ -272,13 +282,28 @@ class DotSandwich(EmbeddingAnchor):
             return total / self.sw['depth']
         return None
 
+    def _train_depth(self):
+        lp = self.sw.get('loop_phase')
+        if lp is None or not (self.training and torch.is_grad_enabled()):
+            return None
+        if self.train_progress < float(lp['a']):
+            return int(lp['depth_a'])
+        if not self._looped:  # entering phase B: routers of steps >= depth_a copy those of step (s mod depth_a)
+            with torch.no_grad():
+                da = int(lp['depth_a'])
+                for s_ in range(da, self.dot_router.shape[0]):
+                    self.dot_router[s_].copy_(self.dot_router[s_ % da])
+            self._looped = True
+        g = torch.Generator().manual_seed(20261204 + int(round(self.train_progress * 1e7)))
+        return int(torch.randint(int(lp['lo']), int(lp['hi']) + 1, (1,), generator=g))
+
     def _plain(self, x):
         pos = torch.arange(x.shape[1], device=x.device).expand_as(x)
         seg = torch.zeros_like(x)
         self.aux = None
         T = self.blocks[T_ID]
         h = self.embed(x)
-        for step in range(self.test_depth or self.sw['depth']):
+        for step in range(self._train_depth() or self.test_depth or self.sw['depth']):
             choice, gate = self._choose(h, step, x.shape)  # router BEFORE T reads the current state
             if self.trace is not None:
                 self.trace.append(choice.detach())
