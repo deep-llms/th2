@@ -1539,12 +1539,52 @@ for _m in ('off', 'dot'):
     SPECS[f'parcae_{_m}_p2c4c2_mu2_lr4e3_pbatch_4x'] = SPECS.get(f'parcae_{_m}_p2c4c2_mu2_lr4e3_pbatch_4x') or dict(
         _src, full=dict(_src['full'], depth='per-batch'))
     SPECS[f'parcae_{_m}_p2c4c2_mu2_lr4e3_pbatch_eqw'] = dict(SPECS[f'parcae_{_m}_p2c4c2_mu2_lr4e3_pbatch_4x'], steps=77952)
+# L149b: on the B200 per-batch depth gives 219K (DOT-in-Parcae) / 215K (Parcae) tokens/s, not the estimated 266K, so the
+# 77,952-step runs train ~21-23% longer than our DOT eqw (implied 5829 s / 5930 s vs 4807 s): exact-time steps
+SPECS['parcae_dot_p2c4c2_mu2_lr4e3_pbatch_eqw2'] = dict(SPECS['parcae_dot_p2c4c2_mu2_lr4e3_pbatch_4x'], steps=64256)
+SPECS['parcae_off_p2c4c2_mu2_lr4e3_pbatch_eqw2'] = dict(SPECS['parcae_off_p2c4c2_mu2_lr4e3_pbatch_4x'], steps=63232)
 
 # L150 (user, 5 Dec: does Parcae's GPT8 need its value embeddings?): GPT8 d768 without value embeddings (tables and
 # gates removed) at LR 4e-3, at 4x (equal tokens; measures the B200 speed) and at the same training wall-clock as GPT8 eqt
 # (steps from the A100 speed ratio, to be checked against the train seconds)
 SPECS['parcae_gpt8_nove_lr4e3_4x'] = dict(SPECS['parcae_gpt8_lr4e3_4x'], full=dict(SPECS['parcae_gpt8_lr4e3_4x']['full'], no_ve=True))
 SPECS['parcae_gpt8_nove_lr4e3_eqt'] = dict(SPECS['parcae_gpt8_nove_lr4e3_4x'], steps=79104)  # 76,288 x 244.0 / 235.5 ms (A100)
+
+# L151 (user, 5 Dec): (1) attention heads split into heads shared by all loops and heads owned by one loop (2 of the 6
+# MHA heads per core block; 3 head sets: loops 1, 2, 3+ with 'clamp', or cycling), and 2 extra loop-owned heads ('add');
+# (2) B2 on q / k / v. Base: our DOT + Muon 2e-3, MHA 6 x 128, d768, 4x.
+_MH = 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr2e3_4x'
+for _tag, _key, _val in (('lhsplit_clamp', 'loop_heads', dict(mode='split', heads=2, sets=3, wrap='clamp')),
+                         ('lhsplit_cycle', 'loop_heads', dict(mode='split', heads=2, sets=3, wrap='cycle')),
+                         ('lhadd_clamp', 'loop_heads', dict(mode='add', heads=2, sets=3, wrap='clamp')),
+                         ('bqkv', 'loop_mod_attn', dict(k=16, rank=4, top=2)),
+                         # L151b (user, 5 Dec): partition the 6 heads, no new parameters - 3 shared + 1 per loop (4 heads
+                         # per loop), and 2 / 2 / 2 (each loop its own 2 heads, none shared)
+                         ('lhpart_3_111', 'loop_heads', dict(mode='partition', shared=3, heads=1, sets=3, wrap='clamp')),
+                         ('lhpart_0_222', 'loop_heads', dict(mode='partition', shared=0, heads=2, sets=3, wrap='clamp'))):
+    SPECS[_MH.replace('_4x', f'_{_tag}_4x')] = dict(SPECS[_MH], dotrec=dict(SPECS[_MH]['dotrec'], **{_key: _val}))
+
+# L152 (user, 5 Dec: "run B1, it costs memory but may not be as slow as I thought"): one product-key bank of 65,536 rank-1
+# experts (100.7M parameters, AdamW rows) shared by the 4 core blocks and every loop, read beside each core FFN with a
+# block + loop query (4 heads x top 8); and the same bank without the loop term. Base: our DOT + Muon 2e-3, MHA 6 x 128.
+for _tag, _bank in (('bank64k', dict(n_keys=256, heads=4, dq=128, top=8)),
+                    ('bank64k_noloop', dict(n_keys=256, heads=4, dq=128, top=8, use_loop=False)),
+                    ('bank64k_last', dict(n_keys=256, heads=4, dq=128, top=8, positions=(3,))),
+                    ('bank64k_h2k4', dict(n_keys=256, heads=2, dq=128, top=4)),
+                    ('bank64k_last_noloop', dict(n_keys=256, heads=4, dq=128, top=8, positions=(3,), use_loop=False))):
+    SPECS[_MH.replace('_4x', f'_{_tag}_4x')] = dict(SPECS[_MH], dotrec=dict(SPECS[_MH]['dotrec'], loop_bank=_bank))
+
+# L148c (5 Dec, after L148b: GPT8 d768 at LR 2e-3 beats its LR 4e-3 by ~0.013, so 2e-3 must be bracketed below for GPT8,
+# and our DOT MHA128 (only 2e-3 / 4e-3 run) must be bracketed below too): LR 1e-3 for both at equal wall-clock, and
+# GPT8 without value embeddings at its better LR 2e-3
+SPECS['parcae_gpt8_lr1e3_eqt'] = dict(SPECS['parcae_gpt8_lr4e3_eqt'], lr_scale=1e-3 / 6e-4)
+SPECS['parcae_gpt8_nove_lr2e3_eqt'] = dict(SPECS['parcae_gpt8_nove_lr4e3_eqt'], lr_scale=2e-3 / 6e-4)
+SPECS[f'{_O7}_mha128_muon_lr1e3_eqw'] = dict(SPECS[f'{_O7}_mha128_muon_lr2e3_eqw'], lr_scale=1e-3 / 6e-4)
+# L148d (user, 5 Dec: "tune DOT more, it has been tuned less"): a sqrt(2) grid around 2e-3 for our DOT MHA eqw and, for
+# the same tuning effort, for GPT8 eqt
+for _lr, _lt in ((1.4e-3, '14e4'), (2.8e-3, '28e4')):
+    SPECS[f'{_O7}_mha128_muon_lr{_lt}_eqw'] = dict(SPECS[f'{_O7}_mha128_muon_lr2e3_eqw'], lr_scale=_lr / 6e-4)
+    SPECS[f'parcae_gpt8_lr{_lt}_eqt'] = dict(SPECS['parcae_gpt8_lr4e3_eqt'], lr_scale=_lr / 6e-4)
 
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""

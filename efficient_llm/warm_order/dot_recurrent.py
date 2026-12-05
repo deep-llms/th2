@@ -135,6 +135,222 @@ class LoopModMLP(nn.Module):
         return aux
 
 
+def _attend_heads(base, x, q, k, v, pos, segments):
+    """Our Attention.forward after the projections (per-head q/k norms, RoPE, causal attention), for any head count."""
+    from efficient_llm.dot_pool.model import attend
+    b, t, _ = x.shape
+    hd = base.c.head_dim
+    q = base.q_norm(q.view(b, t, -1, hd))
+    k = base.k_norm(k.view(b, t, -1, hd))
+    v = v.view(b, t, -1, hd)
+    angles = pos.float()[..., None] * base.inv
+    angles = torch.cat([angles, angles], -1)[:, :, None, :]
+    cos, sin = angles.cos().to(q.dtype), angles.sin().to(q.dtype)
+
+    def rotary(z):
+        return z * cos + torch.cat([-z[..., hd // 2:], z[..., :hd // 2]], -1) * sin
+    return attend(rotary(q), rotary(k), v, segments, base.c.backend).reshape(b, t, -1)
+
+
+class LoopHeadAttention(nn.Module):
+    """L151 (user, 5 Dec): attention heads of two kinds in a core block - heads shared by every loop, and heads that belong
+    to one loop only. The loop index r (1-based, set by DotPair._recur) picks the head set j = min(r, sets) - 1 ('clamp':
+    loops past the last set reuse it) or (r - 1) % sets ('cycle'). MHA only (kv_heads = heads).
+
+    mode 'split': the last `heads` of the block's existing heads become loop-specific. Set 0 is the block's own slice; sets
+    1.. are copies of it (so the model starts as DOT and the sets diverge by training). Same compute as DOT; parameters
+    + (sets - 1) x 4 d (heads x head_dim) per block.
+    mode 'add': every existing head stays shared and each loop gets `heads` extra heads (fresh q/k/v, zero o: starts as
+    DOT). Parameters + sets x 4 d (heads x head_dim) per block; attention compute x (H + heads) / H."""
+
+    def __init__(self, base, mode, heads, sets, wrap='clamp', shared=None):
+        super().__init__()
+        c = base.c
+        if c.kv_heads != c.heads or mode not in ('split', 'add', 'partition') or wrap not in ('clamp', 'cycle'):
+            raise ValueError('loop heads: MHA, mode split / add / partition, wrap clamp / cycle')
+        if mode == 'split' and not 0 < heads < c.heads:
+            raise ValueError('split takes some of the existing heads')
+        self.base, self.mode, self.h, self.sets, self.wrap = base, mode, int(heads), int(sets), wrap
+        self.loop = 1
+        if mode == 'partition':  # L151b (user): the block's own heads = `shared` heads used by every loop + `sets` groups
+            # of `heads` heads, group j used only by its loops: no new parameters, fewer heads per loop
+            self.shared = int(shared or 0)
+            if self.shared + self.h * self.sets != c.heads:
+                raise ValueError('partition: shared + heads x sets must equal the block heads')
+            hd = c.head_dim
+            for j in range(self.sets):
+                rows = list(range(self.shared * hd)) + list(range((self.shared + j * self.h) * hd, (self.shared + (j + 1) * self.h) * hd))
+                self.register_buffer(f'rows{j}', torch.tensor(rows, dtype=torch.long), persistent=False)
+            return
+        w = self.h * c.head_dim
+        self.split_at = (c.heads - self.h) * c.head_dim if mode == 'split' else c.heads * c.head_dim
+        n_new = self.sets - 1 if mode == 'split' else self.sets
+
+        def lin(i, o):
+            return nn.ModuleList(nn.Linear(i, o, bias=False) for _ in range(n_new))
+        self.lq, self.lk, self.lv, self.lo = lin(c.d, w), lin(c.d, w), lin(c.d, w), lin(w, c.d)
+        with torch.no_grad():
+            s = self.split_at
+            for j in range(n_new):
+                if mode == 'split':  # copies of the block's own loop-head slice
+                    self.lq[j].weight.copy_(base.q_proj.weight[s:])
+                    self.lk[j].weight.copy_(base.k_proj.weight[s:])
+                    self.lv[j].weight.copy_(base.v_proj.weight[s:])
+                    self.lo[j].weight.copy_(base.o_proj.weight[:, s:])
+                else:
+                    for m in (self.lq[j], self.lk[j], self.lv[j]):
+                        nn.init.normal_(m.weight, std=.02)
+                    nn.init.zeros_(self.lo[j].weight)
+
+    def set_index(self):
+        r = max(int(self.loop), 1)
+        return min(r, self.sets) - 1 if self.wrap == 'clamp' else (r - 1) % self.sets
+
+    def forward(self, x, pos, segments):
+        b = self.base
+        j = self.set_index()
+        if self.mode == 'partition':
+            rows = getattr(self, f'rows{j}')
+            q = F.linear(x, b.q_proj.weight.index_select(0, rows))
+            k = F.linear(x, b.k_proj.weight.index_select(0, rows))
+            v = F.linear(x, b.v_proj.weight.index_select(0, rows))
+            return F.linear(_attend_heads(b, x, q, k, v, pos, segments), b.o_proj.weight.index_select(1, rows))
+        s = self.split_at
+        if self.mode == 'split' and j == 0:
+            return b(x, pos, segments)
+        if self.mode == 'split':
+            i = j - 1
+            q = torch.cat([F.linear(x, b.q_proj.weight[:s]), self.lq[i](x)], -1)
+            k = torch.cat([F.linear(x, b.k_proj.weight[:s]), self.lk[i](x)], -1)
+            v = torch.cat([F.linear(x, b.v_proj.weight[:s]), self.lv[i](x)], -1)
+            a = _attend_heads(b, x, q, k, v, pos, segments)
+            return F.linear(a[..., :s], b.o_proj.weight[:, :s]) + self.lo[i](a[..., s:])
+        q = torch.cat([b.q_proj(x), self.lq[j](x)], -1)
+        k = torch.cat([b.k_proj(x), self.lk[j](x)], -1)
+        v = torch.cat([b.v_proj(x), self.lv[j](x)], -1)
+        a = _attend_heads(b, x, q, k, v, pos, segments)
+        return b.o_proj(a[..., :s]) + self.lo[j](a[..., s:])
+
+    def pop_aux(self):
+        return []
+
+
+class LoopModAttention(nn.Module):
+    """L151 (user, 5 Dec: "B2 for q/k/v"): the B2 bank on the attention projections of a core block. q, k, v each get
+    + B_* (c * A x) with one shared A (d -> k rank) and its own B_* (zero init: starts as DOT); c = top-`top` adapters of
+    the router logits W_r x + E[r] (softmax over those), Switch load balancing. A change of q (or k, or v) alone cannot be
+    made by a translator, which moves the shared input of all three."""
+
+    def __init__(self, base, k=16, rank=4, top=2, balance=.01, rmax=33, targets='qkv'):
+        super().__init__()
+        c = base.c
+        self.base, self.k, self.rank, self.top, self.balance, self.targets = base, int(k), int(rank), int(top), float(balance), targets
+        self.loop = 1
+        self.aux = []
+        self.router = nn.Linear(c.d, self.k, bias=False)
+        nn.init.normal_(self.router.weight, std=.02)
+        self.loop_embed = nn.Parameter(torch.zeros(rmax, self.k))
+        self.mod_a = nn.Linear(c.d, self.k * self.rank, bias=False)
+        nn.init.normal_(self.mod_a.weight, std=.02)
+        self.mod_b = nn.ModuleDict()
+        for t in targets:
+            out = (c.heads if t == 'q' else c.kv_heads) * c.head_dim
+            self.mod_b[t] = nn.Linear(self.k * self.rank, out, bias=False)
+            nn.init.zeros_(self.mod_b[t].weight)
+
+    def forward(self, x, pos, segments):
+        b = self.base
+        with torch.autocast(x.device.type, enabled=False):
+            logits = F.rms_norm(x.float(), (x.shape[-1],), eps=1e-6) @ self.router.weight.float().t()
+            logits = logits + self.loop_embed[min(int(self.loop), self.loop_embed.shape[0] - 1)].float()
+        probs = torch.softmax(logits, -1)
+        top_v, top_i = logits.topk(self.top, -1)
+        w = torch.zeros_like(logits).scatter(-1, top_i, torch.softmax(top_v, -1))
+        if self.balance and self.training and torch.is_grad_enabled():
+            chosen = torch.zeros_like(logits).scatter(-1, top_i, 1.).reshape(-1, self.k)
+            frac = chosen.mean(0) / self.top
+            self.aux.append(self.balance * self.k * (frac.detach() * probs.reshape(-1, self.k).mean(0)).sum())
+        u = w.to(x.dtype).repeat_interleave(self.rank, -1) * self.mod_a(x)
+        q, k, v = b.q_proj(x), b.k_proj(x), b.v_proj(x)
+        if 'q' in self.mod_b:
+            q = q + self.mod_b['q'](u)
+        if 'k' in self.mod_b:
+            k = k + self.mod_b['k'](u)
+        if 'v' in self.mod_b:
+            v = v + self.mod_b['v'](u)
+        return b.o_proj(_attend_heads(b, x, q, k, v, pos, segments))
+
+    def pop_aux(self):
+        aux, self.aux = self.aux, []
+        return aux
+
+
+class LoopBank(nn.Module):
+    """L152 (user, 5 Dec: "run B1"): one large sparse bank of rank-1 experts (u_i, v_i), shared by every core block and
+    every loop, read with product keys (Lample et al. 2019; PEER, He 2024). For a block b at loop r, each of `heads` query
+    heads q_h = W_q n(x) + e_pos[b] + e_loop[r] (dq dims; halves rms-normalized) scores the n_keys sub-keys of each half,
+    keeps the top `top` of each, combines them (top^2 candidates) and keeps the `top` best experts i of n_keys^2; the output
+    is sum_h sum_i softmax(score)_i gelu(u_i . x) v_i. v starts at 0 (the model starts as DOT). The u / v tables are
+    named *_embed_* so the MuonAdamW grouping sends them to AdamW (embedding-like sparse rows)."""
+
+    def __init__(self, d, n_keys=256, heads=4, dq=128, top=8, n_pos=4, rmax=33, use_loop=True):
+        super().__init__()
+        self.use_loop = bool(use_loop)
+        self.d, self.n_keys, self.heads, self.dq, self.top = d, int(n_keys), int(heads), int(dq), int(top)
+        n = self.n_keys ** 2
+        self.query = nn.Linear(d, self.heads * self.dq, bias=False)
+        nn.init.normal_(self.query.weight, std=.02)
+        self.pos_embed = nn.Parameter(torch.zeros(n_pos, self.heads * self.dq))
+        self.loop_embed = nn.Parameter(torch.zeros(rmax, self.heads * self.dq))
+        self.sub_keys = nn.Parameter(torch.randn(2, self.heads, self.n_keys, self.dq // 2) / math.sqrt(self.dq // 2))
+        self.bank_embed_down = nn.Embedding(n, d)
+        self.bank_embed_up = nn.Embedding(n, d)
+        nn.init.normal_(self.bank_embed_down.weight, std=1 / math.sqrt(d))
+        nn.init.zeros_(self.bank_embed_up.weight)
+
+    def forward(self, x, pos_index, loop):
+        h, k, half = self.heads, self.top, self.dq // 2
+        shape = x.shape[:-1]
+        xf = x.reshape(-1, self.d)
+        with torch.autocast(x.device.type, enabled=False):
+            q = F.linear(F.rms_norm(xf.float(), (self.d,), eps=1e-6), self.query.weight.float())
+            q = q + self.pos_embed[pos_index].float()
+            if self.use_loop:
+                q = q + self.loop_embed[min(int(loop), self.loop_embed.shape[0] - 1)].float()
+            q = q.view(-1, h, 2, half)
+            q = F.rms_norm(q, (half,), eps=1e-6)
+            s1 = torch.einsum('thd,hkd->thk', q[:, :, 0], self.sub_keys[0].float())
+            s2 = torch.einsum('thd,hkd->thk', q[:, :, 1], self.sub_keys[1].float())
+            v1, i1 = s1.topk(k, -1)
+            v2, i2 = s2.topk(k, -1)
+            cand = (v1[..., :, None] + v2[..., None, :]).flatten(-2)  # (T, h, k*k)
+            idx = (i1[..., :, None] * self.n_keys + i2[..., None, :]).flatten(-2)
+            best, j = cand.topk(k, -1)
+            experts = idx.gather(-1, j)  # (T, h, k)
+            w = torch.softmax(best, -1)
+        u = self.bank_embed_down(experts)  # (T, h, k, d)
+        a = F.gelu(torch.einsum('thkd,td->thk', u, xf.to(u.dtype)))
+        v = self.bank_embed_up(experts)
+        y = torch.einsum('thk,thkd->td', (a * w.to(a.dtype)), v)
+        return y.reshape(*shape, self.d).to(x.dtype)
+
+
+class BankFFN(nn.Module):
+    """A core block's FFN plus the shared LoopBank read in parallel: mlp(x) + bank(x, block position, loop)."""
+
+    def __init__(self, mlp, bank, pos_index):
+        super().__init__()
+        self.mlp, self.pos_index = mlp, int(pos_index)
+        object.__setattr__(self, '_bank', bank)  # owned by the model (registered once), not by every block
+        self.loop = 1
+
+    def forward(self, x):
+        return self.mlp(x) + self._bank(x, self.pos_index, self.loop)
+
+    def pop_aux(self):
+        return []
+
+
 class TMLP(nn.Module):
     """SwiGLU MLP d_in -> f -> d (as dot_pool MLP, with a possibly wider input)."""
     def __init__(self, d_in, d, f):
@@ -943,6 +1159,31 @@ class DotPair(DotRecurrent):
             for i, block in enumerate((self.blocks[1], self.blocks[2], *self.core_extra)):
                 block.mlp = LoopModMLP(block.mlp, config.d, config.ff, seed=i, **lm)
                 self.loop_mods.append(block.mlp)
+        # L152 (user, 5 Dec: B1): one large product-key bank shared by the core blocks and loops, read beside each core FFN
+        self.loop_bank = None
+        if f.get('loop_bank') is not None:
+            if f.get('t_form') in PREV_FORMS or f.get('delta') or f.get('full_backprop'):
+                raise ValueError('loop_bank is defined for the plain pair layout (truncated backprop)')
+            core = (self.blocks[1], self.blocks[2], *self.core_extra)
+            kb = dict(f['loop_bank'])
+            at = tuple(kb.pop('positions', range(len(core))))  # which core blocks read the bank (default: all)
+            self.loop_bank = LoopBank(config.d, n_pos=len(core), **kb)
+            for i, block in enumerate(core):
+                if i in at:
+                    block.mlp = BankFFN(block.mlp, self.loop_bank, i)
+                    self.loop_mods.append(block.mlp)
+        # L151 (user, 5 Dec): loop-specific attention heads (loop_heads) / the B2 bank on q, k, v (loop_mod_attn) in the core
+        # blocks; built last (the base tensors keep their init), the recurrence index reaches them like loop_mod
+        for key in ('loop_heads', 'loop_mod_attn'):
+            spec_a = f.get(key)
+            if spec_a is None:
+                continue
+            if f.get('t_form') in PREV_FORMS or f.get('delta') or f.get('full_backprop'):
+                raise ValueError(f'{key} is defined for the plain pair layout (truncated backprop)')
+            for block in (self.blocks[1], self.blocks[2], *self.core_extra):
+                block.self_attn = (LoopHeadAttention(block.self_attn, **spec_a) if key == 'loop_heads'
+                                   else LoopModAttention(block.self_attn, **spec_a))
+                self.loop_mods.append(block.self_attn)
 
     def _swap_relu2(self, ff, d):
         from efficient_llm.dot_pool.model import MLP
