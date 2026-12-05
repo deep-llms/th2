@@ -1543,6 +1543,12 @@ for _m in ('off', 'dot'):
 # 77,952-step runs train ~21-23% longer than our DOT eqw (implied 5829 s / 5930 s vs 4807 s): exact-time steps
 SPECS['parcae_dot_p2c4c2_mu2_lr4e3_pbatch_eqw2'] = dict(SPECS['parcae_dot_p2c4c2_mu2_lr4e3_pbatch_4x'], steps=64256)
 SPECS['parcae_off_p2c4c2_mu2_lr4e3_pbatch_eqw2'] = dict(SPECS['parcae_off_p2c4c2_mu2_lr4e3_pbatch_4x'], steps=63232)
+# L149c (6 Dec): Parcae's own LR 4e-3 was never re-tuned here, while GPT8 in the same code prefers 1.4e-3 (by ~0.02):
+# the exact-time per-batch Parcae / DOT-in-Parcae at 2e-3 and 1.4e-3, so "ours vs Parcae" uses each side's best LR
+for _m, _st in (('dot', 64256), ('off', 63232)):
+    for _lr, _lt in ((2e-3, '2e3'), (1.4e-3, '14e4')):
+        SPECS[f'parcae_{_m}_p2c4c2_mu2_lr{_lt}_pbatch_eqw2'] = dict(SPECS[f'parcae_{_m}_p2c4c2_mu2_lr4e3_pbatch_4x'],
+                                                                   steps=_st, lr_scale=_lr / 6e-4)
 
 # L150 (user, 5 Dec: does Parcae's GPT8 need its value embeddings?): GPT8 d768 without value embeddings (tables and
 # gates removed) at LR 4e-3, at 4x (equal tokens; measures the B200 speed) and at the same training wall-clock as GPT8 eqt
@@ -1585,6 +1591,54 @@ SPECS[f'{_O7}_mha128_muon_lr1e3_eqw'] = dict(SPECS[f'{_O7}_mha128_muon_lr2e3_eqw
 for _lr, _lt in ((1.4e-3, '14e4'), (2.8e-3, '28e4')):
     SPECS[f'{_O7}_mha128_muon_lr{_lt}_eqw'] = dict(SPECS[f'{_O7}_mha128_muon_lr2e3_eqw'], lr_scale=_lr / 6e-4)
     SPECS[f'parcae_gpt8_lr{_lt}_eqt'] = dict(SPECS['parcae_gpt8_lr4e3_eqt'], lr_scale=_lr / 6e-4)
+# L148e (6 Dec, after L148d: both our DOT MHA (3.5860) and GPT8 (3.5696) are best at 1.4e-3 on seed 0): seeds at 1.4e-3,
+# GPT12 at 1.4e-3, and the same sqrt(2) refinement at d1536 (our DOT 1.4e-3; GPT8 5.6e-3 / 1.13e-2 around 8e-3)
+SPECS['parcae_gpt12_lr14e4_eqt'] = dict(SPECS['parcae_gpt12_lr4e3_eqt'], lr_scale=1.4e-3 / 6e-4)
+SPECS[f'{_O7}_muon_lr14e4_d1536_eqw'] = dict(SPECS[f'{_O7}_muon_lr2e3_d1536_eqw'], lr_scale=1.4e-3 / 6e-4)
+for _lr, _lt in ((5.6e-3, '56e4'), (1.13e-2, '113e4')):
+    SPECS[f'parcae_gpt8_lr{_lt}_d1536_eqt'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_eqt'], lr_scale=_lr / 6e-4)
+
+# L154 (user, 5 Dec): head-sharing variants, first in the LAST core block only (positions=(3,)), to pick the best before
+# trying the first / middle / all core blocks: whole-head split / partition (L151), overlapping windows 1-4 / 2-5 / 3-6
+# (clamp, cycle), windows + new heads shared by every loop (2, or 1 for an odd count), 3-head windows over 4 loop sets,
+# new heads per loop (1 or 2 on top of the 6 shared), and loop-owned head DIMS (25% of every head's dims, rotary pairs)
+_LAST = dict(positions=(3,))
+for _tag, _key, _val in (
+        ('last_split', 'loop_heads', dict(mode='split', heads=2, sets=3, wrap='clamp')),
+        ('last_part3', 'loop_heads', dict(mode='partition', shared=3, heads=1, sets=3, wrap='clamp')),
+        ('last_part0', 'loop_heads', dict(mode='partition', shared=0, heads=2, sets=3, wrap='clamp')),
+        ('last_win4', 'loop_rows', dict(kind='window', w=4, sets=3, wrap='clamp')),
+        ('last_win4c', 'loop_rows', dict(kind='window', w=4, sets=3, wrap='cycle')),
+        ('last_win4sh2', 'loop_rows', dict(kind='window_new', w=4, new=2, sets=3, wrap='clamp')),
+        ('last_win4sh1', 'loop_rows', dict(kind='window_new', w=4, new=1, sets=3, wrap='clamp')),
+        ('last_win3x4', 'loop_rows', dict(kind='window', w=3, sets=4, wrap='clamp')),
+        ('last_add1', 'loop_rows', dict(kind='add', n=1, sets=3, wrap='clamp')),
+        ('last_add2', 'loop_rows', dict(kind='add', n=2, sets=3, wrap='clamp')),
+        ('last_dim25', 'loop_rows', dict(kind='dimsplit', m=16, sets=3, wrap='clamp'))):
+    SPECS[_MH.replace('_4x', f'_{_tag}_4x')] = dict(SPECS[_MH], dotrec=dict(SPECS[_MH]['dotrec'], **{_key: dict(_val, **_LAST)}))
+
+# L155 (user, 5 Dec: shared / loop-owned LAYERS, as for heads): the core's 4 blocks (MHA 6 x 128 base) as layer sets per
+# loop - the last (or first) block owned by each loop (3 sets: copies), a new block per loop on top of the 4 shared,
+# overlapping windows of 4 (or 3, over 4 sets) over a pool of 6 blocks, and no-new-block partitions (block 1 shared +
+# blocks 2 / 3 / 4 one per loop; windows of 2 over the 4 blocks)
+for _tag, _val in (('ll_split_last', dict(kind='split', own=(3,), sets=3)),
+                   ('ll_split_first', dict(kind='split', own=(0,), sets=3)),
+                   ('ll_add', dict(kind='add', sets=3)),
+                   ('ll_win4', dict(kind='window', w=4, sets=3)),
+                   ('ll_win3x4', dict(kind='window', w=3, sets=4)),
+                   ('ll_part_111', dict(kind='partition', shared=(0,), own=(1, 2, 3), sets=3)),
+                   ('ll_win2', dict(kind='window', w=2, sets=3))):
+    SPECS[_MH.replace('_4x', f'_{_tag}_4x')] = dict(SPECS[_MH], dotrec=dict(SPECS[_MH]['dotrec'], loop_layers=_val))
+
+# L156 (5 Dec, after the code check: with truncated backprop only the last loop gets gradients, so a loop-owned set is
+# updated on 42% / 33% / 26% of the steps (loops 1 / 2 / 3+) while shared weights are updated on every step): full
+# backprop through every loop (same depth sampler; activations kept, no recompute) for the MHA base and the loop-owned
+# heads / layer / head-dim variants, to test whether their deficit is this under-training
+for _tag, _extra in (('', {}), ('_lhsplit_clamp', dict(loop_heads=dict(mode='split', heads=2, sets=3, wrap='clamp'))),
+                     ('_ll_split_last', dict(loop_layers=dict(kind='split', own=(3,), sets=3))),
+                     ('_last_dim25', dict(loop_rows=dict(kind='dimsplit', m=16, sets=3, wrap='clamp', positions=(3,))))):
+    SPECS[_MH.replace('_4x', f'{_tag}_fbp_4x')] = dict(SPECS[_MH], dotrec=dict(SPECS[_MH]['dotrec'], full_backprop=True,
+                                                                             no_ckpt=True, **_extra))
 
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""

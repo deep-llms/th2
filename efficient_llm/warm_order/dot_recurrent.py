@@ -235,6 +235,92 @@ class LoopHeadAttention(nn.Module):
         return []
 
 
+def loop_row_sets(kind, heads, head_dim, sets, **kw):
+    """L154 (user, 5 Dec): per-loop head layouts as row indices into an extended (head x head_dim) row space: the block's
+    own H x hd rows first, then new rows. Returns (rows per set: list of LongTensors (heads_j x hd), number of new rows,
+    copy sources for the new rows (LongTensor of own rows, or None for a fresh init)).
+      window  : set j = own heads j .. j + w - 1 (w = kw['w']); no new rows (overlapping 1-4 / 2-5 / 3-6 for w 4).
+      window_new : window + kw['new'] new heads used by every set (fresh: q/k/v random, o zero).
+      add     : every own head + kw['n'] new heads per set (set j: new heads j n .. (j + 1) n - 1; fresh).
+      dimsplit: every own head; in each head the dims [hd/2 - m, hd/2) and [hd - m, hd) (closed under the rotary
+                pairing i <-> i + hd/2; m = kw['m']) are loop-owned: set 0 keeps the block's own, sets >= 1 get new
+                rows copied from them (the model starts as DOT)."""
+    H, hd = int(heads), int(head_dim)
+    own = torch.arange(H * hd).view(H, hd)
+    if kind in ('window', 'window_new'):
+        w = int(kw['w'])
+        if sets + w - 1 > H:
+            raise ValueError('window sets run past the last head')
+        new = int(kw.get('new', 0)) if kind == 'window_new' else 0
+        extra = (H * hd + torch.arange(new * hd)) if new else torch.empty(0, dtype=torch.long)
+        rows = [torch.cat([own[j:j + w].flatten(), extra]) for j in range(sets)]
+        return rows, new * hd, None
+    if kind == 'add':
+        n = int(kw['n'])
+        rows = [torch.cat([own.flatten(), H * hd + torch.arange(j * n * hd, (j + 1) * n * hd)]) for j in range(sets)]
+        return rows, sets * n * hd, None
+    if kind == 'dimsplit':
+        m = int(kw['m'])
+        loop_dims = torch.cat([torch.arange(hd // 2 - m, hd // 2), torch.arange(hd - m, hd)])
+        rows, src, base_new = [own.flatten()], [], H * hd
+        for j in range(1, sets):
+            r = own.clone()
+            for h in range(H):
+                start = base_new + ((j - 1) * H + h) * loop_dims.numel()
+                r[h, loop_dims] = torch.arange(start, start + loop_dims.numel())
+                src.append(own[h, loop_dims])
+            rows.append(r.flatten())
+        return rows, (sets - 1) * H * loop_dims.numel(), torch.cat(src) if src else None
+    raise ValueError(f'unknown loop row layout {kind}')
+
+
+class LoopRowAttention(nn.Module):
+    """L154: attention whose loop set j (from the loop index, clamp / cycle) runs the heads given by loop_row_sets: own
+    heads, new heads and loop-owned head dims, all through one extended set of q/k/v rows and o columns (MHA only)."""
+
+    def __init__(self, base, kind, sets, wrap='clamp', **kw):
+        super().__init__()
+        c = base.c
+        if c.kv_heads != c.heads or wrap not in ('clamp', 'cycle'):
+            raise ValueError('loop rows: MHA, wrap clamp / cycle')
+        self.base, self.sets, self.wrap, self.kind = base, int(sets), wrap, kind
+        self.loop = 1
+        rows, n_new, src = loop_row_sets(kind, c.heads, c.head_dim, self.sets, **kw)
+        for j, r in enumerate(rows):
+            self.register_buffer(f'rows{j}', r, persistent=False)
+        self.n_new = n_new
+        if n_new:
+            self.nq, self.nk, self.nv = (nn.Linear(c.d, n_new, bias=False) for _ in range(3))
+            self.no = nn.Linear(n_new, c.d, bias=False)
+            with torch.no_grad():
+                if src is not None:  # loop-owned dims start as copies of the block's own (model starts as DOT)
+                    self.nq.weight.copy_(base.q_proj.weight[src])
+                    self.nk.weight.copy_(base.k_proj.weight[src])
+                    self.nv.weight.copy_(base.v_proj.weight[src])
+                    self.no.weight.copy_(base.o_proj.weight[:, src])
+                else:  # new heads: fresh q / k / v, zero output (model starts as DOT)
+                    for m in (self.nq, self.nk, self.nv):
+                        nn.init.normal_(m.weight, std=.02)
+                    nn.init.zeros_(self.no.weight)
+
+    def set_index(self):
+        r = max(int(self.loop), 1)
+        return min(r, self.sets) - 1 if self.wrap == 'clamp' else (r - 1) % self.sets
+
+    def forward(self, x, pos, segments):
+        b = self.base
+        rows = getattr(self, f'rows{self.set_index()}')
+        wq, wk, wv, wo = b.q_proj.weight, b.k_proj.weight, b.v_proj.weight, b.o_proj.weight
+        if self.n_new:
+            wq, wk, wv = torch.cat([wq, self.nq.weight]), torch.cat([wk, self.nk.weight]), torch.cat([wv, self.nv.weight])
+            wo = torch.cat([wo, self.no.weight], 1)
+        q, k, v = F.linear(x, wq[rows]), F.linear(x, wk[rows]), F.linear(x, wv[rows])
+        return F.linear(_attend_heads(b, x, q, k, v, pos, segments), wo[:, rows])
+
+    def pop_aux(self):
+        return []
+
+
 class LoopModAttention(nn.Module):
     """L151 (user, 5 Dec: "B2 for q/k/v"): the B2 bank on the attention projections of a core block. q, k, v each get
     + B_* (c * A x) with one shared A (d -> k rank) and its own B_* (zero init: starts as DOT); c = top-`top` adapters of
@@ -725,7 +811,8 @@ class DotRecurrent(EmbeddingAnchor):
         # as HuginnLM.hidden: no autocast weight cache in the no-grad recurrences (it would cut later gradients)
         amp = (torch.autocast(dt, dtype=torch.get_autocast_dtype(dt), cache_enabled=False)
                if torch.is_autocast_enabled(dt) else nullcontext())
-        lk = (lambda i: dict(loop=i)) if getattr(self, 'loop_mods', None) else (lambda i: {})  # L145: loop index
+        lk = ((lambda i: dict(loop=i)) if (getattr(self, 'loop_mods', None) or getattr(self, 'loop_layers', None))
+              else (lambda i: {}))  # L145 / L155: loop index
         with torch.no_grad(), amp:
             for i in range(n):
                 s = self._recur(s, e, pos, segments, a, *self._depth(i + 1), **lk(i + 1))
@@ -1174,16 +1261,79 @@ class DotPair(DotRecurrent):
                     self.loop_mods.append(block.mlp)
         # L151 (user, 5 Dec): loop-specific attention heads (loop_heads) / the B2 bank on q, k, v (loop_mod_attn) in the core
         # blocks; built last (the base tensors keep their init), the recurrence index reaches them like loop_mod
-        for key in ('loop_heads', 'loop_mod_attn'):
+        for key in ('loop_heads', 'loop_mod_attn', 'loop_rows'):
             spec_a = f.get(key)
             if spec_a is None:
                 continue
-            if f.get('t_form') in PREV_FORMS or f.get('delta') or f.get('full_backprop'):
-                raise ValueError(f'{key} is defined for the plain pair layout (truncated backprop)')
-            for block in (self.blocks[1], self.blocks[2], *self.core_extra):
-                block.self_attn = (LoopHeadAttention(block.self_attn, **spec_a) if key == 'loop_heads'
-                                   else LoopModAttention(block.self_attn, **spec_a))
-                self.loop_mods.append(block.self_attn)
+            # full backprop is allowed for the modules without auxiliary losses (L156): the loop index is set inside
+            # _recur, so a checkpoint recompute sees the same loop; the B2 bank's balance term would be re-appended there
+            if f.get('t_form') in PREV_FORMS or f.get('delta') or (f.get('full_backprop') and key == 'loop_mod_attn'):
+                raise ValueError(f'{key} is defined for the plain pair layout (loop_mod_attn: truncated backprop)')
+            spec_a = dict(spec_a)
+            core = (self.blocks[1], self.blocks[2], *self.core_extra)
+            at = tuple(spec_a.pop('positions', range(len(core))))  # L154: which core blocks (default: all four)
+            cls = {'loop_heads': LoopHeadAttention, 'loop_mod_attn': LoopModAttention, 'loop_rows': LoopRowAttention}[key]
+            for i, block in enumerate(core):
+                if i in at:
+                    block.self_attn = cls(block.self_attn, **spec_a)
+                    self.loop_mods.append(block.self_attn)
+        # L155 (user, 5 Dec: "the same as the shared / loop-owned heads, for layers"): loop-owned core LAYERS. The loop set
+        # j (clamp / cycle over `sets`) runs its own list of core blocks:
+        #   split    : the blocks at positions `own` get a copy per extra set (set 0 = the block itself; starts as DOT)
+        #   add      : every core block, then one new block for the set (zero output projections: starts as DOT)
+        #   window   : a pool = the core blocks + fresh blocks; set j runs pool[j : j + w] (overlapping windows)
+        #   partition: the `shared` core blocks plus core block own[j] (no new blocks; fewer blocks per loop)
+        self.loop_layers = None
+        ll = f.get('loop_layers')
+        if ll is not None:
+            if self.t_mid is not None or f.get('t_form') in PREV_FORMS or f.get('delta'):
+                raise ValueError('loop_layers is defined for the plain pair layout without mid translators')
+            import copy
+            from efficient_llm.dot_pool.model import Block, Config as BlockConfig
+            core = [self.blocks[1], self.blocks[2], *self.core_extra]
+            kind, sets = ll['kind'], int(ll['sets'])
+            bc = BlockConfig(d=config.d, heads=config.heads, kv_heads=config.kv_heads, head_dim=config.head_dim, ff=config.ff)
+            apps = f.get('prelude_layers', 1) + len(core) * self.mean_recurrence + self.coda * f.get('coda_layers', 1)
+
+            def fresh(zero_out=False):
+                blk = Block(bc, True)
+                for module in blk.modules():
+                    if isinstance(module, nn.Linear):
+                        nn.init.normal_(module.weight, std=.02)
+                with torch.no_grad():
+                    for w in (blk.self_attn.o_proj.weight, blk.mlp.down_proj.weight):
+                        w.zero_() if zero_out else (w.mul_(1 / math.sqrt(2 * apps)) if f.get('scaled_init') else None)
+                return blk
+            self.loop_layer_new = nn.ModuleList()
+            layer_sets = []
+            if kind == 'split':
+                own = tuple(ll['own'])
+                layer_sets.append(list(core))
+                for j in range(1, sets):
+                    blocks = list(core)
+                    for p_ in own:
+                        self.loop_layer_new.append(copy.deepcopy(core[p_]))
+                        blocks[p_] = self.loop_layer_new[-1]
+                    layer_sets.append(blocks)
+            elif kind == 'add':
+                for j in range(sets):
+                    self.loop_layer_new.append(fresh(zero_out=True))
+                    layer_sets.append(list(core) + [self.loop_layer_new[-1]])
+            elif kind == 'window':
+                w = int(ll['w'])
+                for _ in range(max(sets + w - 1 - len(core), 0)):
+                    self.loop_layer_new.append(fresh())
+                pool = list(core) + list(self.loop_layer_new)
+                layer_sets = [pool[j:j + w] for j in range(sets)]
+            elif kind == 'partition':
+                shared, own = tuple(ll['shared']), tuple(ll['own'])
+                if len(own) != sets:
+                    raise ValueError('partition: one own block per set')
+                layer_sets = [[core[i] for i in sorted(shared + (own[j],))] for j in range(sets)]
+            else:
+                raise ValueError(f'unknown loop_layers kind {kind}')
+            self.loop_layers = dict(sets=sets, wrap=ll.get('wrap', 'clamp'))
+            object.__setattr__(self, '_layer_sets', layer_sets)  # references to registered blocks (no re-registration)
 
     def _swap_relu2(self, ff, d):
         from efficient_llm.dot_pool.model import MLP
@@ -1237,7 +1387,12 @@ class DotPair(DotRecurrent):
             g, b = dsig.to(s.dtype).chunk(2, -1)
             h = self._tx(0, s, e, a) * (1 + g) + b
         mids = dict(zip(self.t_mid_at, range(len(self._mids()))))
-        for i, block in enumerate((self.blocks[1], self.blocks[2], *self.core_extra)):
+        core_blocks = (self.blocks[1], self.blocks[2], *self.core_extra)
+        if getattr(self, 'loop_layers', None) is not None:  # L155: the loop's own list of core blocks
+            r, ls = max(int(loop or 1), 1), self.loop_layers
+            j = min(r, ls['sets']) - 1 if ls['wrap'] == 'clamp' else (r - 1) % ls['sets']
+            core_blocks = self._layer_sets[j]
+        for i, block in enumerate(core_blocks):
             if i in mids:
                 j = mids[i]
                 h = self._mids()[j](h, e, anchor=None if a is None else a[len(self.translators) + j])
