@@ -51,6 +51,9 @@ class LoopModMLP(nn.Module):
     the model starts as DOT); c keeps the top-`top` adapters of the router logits W_r x + E[r] (softmax over those) and
     zeros the rest. use_state / use_loop drop the token or the loop term (controls); balance: Switch load balancing.
 
+    kind 'signsoft' (B3 soft, L145b): the probability-weighted mixture of the k reflected FFNs, which is exact and cheap:
+    sum_v p_v silu(D_v g) = silu(g) - q * g with q = p @ [D_v = -1] (silu(-z) = silu(z) - z), one (k x ff) matmul.
+
     kind 'sign' (B3): each token picks one of k reflections D_v of the FFN neuron basis (D_0 = I, the others fixed
     random +-1). W_down D (silu(D g) * D u) = W_down (silu(D g) * u) since D D = I, so the choice flips the gate's
     pre-activation of half the neurons (no parameters but the router). Router W_r x + E[r] + prior on D_0, argmax; the
@@ -60,8 +63,8 @@ class LoopModMLP(nn.Module):
     def __init__(self, base, d, ff, kind, k, rank=4, top=2, use_state=True, use_loop=True, rmax=33, balance=.01,
                  prior=3., seed=0):
         super().__init__()
-        if kind not in ('lora', 'sign') or not (use_state or use_loop):
-            raise ValueError('loop_mod kind is lora or sign, with the token and / or the loop term')
+        if kind not in ('lora', 'sign', 'signsoft') or not (use_state or use_loop):
+            raise ValueError('loop_mod kind is lora, sign or signsoft, with the token and / or the loop term')
         self.base, self.kind, self.k, self.top = base, kind, int(k), int(top)
         self.use_state, self.use_loop, self.balance, self.prior = use_state, use_loop, float(balance), float(prior)
         self.loop = 1  # the recurrence index (1-based), set by DotPair._recur
@@ -80,7 +83,7 @@ class LoopModMLP(nn.Module):
             self.mod_b = nn.Linear(self.k * self.rank, ff, bias=False)
             nn.init.normal_(self.mod_a.weight, std=.02)
             nn.init.zeros_(self.mod_b.weight)
-        else:
+        else:  # sign / signsoft
             g = torch.Generator().manual_seed(20261205 + int(seed))
             signs = torch.ones(self.k, ff)
             signs[1:] = torch.randint(0, 2, (self.k - 1, ff), generator=g).float() * 2 - 1
@@ -97,7 +100,7 @@ class LoopModMLP(nn.Module):
         if self.loop_embed is not None:
             row = self.loop_embed[min(int(self.loop), self.loop_embed.shape[0] - 1)].float()
             logits = logits + (row if self.router is not None else row.expand(*x.shape[:-1], self.k))
-        if self.kind == 'sign' and self.prior:
+        if self.kind in ('sign', 'signsoft') and self.prior:
             logits = logits + self.prior * F.one_hot(torch.tensor(0, device=x.device), self.k).float()
         return logits
 
@@ -118,6 +121,9 @@ class LoopModMLP(nn.Module):
             c = w.to(x.dtype).repeat_interleave(self.rank, -1)
             g = g + self.mod_b(c * self.mod_a(x))
             return m.down_proj(F.silu(g) * u)
+        if self.kind == 'signsoft':  # L145b: the exact mixture over the reflections (sum_v p_v silu(D_v g) = silu(g) - q g)
+            q = probs @ self.signs.lt(0).float()  # q_i = probability mass on the reflections that flip neuron i
+            return m.down_proj((F.silu(g) - q.to(g.dtype) * g) * u)
         choice = logits.argmax(-1)
         self._balance(probs, F.one_hot(choice, self.k))
         p = probs.gather(-1, choice.unsqueeze(-1))

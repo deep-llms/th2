@@ -1472,6 +1472,12 @@ for _tag, _lm in (('bmlora', dict(kind='lora', k=16, rank=4, top=2)),
                   ('bmlora_state', dict(kind='lora', k=16, rank=4, top=2, use_loop=False)),
                   ('bmsign', dict(kind='sign', k=4))):
     SPECS[_BM.replace('_4x', f'_{_tag}_4x')] = dict(SPECS[_BM], dotrec=dict(SPECS[_BM]['dotrec'], loop_mod=_lm))
+# L145b (5 Dec, after L145: B3 +0.026 because the 0.01 load balancing drove the router to ~uniform use of the 4
+# reflections, 73-78% of tokens off the identity; B2 neutral with balanced, loop-independent adapters): B3 without
+# load balancing (hard choice), and the exact soft mixture over the reflections (signsoft: silu(g) - q g), prior +5
+for _tag, _lm in (('bmsign_nobal', dict(kind='sign', k=4, balance=0.)),
+                  ('bmsignsoft', dict(kind='signsoft', k=4, balance=0., prior=5.))):
+    SPECS[_BM.replace('_4x', f'_{_tag}_4x')] = dict(SPECS[_BM], dotrec=dict(SPECS[_BM]['dotrec'], loop_mod=_lm))
 # L144 (4 Dec, after L143: our DOT + Muon at equal wall-clock beats DOT-in-Parcae at d768 (3 seeds) and d1536): the
 # dense Transformer of the Parcae paper (GPT8, Muon, its LR 8e-3) at the SAME wall-clock as DOT-in-Parcae 4x on the B200
 # (GPT8 260K vs 168K tokens/s at d768 -> 76,288 steps; 134.4K vs 85.2K at d1536 -> 77,312 steps)
@@ -1480,6 +1486,13 @@ SPECS['parcae_gpt8_lr8e3_d1536_eqt'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_4x'],
 # L144b (5 Dec): parcae_gpt8_lr8e3_eqt used LR 8e-3 at d768, but the tuned d768 GPT8 baseline is LR 4e-3 (4x: 3.6179 /
 # 3.6175; at 8e-3 the equal-wall-clock run ended at 3.653 / 3.657, worse than 4x at 4e-3): rerun at 4e-3
 SPECS['parcae_gpt8_lr4e3_eqt'] = dict(SPECS['parcae_gpt8_lr4e3_4x'], steps=76288)
+# L146 (5 Dec): exact equal wall-clock. The _eqt steps of our DOT + Muon were set from the AdamW speed, so on the B200
+# they trained longer than DOT-in-Parcae 4x (4807 s d768, 9455 s d1536) and than GPT8 eqt (4828 s / 9346 s): GQA + Muon
+# 5084 s (+5.8%), MHA128 + Muon 5551 s (+15.5%), d1536 10351 s (+9.5%). Steps rescaled by the measured train seconds.
+_O7 = 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp'
+SPECS[f'{_O7}_muon_lr2e3_eqw'] = dict(SPECS[f'{_O7}_muon_lr2e3_4x'], steps=77952)  # 82,432 x 4807 / 5084
+SPECS[f'{_O7}_mha128_muon_lr2e3_eqw'] = dict(SPECS[f'{_O7}_mha128_muon_lr2e3_4x'], steps=71424)  # x 4807 / 5551
+SPECS[f'{_O7}_muon_lr2e3_d1536_eqw'] = dict(SPECS[f'{_O7}_muon_lr2e3_d1536_4x'], steps=81408)  # 89,088 x 9455 / 10351
 _PD6 = 'parcae_dot_p1c6c1_mu2_lr4e3_4x'  # a 6-block core: more orders to choose from
 for _o in ('cyc', 'rand'):
     SPECS[f'parcae_dotord_{_o}_p1c6c1_mu2_lr4e3_4x'] = dict(SPECS[_PD6], full=dict(SPECS[_PD6]['full'], reorder=_o))
