@@ -1862,4 +1862,13 @@ class LoopScreen(EmbeddingAnchor):
         if t_on:
             t_step(len(order))
         return self._attnres_mix(sources, 2 * self.spec['blocks'])
-
+# L148 (5 Dec, after L147: GPT12 d768 at LR 2e-3 (3.5346) beat LR 4e-3 (3.5677) by 0.033, so 4e-3, GPT8's d768 value,
+# may be too high for GPT8 too (2e-3 was never run for GPT8 d768; our DOT was tuned on {1e-3, 2e-3, 4e-3})): the same
+# LR grid (x2 steps) for every model at equal training wall-clock - GPT8 d768 2e-3, GPT12 d768 1e-3, d1536 GPT8 / GPT12
+# at 4e-3 and 1.6e-2 around 8e-3, our DOT d1536 at 4e-3 (1e-3 < 2e-3 so far)
+SPECS['parcae_gpt8_lr2e3_eqt'] = dict(SPECS['parcae_gpt8_lr4e3_eqt'], lr_scale=2e-3 / 6e-4)
+SPECS['parcae_gpt12_lr1e3_eqt'] = dict(SPECS['parcae_gpt12_lr4e3_eqt'], lr_scale=1e-3 / 6e-4)
+for _lr, _lt in ((4e-3, '4e3'), (1.6e-2, '16e3')):
+    SPECS[f'parcae_gpt8_lr{_lt}_d1536_eqt'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_eqt'], lr_scale=_lr / 6e-4)
+SPECS['parcae_gpt12_lr16e3_d1536_eqt'] = dict(SPECS['parcae_gpt12_lr8e3_d1536_eqt'], lr_scale=1.6e-2 / 6e-4)
+SPECS[f'{_O7}_muon_lr4e3_d1536_eqw'] = dict(SPECS[f'{_O7}_muon_lr2e3_d1536_eqw'], lr_scale=4e-3 / 6e-4)
