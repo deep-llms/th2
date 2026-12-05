@@ -1518,6 +1518,34 @@ for _o in ('cyc', 'rand'):
 ALL_ARMS = tuple(SPECS)
 
 
+# L148 (5 Dec, after L147: GPT12 d768 at LR 2e-3 (3.5346) beat LR 4e-3 (3.5677) by 0.033, so 4e-3, GPT8's d768 value,
+# may be too high for GPT8 too (2e-3 was never run for GPT8 d768; our DOT was tuned on {1e-3, 2e-3, 4e-3})): the same
+# LR grid (x2 steps) for every model at equal training wall-clock - GPT8 d768 2e-3, GPT12 d768 1e-3, d1536 GPT8 / GPT12
+# at 4e-3 and 1.6e-2 around 8e-3, our DOT d1536 at 4e-3 (1e-3 < 2e-3 so far)
+SPECS['parcae_gpt8_lr2e3_eqt'] = dict(SPECS['parcae_gpt8_lr4e3_eqt'], lr_scale=2e-3 / 6e-4)
+SPECS['parcae_gpt12_lr1e3_eqt'] = dict(SPECS['parcae_gpt12_lr4e3_eqt'], lr_scale=1e-3 / 6e-4)
+for _lr, _lt in ((4e-3, '4e3'), (1.6e-2, '16e3')):
+    SPECS[f'parcae_gpt8_lr{_lt}_d1536_eqt'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_eqt'], lr_scale=_lr / 6e-4)
+SPECS['parcae_gpt12_lr16e3_d1536_eqt'] = dict(SPECS['parcae_gpt12_lr8e3_d1536_eqt'], lr_scale=1.6e-2 / 6e-4)
+SPECS[f'{_O7}_muon_lr4e3_d1536_eqw'] = dict(SPECS[f'{_O7}_muon_lr2e3_d1536_eqw'], lr_scale=4e-3 / 6e-4)
+
+
+# L149 (user, 5 Dec: does Parcae / DOT-in-Parcae lose quality with one depth per batch?): per-sequence depth makes the
+# batch run to its deepest sequence (~5.4 loops) and costs ~37% of the step time (A100: 401.8 -> 253.3 ms). Parcae and
+# DOT-in-Parcae with per-batch depth at 4x (quality at equal tokens; measures the B200 speed) and at the same training
+# wall-clock as our DOT eqw (estimated 1.586 x 167.5K tokens/s -> 77,952 steps; to be checked against train seconds)
+for _m in ('off', 'dot'):
+    _src = SPECS[f'parcae_{_m}_p2c4c2_mu2_lr4e3_4x']
+    SPECS[f'parcae_{_m}_p2c4c2_mu2_lr4e3_pbatch_4x'] = SPECS.get(f'parcae_{_m}_p2c4c2_mu2_lr4e3_pbatch_4x') or dict(
+        _src, full=dict(_src['full'], depth='per-batch'))
+    SPECS[f'parcae_{_m}_p2c4c2_mu2_lr4e3_pbatch_eqw'] = dict(SPECS[f'parcae_{_m}_p2c4c2_mu2_lr4e3_pbatch_4x'], steps=77952)
+
+# L150 (user, 5 Dec: does Parcae's GPT8 need its value embeddings?): GPT8 d768 without value embeddings (tables and
+# gates removed) at LR 4e-3, at 4x (equal tokens; measures the B200 speed) and at the same training wall-clock as GPT8 eqt
+# (steps from the A100 speed ratio, to be checked against the train seconds)
+SPECS['parcae_gpt8_nove_lr4e3_4x'] = dict(SPECS['parcae_gpt8_lr4e3_4x'], full=dict(SPECS['parcae_gpt8_lr4e3_4x']['full'], no_ve=True))
+SPECS['parcae_gpt8_nove_lr4e3_eqt'] = dict(SPECS['parcae_gpt8_nove_lr4e3_4x'], steps=79104)  # 76,288 x 244.0 / 235.5 ms (A100)
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config
@@ -1862,13 +1890,7 @@ class LoopScreen(EmbeddingAnchor):
         if t_on:
             t_step(len(order))
         return self._attnres_mix(sources, 2 * self.spec['blocks'])
-# L148 (5 Dec, after L147: GPT12 d768 at LR 2e-3 (3.5346) beat LR 4e-3 (3.5677) by 0.033, so 4e-3, GPT8's d768 value,
-# may be too high for GPT8 too (2e-3 was never run for GPT8 d768; our DOT was tuned on {1e-3, 2e-3, 4e-3})): the same
-# LR grid (x2 steps) for every model at equal training wall-clock - GPT8 d768 2e-3, GPT12 d768 1e-3, d1536 GPT8 / GPT12
-# at 4e-3 and 1.6e-2 around 8e-3, our DOT d1536 at 4e-3 (1e-3 < 2e-3 so far)
-SPECS['parcae_gpt8_lr2e3_eqt'] = dict(SPECS['parcae_gpt8_lr4e3_eqt'], lr_scale=2e-3 / 6e-4)
-SPECS['parcae_gpt12_lr1e3_eqt'] = dict(SPECS['parcae_gpt12_lr4e3_eqt'], lr_scale=1e-3 / 6e-4)
-for _lr, _lt in ((4e-3, '4e3'), (1.6e-2, '16e3')):
-    SPECS[f'parcae_gpt8_lr{_lt}_d1536_eqt'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_eqt'], lr_scale=_lr / 6e-4)
-SPECS['parcae_gpt12_lr16e3_d1536_eqt'] = dict(SPECS['parcae_gpt12_lr8e3_d1536_eqt'], lr_scale=1.6e-2 / 6e-4)
-SPECS[f'{_O7}_muon_lr4e3_d1536_eqw'] = dict(SPECS[f'{_O7}_muon_lr2e3_d1536_eqw'], lr_scale=4e-3 / 6e-4)
+
+# every spec must be in STEPS / LOOP_ARMS (L148 lesson, 5 Dec: specs appended after these tables crashed every fit)
+if set(STEPS) != set(SPECS):
+    raise RuntimeError(f'specs defined after STEPS: {sorted(set(SPECS) - set(STEPS))[:5]}')

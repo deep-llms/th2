@@ -234,6 +234,10 @@ class ParcaeGPTOfficialLM(ParcaeOfficialLM):
         self.parcae = GPT(cfg)
         self._step, self._total = 0, 1
         self._opt = None
+        if self.f.get('no_ve'):  # L150 (user, 5 Dec): GPT8 without value embeddings (no tables, no gates), as L138's no_ve
+            self.parcae.value_embeds = torch.nn.ModuleDict()
+            for blk in self.parcae.transformer.h:
+                blk.attn.ve_gate = None
 
     def hidden(self, x, path=None, *, skip=None, segments=None):
         if segments is not None:
