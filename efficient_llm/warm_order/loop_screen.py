@@ -1478,6 +1478,25 @@ for _tag, _lm in (('bmlora', dict(kind='lora', k=16, rank=4, top=2)),
 for _tag, _lm in (('bmsign_nobal', dict(kind='sign', k=4, balance=0.)),
                   ('bmsignsoft', dict(kind='signsoft', k=4, balance=0., prior=5.))):
     SPECS[_BM.replace('_4x', f'_{_tag}_4x')] = dict(SPECS[_BM], dotrec=dict(SPECS[_BM]['dotrec'], loop_mod=_lm))
+# L147 (5 Dec, after L146: at exact equal training wall-clock our DOT + Muon ties GPT8 at r1 (8 passes) and is ~0.04
+# better at r2 (12 passes)): the 12-layer dense GPT (Parcae code) at the same training wall-clock, i.e. dense at the
+# same inference depth as DOT r2. Steps from the FLOP ratio GPT12 / GPT8 (layers + head): d768 1.31 -> 58,240; d1536
+# 1.38 -> 56,064 (to be checked against the measured train seconds, GPT8 eqt 4828 s / 9346 s). LR: GPT8's tuned value
+# and one lower value (not tuned for 12 layers).
+for _lr, _lt in ((4e-3, '4e3'), (2e-3, '2e3')):
+    SPECS[f'parcae_gpt12_lr{_lt}_eqt'] = dict(SPECS['parcae_gpt8_lr4e3_4x'], blocks=12, lr_scale=_lr / 6e-4, steps=58240,
+                                             full=dict(SPECS['parcae_gpt8_lr4e3_4x']['full'], layers=12))
+for _lr, _lt in ((8e-3, '8e3'), (4e-3, '4e3')):
+    SPECS[f'parcae_gpt12_lr{_lt}_d1536_eqt'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_4x'], blocks=12, lr_scale=_lr / 6e-4,
+                                                   steps=56064, full=dict(SPECS['parcae_gpt8_lr8e3_d1536_4x']['full'], layers=12))
+# L145c (5 Dec, after L145 / L145b: with an exact gradient the model keeps the core weights (soft B3 stays at the
+# identity, B2 adapters are the same at every loop); our recipe trains only ~2 core passes (mean_recurrence 1 +
+# backprop 1), so per-loop weights have little to tell apart): the same base and B arms at mean_recurrence 4
+_BM4 = _BM.replace('_4x', '_mr4_4x')
+SPECS[_BM4] = dict(SPECS[_BM], dotrec=dict(SPECS[_BM]['dotrec'], mean_recurrence=4))
+for _tag in ('bmlora', 'bmlora_loop', 'bmsignsoft'):
+    _src = SPECS[_BM.replace('_4x', f'_{_tag}_4x')]
+    SPECS[_BM.replace('_4x', f'_{_tag}_mr4_4x')] = dict(_src, dotrec=dict(_src['dotrec'], mean_recurrence=4))
 # L144 (4 Dec, after L143: our DOT + Muon at equal wall-clock beats DOT-in-Parcae at d768 (3 seeds) and d1536): the
 # dense Transformer of the Parcae paper (GPT8, Muon, its LR 8e-3) at the SAME wall-clock as DOT-in-Parcae 4x on the B200
 # (GPT8 260K vs 168K tokens/s at d768 -> 76,288 steps; 134.4K vs 85.2K at d1536 -> 77,312 steps)
