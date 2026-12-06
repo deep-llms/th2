@@ -59,6 +59,8 @@ def parcae_config(c, f):
         raise ValueError(f"blocks {f['blocks']}")
     if f.get('depth', 'per-sequence') not in ('per-sequence', 'per-batch'):
         raise ValueError(f"depth {f['depth']}")
+    if f.get('depth_p1') and f.get('depth') != 'per-batch':
+        raise ValueError('depth_p1 (the r = 1-tilted sampler) is defined for per-batch depth')
     cfg = ParcaeConfig.from_name(
         'parcae-small-140m', block_size=c.length, vocab_size=c.vocab, n_embd=c.d, num_attention_heads=heads,
         num_key_value_heads=kv, intermediate_size=ff, recurrent_embedding_dimension=c.d,
@@ -132,6 +134,11 @@ class ParcaeOfficialLM(_Base):
         if self.training and torch.is_grad_enabled():
             m.step = self._step  # their sampler seeds from model.step
             pair = None
+            p1 = self.f.get('depth_p1')
+            if p1:  # L163: L158 (2a) ported - with probability p1 (seeded by the step) the step trains at r = 1 (n, k = 0, 1)
+                g = torch.Generator().manual_seed(271828 + int(self._step))
+                if float(torch.rand(1, generator=g)) < float(p1):
+                    pair = torch.tensor([0, 1])
         else:
             pair = torch.tensor([int(self.eval_mode.get('steps', self.mean_recurrence)), 0])
         depth = self._depth_override(x.shape[0]) if pair is None else None  # L141 warm-up copies: own depth law

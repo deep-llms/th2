@@ -579,6 +579,14 @@ class TMLP(nn.Module):
 PREV_FORMS = ('sprev', 'cat_pre', 'cat_post', 'sres')
 
 
+class _NoPrelude(nn.Module):
+    """L164: stands in for B0 when prelude_layers = 0 - the scaled token embedding goes straight to the loop T."""
+
+    def forward(self, x, pos=None, segments=None):
+        return x
+
+
+
 class DepthSignal(nn.Module):
     """L96 (user, 30 Nov ablation): a signal c(i) of the recurrence index i (1-based) for the loop translator, zero at
     init so the arm starts as its base arm:
@@ -938,8 +946,9 @@ class DotRecurrent(EmbeddingAnchor):
         # as HuginnLM.hidden: no autocast weight cache in the no-grad recurrences (it would cut later gradients)
         amp = (torch.autocast(dt, dtype=torch.get_autocast_dtype(dt), cache_enabled=False)
                if torch.is_autocast_enabled(dt) else nullcontext())
-        lk = ((lambda i: dict(loop=i)) if (getattr(self, 'loop_mods', None) or getattr(self, 'loop_layers', None))
-              else (lambda i: {}))  # L145 / L155: loop index
+        lk = ((lambda i: dict(loop=i)) if (getattr(self, 'loop_mods', None) or getattr(self, 'loop_layers', None)
+                                            or self.f.get('t_first'))
+              else (lambda i: {}))  # L145 / L155 / L164: loop index
         with torch.no_grad(), amp:
             for i in range(n):
                 s = self._recur(s, e, pos, segments, a, *self._depth(i + 1), **lk(i + 1))
@@ -1296,6 +1305,16 @@ class DotPair(DotRecurrent):
                     for block in (*self.prelude_extra, *self.coda_extra):
                         block.self_attn.o_proj.weight.mul_(1 / math.sqrt(2 * apps))
                         block.mlp.down_proj.weight.mul_(1 / math.sqrt(2 * apps))
+        # L164 (user, 7 Dec: try without the prelude): prelude_layers = 0 removes B0 - e is the scaled token embedding,
+        # the core gets the prelude's layers (core_layers), T and T_out are unchanged; t_first = 'skip' (the user's
+        # question: drop the T before the first core layer too?) feeds s0 = e to the core at recurrence 1 without T
+        if n_pre < 0 or (n_pre == 0 and (f.get('value_residual') or self.use_delta or f.get('t_form') in PREV_FORMS
+                                         or not self.coda or f.get('layout') != 'pair')):
+            raise ValueError('prelude_layers 0 is defined for the base pair layout with a coda')
+        if n_pre == 0:
+            self.blocks[0] = _NoPrelude()
+        if f.get('t_first') not in (None, 'skip'):
+            raise ValueError("t_first is 'skip' or unset")
         # L96: the depth signal, built last (every other tensor keeps the base arm's init; zero init)
         self.depth_signal = None
         if f.get('t_depth'):
@@ -1531,7 +1550,7 @@ class DotPair(DotRecurrent):
                 s = (s.float() - (s.float() * uh).sum(-1, keepdim=True) * uh).to(s.dtype)
             h = self.translators[0](s, e, anchor=u)
         elif dsig is None:
-            h = self._tx(0, s, e, a)
+            h = s if (loop == 1 and self.f.get('t_first') == 'skip') else self._tx(0, s, e, a)
         elif self.f['t_depth_pos'] == 'add':  # L96: norm_out(s + W n(e) + c(i)), c added to the loop T's anchor
             h = self.translators[0](s, e, anchor=(self.translators[0].anchor(e) if a is None else a[0]) + dsig.to(s.dtype))
         else:  # 'film': T(s, e) * (1 + gamma(i)) + beta(i)

@@ -1745,6 +1745,46 @@ for _tag, _extra in (('sl_cont_all', dict(loop_slice_attn=dict(_LS, mode='cont')
     SPECS[_MH.replace('_4x', f'_{_tag}_4x')] = dict(SPECS[_MH], dotrec=dict(SPECS[_MH]['dotrec'], **_extra))
 SPECS[_MH.replace('_4x', '_mr4_4x')] = dict(SPECS[_MH], dotrec=dict(SPECS[_MH]['dotrec'], mean_recurrence=4))  # its base
 
+# L163 (6 Dec, pre-registered): (a) L158 (4) seeds - T_out carries the translator gain (seed 0: T_out alone -0.011 / -0.017
+# vs Parcae, combine + T_out -0.016 / -0.023 = the full DOT-in-Parcae); (b) the r = 1-tilted depth sampler (L158 2a, p1 =
+# 0.5: -0.016 at r1 on our DOT) ported to DOT-in-Parcae and to Parcae (per-batch; P(r = 1) 0.41 -> 0.70, mean loops 2.14
+# -> 1.57). Equal time: the tilt saves ~5-9% per step (cost model incl. lm_head); steps x 1.05 (conservative, the tilted
+# arm gets at most the base's time) - checked against measured tokens/s on the B200 and corrected if off by > 2%
+SPECS['parcae_dot_p2c4c2_mu2_lr2e3_pbatch_p1q50_eqw2'] = dict(
+    SPECS['parcae_dot_p2c4c2_mu2_lr2e3_pbatch_eqw2'], steps=67456,
+    full=dict(SPECS['parcae_dot_p2c4c2_mu2_lr2e3_pbatch_eqw2']['full'], depth_p1=.5))
+SPECS['parcae_dotct_p2c4c2_mu2_lr2e3_pbatch_p1q50_eqw2'] = dict(
+    SPECS['parcae_dotct_p2c4c2_mu2_lr2e3_pbatch_eqw2'], steps=67456,
+    full=dict(SPECS['parcae_dotct_p2c4c2_mu2_lr2e3_pbatch_eqw2']['full'], depth_p1=.5))
+SPECS['parcae_off_p2c4c2_mu2_lr14e4_pbatch_p1q50_eqw2'] = dict(
+    SPECS['parcae_off_p2c4c2_mu2_lr14e4_pbatch_eqw2'], steps=66432,
+    full=dict(SPECS['parcae_off_p2c4c2_mu2_lr14e4_pbatch_eqw2']['full'], depth_p1=.5))
+
+# L163b (6 Dec, d2048 equal-time seed 0: GPT8 2e-3 / 4e-3 / 8e-3 = 3.3830 / 3.3657 / 3.3673 (bracketed); DOT-in-Parcae 1e-3 /
+# 1.4e-3 / 2e-3 / 4e-3 r1 3.4545 / 3.4312 / 3.4145 / 3.4643 (bracketed); our DOT eqw2 1.4e-3 / 2e-3 / 2.8e-3 r1 3.4406 /
+# 3.4277 / 3.4188 - best at the upper edge; the tilt at 2e-3 3.4122 (-0.016 at r1)): bracket our DOT above (4e-3), the tilt
+# at 2.8e-3, and seed 1 of each side's best LR
+_D2 = f'{_O7}_mha128_muon_lr14e4_d2048_eqw2'
+SPECS[f'{_O7}_mha128_muon_lr4e3_d2048_eqw2'] = dict(SPECS[_D2], lr_scale=4e-3 / 6e-4)
+SPECS[f'{_O7}_mha128_muon_lr28e4_p1q50_d2048_eqw2'] = dict(SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_d2048_eqw2'], lr_scale=2.8e-3 / 6e-4)
+
+# L164 (user, 7 Dec: "try removing the prelude"; and: drop the T before the first core layer too?): our DOT MHA with the
+# r = 1-tilted sampler (p1 0.5, LR 1.4e-3: 7-seed line vs GPT8) without a prelude: (0, 6, 2) - the two prelude layers move
+# into the shared core, 8 layers at r = 1 as GPT8, e = the scaled token embedding (T and T_out unchanged; s0 = e). Equal
+# time from a cost model calibrated on the measured plain / tilted speeds (cost (0,6,2) / (2,4,2) = 1.024 -> 74,752 /
+# 1.024 = 72,960 steps; checked against the B200 tokens/s and corrected if off by > 2%). Also LR 2e-3, and t_first =
+# 'skip' (recurrence 1 feeds s0 = e to the core without the loop T; later recurrences use T as usual)
+_T7 = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_eqw2']
+for _lr, _lt in ((1.4e-3, '14e4'), (2e-3, '2e3')):
+    SPECS[f'{_O7}_mha128_muon_lr{_lt}_p1q50_p0c6c2_eqw2'] = dict(_T7, steps=72960, lr_scale=_lr / 6e-4,
+                                                                 dotrec=dict(_T7['dotrec'], prelude_layers=0, core_layers=6))
+# and (1, 6, 1) in the same recipe (the prelude-size curve 2 / 1 / 0 layers; same cost model as (0, 6, 2): 72,960 steps)
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_eqw2'] = dict(_T7, steps=72960, dotrec=dict(_T7['dotrec'], prelude_layers=1,
+                                                                                        core_layers=6, coda_layers=1))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p0c6c2_t1skip_eqw2'] = dict(
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p0c6c2_eqw2'],
+    dotrec=dict(SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p0c6c2_eqw2']['dotrec'], t_first='skip'))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config
