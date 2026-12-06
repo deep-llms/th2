@@ -920,6 +920,11 @@ class DotRecurrent(EmbeddingAnchor):
 
     def train_loss(self, x, path, step, total):
         n, k = self.sample_steps(step)
+        p1 = self.f.get('depth_p1')
+        if p1:  # L158 (2a): with probability p1 (seeded by the step) the step trains at r = 1 (one loop, with gradient)
+            g = torch.Generator().manual_seed(271828 + int(step))
+            if float(torch.rand(1, generator=g)) < float(p1):
+                n, k = 0, 1
         if self.f.get('distill'):  # L97: a tap at a uniform j in [1, r - 1] (seeded by the step); r = 1 is plain
             r = int(n + k)
             if not self.f.get('full_backprop'):
@@ -938,6 +943,15 @@ class DotRecurrent(EmbeddingAnchor):
             for m in getattr(self, 'loop_mods', ()):  # L145: router load balancing (gradient recurrences only)
                 for t in m.pop_aux():
                     loss = loss + t
+            w1 = self.f.get('depth_aux_r1')
+            if w1 and (self.train_steps[0] + self.train_steps[1]) > 1:
+                # L158 (2b): deep supervision at r = 1 - a second forward through one loop (with gradient) and the coda;
+                # loss = (1 - w) L(sampled depth) + w L(r = 1). No teacher (not distillation).
+                self.train_steps = (0, 1)
+                loss = (1 - float(w1)) * loss + float(w1) * self.token_losses(x, path).mean()
+                for m in getattr(self, 'loop_mods', ()):
+                    for t in m.pop_aux():
+                        loss = loss + t
             return loss
         finally:
             self.train_steps = None

@@ -1655,6 +1655,38 @@ for _tag, _extra in (('', {}), ('_lhsplit_clamp', dict(loop_heads=dict(mode='spl
 SPECS[f'{_O7}_mha128_muon_lr14e4_fbp_eqw'] = dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw'], steps=60800,
                                                   dotrec=dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw']['dotrec'], full_backprop=True, no_ckpt=True))
 
+# L158 (user, 6 Dec: "try directions 1, 2a, 2b, 4"):
+# (1) scale: d2048 (16 x 128 MHA heads) for GPT8, the best looped model (DOT-in-Parcae, per-batch depth) and our DOT MHA,
+#     two LRs each; equal wall-clock estimated from the d1536 B200 speeds relative to GPT8 (GPT8 134K, our DOT 141K,
+#     DOT-in-Parcae per-batch ~111K tokens/s; GPT8 at 49,152 steps) - to be checked against the measured train seconds
+_C2048 = {'d': 2048, 'heads': 16, 'kv_heads': 16, 'head_dim': 128}
+for _lr, _lt in ((4e-3, '4e3'), (8e-3, '8e3')):
+    SPECS[f'parcae_gpt8_lr{_lt}_d2048_eqt'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_4x'], config=dict(_C2048, ff=8192),
+                                                  steps=49152, lr_scale=_lr / 6e-4)
+for _lr, _lt in ((2e-3, '2e3'), (4e-3, '4e3')):
+    _src = SPECS['parcae_dot_p2c4c2_mu2_lr8e3_d1536_4x']
+    SPECS[f'parcae_dot_p2c4c2_mu2_lr{_lt}_pbatch_d2048_eqt'] = dict(_src, config=dict(_C2048, ff=8192), steps=40704,
+                                                                   lr_scale=_lr / 6e-4, full=dict(_src['full'], depth='per-batch'))
+for _lr, _lt in ((1.4e-3, '14e4'), (2e-3, '2e3')):
+    SPECS[f'{_O7}_mha128_muon_lr{_lt}_d2048_eqt'] = dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw'], config=dict(_C2048, ff=5440),
+                                                        steps=51712, lr_scale=_lr / 6e-4)
+# (2a) the depth sampler tilted toward r = 1 (P(r = 1) 0.42 -> 0.71), our DOT MHA at 1.4e-3, equal wall-clock (~7% cheaper
+#      steps: 71,424 x 1.077 -> 76,928)
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_eqw'] = dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw'], steps=76928,
+                                                    dotrec=dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw']['dotrec'], depth_p1=.5))
+# (2b) deep supervision at r = 1 (weight 0.5; a second forward through one loop + coda when the sampled depth is > 1),
+#      our DOT MHA at 1.4e-3 and the eqw step count (equal tokens to the eqw base 3.5863; costs more compute per step)
+SPECS[f'{_O7}_mha128_muon_lr14e4_r1aux_eqw'] = dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw'],
+                                                    dotrec=dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw']['dotrec'], depth_aux_r1=.5))
+# (4) the translator as the contribution: DOT-in-Parcae's three parts (combine = norm_out(h + W n(e)) in the loop, T_out
+#     before the coda, h0 = e) one at a time and combine + T_out, at the best looped setting (per-batch depth, LR 2e-3,
+#     exact equal time 64,256 steps) - vs the full DOT-in-Parcae (3 seeds 3.5779 / 3.5441) and Parcae (3.5912 / 3.5639)
+for _parts, _tag in ((('combine',), 'dotcomb'), (('tout',), 'dottout'), (('s0',), 'dots0'), (('combine', 'tout'), 'dotct')):
+    _src = SPECS['parcae_dot_p2c4c2_mu2_lr2e3_pbatch_eqw2']
+    SPECS[f'parcae_{_tag}_p2c4c2_mu2_lr2e3_pbatch_eqw2'] = dict(_src, full=dict(_src['full'], dot_parts=_parts))
+# control for L155 ll_add (4 shared + 1 loop-owned block per loop, -0.005): 5 shared core blocks (same compute per loop)
+SPECS[_MH.replace('_4x', '_c5_4x')] = dict(SPECS[_MH], dotrec=dict(SPECS[_MH]['dotrec'], core_layers=5))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config
