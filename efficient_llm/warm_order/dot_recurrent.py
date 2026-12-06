@@ -1315,6 +1315,27 @@ class DotPair(DotRecurrent):
             self.blocks[0] = _NoPrelude()
         if f.get('t_first') not in (None, 'skip'):
             raise ValueError("t_first is 'skip' or unset")
+        # L167 (user, 7 Dec: "make the prelude smaller: fewer / narrower attention heads, a smaller FFN, or all"): the one
+        # prelude block B0 rebuilt with prelude_cfg = dict(heads, head_dim, ff) (MHA; std 0.02 init and the scaled init
+        # of the other blocks); the core, coda, T and T_out are unchanged
+        pc = f.get('prelude_cfg')
+        if pc is not None:
+            if n_pre != 1 or 'norm_2' in self.blocks[1]._modules or f.get('value_residual') or set(pc) - {'heads', 'head_dim', 'ff'}:
+                raise ValueError('prelude_cfg (heads, head_dim, ff) is defined for one plain prelude block')
+            from efficient_llm.dot_pool.model import Block, Config as BlockConfig
+            ph = int(pc.get('heads', config.heads))
+            pbc = BlockConfig(d=config.d, heads=ph, kv_heads=ph, head_dim=int(pc.get('head_dim', config.head_dim)),
+                              ff=int(pc.get('ff', config.ff)))
+            pblk = Block(pbc, True)
+            for module in pblk.modules():
+                if isinstance(module, nn.Linear):
+                    nn.init.normal_(module.weight, std=.02)
+            if f.get('scaled_init'):
+                apps = n_pre + n_core * self.mean_recurrence + n_coda
+                with torch.no_grad():
+                    pblk.self_attn.o_proj.weight.mul_(1 / math.sqrt(2 * apps))
+                    pblk.mlp.down_proj.weight.mul_(1 / math.sqrt(2 * apps))
+            self.blocks[0] = pblk
         # L96: the depth signal, built last (every other tensor keeps the base arm's init; zero init)
         self.depth_signal = None
         if f.get('t_depth'):

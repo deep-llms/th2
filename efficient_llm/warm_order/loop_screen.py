@@ -1785,6 +1785,36 @@ SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p0c6c2_t1skip_eqw2'] = dict(
     SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p0c6c2_eqw2'],
     dotrec=dict(SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p0c6c2_eqw2']['dotrec'], t_first='skip'))
 
+# L166 (7 Dec, pre-registered after L164: the tilted (1, 6, 1) beat the tilted (2, 4, 2) on both seeds at r1 (3.5627 /
+# 3.5656 vs 3.5701 / 3.5722: -0.007 / -0.007; GPT8 3.5696 / 3.5700) while (0, 6, 2) was 3.5681 at s0): firm up the
+# (1, 6, 1) line - seeds 2-6 (vs GPT8's 7 seeds), its LR bracket (1e-3, 2e-3), and d2048 (LR 2e-3, the tilted (2, 4, 2)
+# best there; steps 47,872 / 1.024 -> 46,720 by the same cost model)
+_P161 = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_eqw2']
+for _lr, _lt in ((1e-3, '1e3'), (2e-3, '2e3')):
+    SPECS[f'{_O7}_mha128_muon_lr{_lt}_p1q50_p1c6c1_eqw2'] = dict(_P161, lr_scale=_lr / 6e-4)
+_D2T = SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_d2048_eqw2']
+SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_d2048_eqw2'] = dict(_D2T, steps=46720, dotrec=dict(
+    _D2T['dotrec'], prelude_layers=1, core_layers=6, coda_layers=1))
+# and the tilt on DOT-in-Parcae at d2048 (its best LR 2e-3; steps 40,704 x 1.05 -> 42,752, as at d768)
+_D2P = SPECS['parcae_dot_p2c4c2_mu2_lr2e3_pbatch_d2048_eqt']
+SPECS['parcae_dot_p2c4c2_mu2_lr2e3_pbatch_p1q50_d2048_eqt'] = dict(_D2P, steps=42752, full=dict(_D2P['full'], depth_p1=.5))
+
+# L167 (user, 7 Dec): a smaller prelude in the best layout, the tilted (1, 6, 1) at 1.4e-3 (2 seeds 3.5627 / 3.5656) -
+# half the heads (3 x 128), half-width heads (6 x 64), both (3 x 64), half the FFN (1024), and all (3 x 64 + FFN 1024).
+# Same step count as the (1, 6, 1) base (72,960): a thinner prelude is slightly faster, so it trains a little less than
+# equal time (conservative for the thin arms). And (0, 7, 1) vs (0, 6, 2) (no prelude; one coda layer moves into the
+# core; cost model 1.036 x the tilted (2, 4, 2) -> 72,192 steps)
+for _tag, _pc in (('h3', dict(heads=3)), ('hd64', dict(head_dim=64)), ('h3hd64', dict(heads=3, head_dim=64)),
+                  ('ff1024', dict(ff=1024)), ('all', dict(heads=3, head_dim=64, ff=1024))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_pre{_tag}_eqw2'] = dict(_P161, dotrec=dict(_P161['dotrec'], prelude_cfg=_pc))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p0c7c1_eqw2'] = dict(_T7, steps=72192, dotrec=dict(
+    _T7['dotrec'], prelude_layers=0, core_layers=7, coda_layers=1))
+# L168 (7 Dec, own initiative under the standing rules): the best layout and the best looped model together - the tilted
+# DOT-in-Parcae (per-batch, 2e-3) in (1, 6, 1); cost model with Parcae's sampler under the tilt (E[n] 0.57): 1.027 x the
+# tilted (2, 4, 2) -> 67,456 / 1.027 = 65,664 steps
+_PT = SPECS['parcae_dot_p2c4c2_mu2_lr2e3_pbatch_p1q50_eqw2']
+SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_eqw2'] = dict(_PT, steps=65664, full=dict(_PT['full'], prelude=1, core=6, coda=1))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config
