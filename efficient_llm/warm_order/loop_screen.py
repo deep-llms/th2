@@ -1670,10 +1670,36 @@ for _lr, _lt in ((2e-3, '2e3'), (4e-3, '4e3')):
 for _lr, _lt in ((1.4e-3, '14e4'), (2e-3, '2e3')):
     SPECS[f'{_O7}_mha128_muon_lr{_lt}_d2048_eqt'] = dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw'], config=dict(_C2048, ff=5440),
                                                         steps=51712, lr_scale=_lr / 6e-4)
+# L158b (6 Dec, measured on the B200: GPT8 d2048 ~94K tokens/s (implied 8433-8606 s), per-batch DOT-in-Parcae ~80K
+# (8228-8362 s, -2.6%, fine), our DOT MHA d2048 only ~88K (9602-9681 s, +13% longer than GPT8)): our DOT d2048 at the
+# corrected equal-time step count 51,712 x 8520 / 9640 -> 45,696
+for _lr, _lt in ((1.4e-3, '14e4'), (2e-3, '2e3')):
+    SPECS[f'{_O7}_mha128_muon_lr{_lt}_d2048_eqw2'] = dict(SPECS[f'{_O7}_mha128_muon_lr{_lt}_d2048_eqt'], steps=45696)
+# L162 (6 Dec, d2048 seed 0: GPT8 4e-3 3.3657 = 8e-3 3.3673, per-batch DOT-in-Parcae 2e-3 r1 3.4145 / r2 3.3806 and 4e-3
+# 3.4643 / 3.4308 - the lower LR is better and neither grid is bracketed below): LR brackets at d2048 - GPT8 2e-3,
+# DOT-in-Parcae 1.4e-3 / 1e-3, our DOT 1e-3 (equal-time eqw2 steps)
+SPECS['parcae_gpt8_lr2e3_d2048_eqt'] = dict(SPECS['parcae_gpt8_lr4e3_d2048_eqt'], lr_scale=2e-3 / 6e-4)
+for _lr, _lt in ((1.4e-3, '14e4'), (1e-3, '1e3')):
+    SPECS[f'parcae_dot_p2c4c2_mu2_lr{_lt}_pbatch_d2048_eqt'] = dict(SPECS['parcae_dot_p2c4c2_mu2_lr2e3_pbatch_d2048_eqt'],
+                                                                   lr_scale=_lr / 6e-4)
+SPECS[f'{_O7}_mha128_muon_lr1e3_d2048_eqw2'] = dict(SPECS[f'{_O7}_mha128_muon_lr14e4_d2048_eqw2'], lr_scale=1e-3 / 6e-4)
+# our DOT d2048 (+13% time) was better at 2e-3 (3.4069 / 3.3668) than 1.4e-3 (3.4211 / 3.3796): bracket above at 2.8e-3,
+# and the r = 1-tilted sampler (L158 2a: -0.016 at r1 at d768) at d2048, 2e-3 (equal time: 45,696 x 1.047 -> 47,872)
+SPECS[f'{_O7}_mha128_muon_lr28e4_d2048_eqw2'] = dict(SPECS[f'{_O7}_mha128_muon_lr14e4_d2048_eqw2'], lr_scale=2.8e-3 / 6e-4)
+SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_d2048_eqw2'] = dict(SPECS[f'{_O7}_mha128_muon_lr2e3_d2048_eqw2'], steps=47872,
+                                                          dotrec=dict(SPECS[f'{_O7}_mha128_muon_lr2e3_d2048_eqw2']['dotrec'], depth_p1=.5))
 # (2a) the depth sampler tilted toward r = 1 (P(r = 1) 0.42 -> 0.71), our DOT MHA at 1.4e-3, equal wall-clock (~7% cheaper
 #      steps: 71,424 x 1.077 -> 76,928)
 SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_eqw'] = dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw'], steps=76928,
                                                     dotrec=dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw']['dotrec'], depth_p1=.5))
+# L161 (6 Dec, after L158 2a passed on 2 seeds: r1 3.5701 (-0.016 vs the plain sampler, = GPT8 3.5732), r2 3.5499
+# (+0.0035)): firm up and tune - exact equal time (the tilted sampler ran 254.5K vs 243K tokens/s: 71,424 x 1.047 ->
+# 74,752 steps) seeds 0-4, the tilt strength p1 = 0.3 / 0.7 (73,472 / 76,160 steps), and LR 1e-3 / 2e-3 at p1 = 0.5
+for _q, _qt, _st in ((.5, '50', 74752), (.3, '30', 73472), (.7, '70', 76160)):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q{_qt}_eqw2'] = dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw'], steps=_st,
+                                                            dotrec=dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw']['dotrec'], depth_p1=_q))
+for _lr, _lt in ((1e-3, '1e3'), (2e-3, '2e3')):
+    SPECS[f'{_O7}_mha128_muon_lr{_lt}_p1q50_eqw2'] = dict(SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_eqw2'], lr_scale=_lr / 6e-4)
 # (2b) deep supervision at r = 1 (weight 0.5; a second forward through one loop + coda when the sampled depth is > 1),
 #      our DOT MHA at 1.4e-3 and the eqw step count (equal tokens to the eqw base 3.5863; costs more compute per step)
 SPECS[f'{_O7}_mha128_muon_lr14e4_r1aux_eqw'] = dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw'],
@@ -1686,6 +1712,38 @@ for _parts, _tag in ((('combine',), 'dotcomb'), (('tout',), 'dottout'), (('s0',)
     SPECS[f'parcae_{_tag}_p2c4c2_mu2_lr2e3_pbatch_eqw2'] = dict(_src, full=dict(_src['full'], dot_parts=_parts))
 # control for L155 ll_add (4 shared + 1 loop-owned block per loop, -0.005): 5 shared core blocks (same compute per loop)
 SPECS[_MH.replace('_4x', '_c5_4x')] = dict(SPECS[_MH], dotrec=dict(SPECS[_MH]['dotrec'], core_layers=5))
+
+# L159 (user, 6 Dec: improve the width-wise loop split, all five directions; MHA128 base, 4x, seed 0):
+#   (1) residual: loop rows = shared + zero-init delta; (2) continuous: shared + phi(r) B; (3) coverage: head dims on all
+#   four core blocks, and a loop-owned FFN-width slice (25% of the SwiGLU neurons); (4) which channels: high-frequency
+#   rotary dims, q/k only, v/o only; (5) fraction 12.5% / 50% of the head dims (25% = L154 last_dim25)
+_LS = dict(m=16, sets=3, wrap='clamp')
+for _tag, _key, _val in (
+        ('sl_res_last', 'loop_slice_attn', dict(_LS, mode='res', positions=(3,))),
+        ('sl_cont_last', 'loop_slice_attn', dict(_LS, mode='cont', positions=(3,))),
+        ('sl_copy_all', 'loop_slice_attn', dict(_LS, mode='copy')),
+        ('sl_res_all', 'loop_slice_attn', dict(_LS, mode='res')),
+        ('sl_ffn25_last', 'loop_slice_mlp', dict(frac=.25, sets=3, mode='copy', positions=(3,))),
+        ('sl_ffn25res_last', 'loop_slice_mlp', dict(frac=.25, sets=3, mode='res', positions=(3,))),
+        ('sl_high_last', 'loop_slice_attn', dict(_LS, mode='copy', freq='high', positions=(3,))),
+        ('sl_qk_last', 'loop_slice_attn', dict(_LS, mode='copy', targets='qk', positions=(3,))),
+        ('sl_vo_last', 'loop_slice_attn', dict(_LS, mode='copy', targets='vo', positions=(3,))),
+        ('sl_m8_last', 'loop_slice_attn', dict(_LS, m=8, mode='copy', positions=(3,))),
+        ('sl_m32_last', 'loop_slice_attn', dict(_LS, m=32, mode='copy', positions=(3,)))):
+    SPECS[_MH.replace('_4x', f'_{_tag}_4x')] = dict(SPECS[_MH], dotrec=dict(SPECS[_MH]['dotrec'], **{_key: _val}))
+
+# L160b (6 Dec, re-evaluation of the width-split plan): the gaps - continuous mode on all four core blocks; residual mode
+# on head dims AND the FFN-width slice together (all blocks); loop-owned residual-stream WRITE channels (12.5% of d: rows
+# of o_proj and down_proj, residual mode, all blocks; the read side is a translator's job); and the continuous slice
+# under a deeper training depth (mean_recurrence 4, where loop-specific capacity has more loops to serve)
+for _tag, _extra in (('sl_cont_all', dict(loop_slice_attn=dict(_LS, mode='cont'))),
+                     ('sl_res_af_all', dict(loop_slice_attn=dict(_LS, mode='res'),
+                                            loop_slice_mlp=dict(frac=.25, sets=3, mode='res'))),
+                     ('sl_resid_res_all', dict(loop_slice_attn=dict(sets=3, mode='res', space='resid', frac=.125),
+                                               loop_slice_mlp=dict(sets=3, mode='res', space='resid', frac=.125))),
+                     ('sl_cont_last_mr4', dict(loop_slice_attn=dict(_LS, mode='cont', positions=(3,)), mean_recurrence=4))):
+    SPECS[_MH.replace('_4x', f'_{_tag}_4x')] = dict(SPECS[_MH], dotrec=dict(SPECS[_MH]['dotrec'], **_extra))
+SPECS[_MH.replace('_4x', '_mr4_4x')] = dict(SPECS[_MH], dotrec=dict(SPECS[_MH]['dotrec'], mean_recurrence=4))  # its base
 
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""

@@ -321,6 +321,133 @@ class LoopRowAttention(nn.Module):
         return []
 
 
+def _loop_phi(r):
+    """L159 continuous mode: a bounded, increasing weight of the loop-specific direction, phi(1) = 0, phi(2) = 0.5,
+    phi(3) = 0.75, ... -> 1 (defined for any depth, so deeper loops extrapolate smoothly)."""
+    return 1. - 0.5 ** (max(int(r), 1) - 1)
+
+
+class _LoopSlice(nn.Module):
+    """L159 (user, 6 Dec: improve the width-wise loop split): rows `idx` of some weight matrices are loop-specific.
+    mode 'copy': loop set j >= 1 owns its rows (copies of the block's own; set 0 = the block's own rows) - L154 dimsplit;
+    mode 'res' : rows of set j = shared rows + delta_j (zero init; set 0 has no delta), so the shared rows are trained by
+                 every loop and only the differences are loop-owned;
+    mode 'cont': rows at loop r = shared rows + phi(r) B (one B, zero init; phi as _loop_phi), trained at every loop.
+    Subclasses give the matrices (name -> (weight, rows-or-columns axis)) and the forward. The model starts as DOT."""
+
+    def setup(self, mats, idx, sets, mode, wrap):
+        if mode not in ('copy', 'res', 'cont') or wrap not in ('clamp', 'cycle'):
+            raise ValueError('loop slice: mode copy / res / cont, wrap clamp / cycle')
+        self.sets, self.mode, self.wrap, self.loop = int(sets), mode, wrap, 1
+        self.register_buffer('idx', idx, persistent=False)
+        self.axes = {n: ax for n, (w, ax) in mats.items()}
+        self.extra = nn.ModuleDict()
+        n_sets = 1 if mode == 'cont' else self.sets - 1
+        for n, (w, ax) in mats.items():
+            src = w.index_select(ax, idx).detach()
+            plist = nn.ParameterList()
+            for _ in range(n_sets):
+                p = nn.Parameter(src.clone() if mode == 'copy' else torch.zeros_like(src))
+                plist.append(p)
+            self.extra[n] = plist
+
+    def set_index(self):
+        r = max(int(self.loop), 1)
+        return min(r, self.sets) - 1 if self.wrap == 'clamp' else (r - 1) % self.sets
+
+    def eff(self, name, w):
+        """The weight `w` (named `name`) at the current loop."""
+        ax, j = self.axes[name], self.set_index()
+        if self.mode == 'cont':
+            phi = _loop_phi(self.loop)
+            if phi == 0.:
+                return w
+            rows = w.index_select(ax, self.idx) + phi * self.extra[name][0].to(w.dtype)
+        elif j == 0:
+            return w
+        elif self.mode == 'copy':
+            rows = self.extra[name][j - 1].to(w.dtype)
+        else:
+            rows = w.index_select(ax, self.idx) + self.extra[name][j - 1].to(w.dtype)
+        return w.index_copy(ax, self.idx, rows)
+
+    def pop_aux(self):
+        return []
+
+
+def loop_dims(head_dim, m, freq='low'):
+    """Per-head dims closed under the rotary pairing i <-> i + hd/2: the m lowest-frequency dims of each half
+    ([hd/2 - m, hd/2) and [hd - m, hd)) or the m highest-frequency ones ([0, m) and [hd/2, hd/2 + m))."""
+    h2 = head_dim // 2
+    if freq == 'low':
+        return torch.cat([torch.arange(h2 - m, h2), torch.arange(head_dim - m, head_dim)])
+    if freq == 'high':
+        return torch.cat([torch.arange(0, m), torch.arange(h2, h2 + m)])
+    raise ValueError('freq is low or high')
+
+
+class LoopSliceAttention(_LoopSlice):
+    """L159: loop-specific head dims (2m of every head's head_dim, rotary-pair closed; low or high frequency) on the
+    chosen projections (targets among q, k, v, o), in copy / res / cont mode. MHA only."""
+
+    def __init__(self, base, m=16, sets=3, mode='copy', freq='low', targets='qkvo', wrap='clamp', space='head', frac=.125):
+        super().__init__()
+        c = base.c
+        if c.kv_heads != c.heads:
+            raise ValueError('loop slice attention: MHA only')
+        self.base, self.targets = base, targets
+        if space == 'resid':  # L160: loop-owned residual-stream WRITE channels - rows of o_proj for the last frac x d dims
+            self.targets = 'o'
+            n = int(round(c.d * float(frac)))
+            self.setup({'o': (base.o_proj.weight, 0)}, torch.arange(c.d - n, c.d), sets, mode, wrap)
+            return
+        if space != 'head':
+            raise ValueError('space is head or resid')
+        d = loop_dims(c.head_dim, int(m), freq)
+        idx = torch.cat([h * c.head_dim + d for h in range(c.heads)])
+        mats = {}
+        for t in targets:
+            lin = {'q': base.q_proj, 'k': base.k_proj, 'v': base.v_proj, 'o': base.o_proj}[t]
+            mats[t] = (lin.weight, 1 if t == 'o' else 0)
+        self.setup(mats, idx, sets, mode, wrap)
+
+    def forward(self, x, pos, segments):
+        b = self.base
+        w = {t: getattr(b, f'{t}_proj').weight for t in 'qkvo'}
+        for t in self.targets:
+            w[t] = self.eff(t, w[t])
+        q, k, v = F.linear(x, w['q']), F.linear(x, w['k']), F.linear(x, w['v'])
+        return F.linear(_attend_heads(b, x, q, k, v, pos, segments), w['o'])
+
+
+class LoopSliceMLP(_LoopSlice):
+    """L159: a loop-specific slice of the SwiGLU hidden neurons (the last frac x ff; gate / up rows and down columns) in
+    copy / res / cont mode - the width-wise loop split for the FFN."""
+
+    def __init__(self, base, frac=.25, sets=3, mode='copy', wrap='clamp', space='hidden'):
+        super().__init__()
+        self.base = base
+        self.space = space
+        if space == 'resid':  # L160: loop-owned residual-stream WRITE channels - rows of down_proj for the last frac x d dims
+            d = base.down_proj.weight.shape[0]
+            n = int(round(d * float(frac)))
+            self.setup({'d': (base.down_proj.weight, 0)}, torch.arange(d - n, d), sets, mode, wrap)
+            return
+        if space != 'hidden':
+            raise ValueError('space is hidden or resid')
+        ff = base.gate_proj.weight.shape[0]
+        n = int(round(ff * float(frac)))
+        idx = torch.arange(ff - n, ff)
+        self.setup({'g': (base.gate_proj.weight, 0), 'u': (base.up_proj.weight, 0), 'd': (base.down_proj.weight, 1)},
+                   idx, sets, mode, wrap)
+
+    def forward(self, x):
+        b = self.base
+        g = F.linear(x, self.eff('g', b.gate_proj.weight) if 'g' in self.axes else b.gate_proj.weight)
+        u = F.linear(x, self.eff('u', b.up_proj.weight) if 'u' in self.axes else b.up_proj.weight)
+        return F.linear(F.silu(g) * u, self.eff('d', b.down_proj.weight))
+
+
 class LoopModAttention(nn.Module):
     """L151 (user, 5 Dec: "B2 for q/k/v"): the B2 bank on the attention projections of a core block. q, k, v each get
     + B_* (c * A x) with one shared A (d -> k rank) and its own B_* (zero init: starts as DOT); c = top-`top` adapters of
@@ -1275,7 +1402,16 @@ class DotPair(DotRecurrent):
                     self.loop_mods.append(block.mlp)
         # L151 (user, 5 Dec): loop-specific attention heads (loop_heads) / the B2 bank on q, k, v (loop_mod_attn) in the core
         # blocks; built last (the base tensors keep their init), the recurrence index reaches them like loop_mod
-        for key in ('loop_heads', 'loop_mod_attn', 'loop_rows'):
+        # L159: width-wise loop slices of the core FFNs (loop_slice_mlp), before the attention wrappers
+        if f.get('loop_slice_mlp') is not None:
+            sm = dict(f['loop_slice_mlp'])
+            core = (self.blocks[1], self.blocks[2], *self.core_extra)
+            at = tuple(sm.pop('positions', range(len(core))))
+            for i, block in enumerate(core):
+                if i in at:
+                    block.mlp = LoopSliceMLP(block.mlp, **sm)
+                    self.loop_mods.append(block.mlp)
+        for key in ('loop_heads', 'loop_mod_attn', 'loop_rows', 'loop_slice_attn'):
             spec_a = f.get(key)
             if spec_a is None:
                 continue
@@ -1286,7 +1422,8 @@ class DotPair(DotRecurrent):
             spec_a = dict(spec_a)
             core = (self.blocks[1], self.blocks[2], *self.core_extra)
             at = tuple(spec_a.pop('positions', range(len(core))))  # L154: which core blocks (default: all four)
-            cls = {'loop_heads': LoopHeadAttention, 'loop_mod_attn': LoopModAttention, 'loop_rows': LoopRowAttention}[key]
+            cls = {'loop_heads': LoopHeadAttention, 'loop_mod_attn': LoopModAttention, 'loop_rows': LoopRowAttention,
+                   'loop_slice_attn': LoopSliceAttention}[key]
             for i, block in enumerate(core):
                 if i in at:
                     block.self_attn = cls(block.self_attn, **spec_a)
