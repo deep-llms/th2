@@ -1549,12 +1549,18 @@ for _m, _st in (('dot', 64256), ('off', 63232)):
     for _lr, _lt in ((2e-3, '2e3'), (1.4e-3, '14e4')):
         SPECS[f'parcae_{_m}_p2c4c2_mu2_lr{_lt}_pbatch_eqw2'] = dict(SPECS[f'parcae_{_m}_p2c4c2_mu2_lr4e3_pbatch_4x'],
                                                                    steps=_st, lr_scale=_lr / 6e-4)
+SPECS['parcae_off_p2c4c2_mu2_lr1e3_pbatch_eqw2'] = dict(SPECS['parcae_off_p2c4c2_mu2_lr4e3_pbatch_4x'], steps=63232,
+                                                        lr_scale=1e-3 / 6e-4)  # L157: Parcae best at 1.4e-3, bracket below
 
 # L150 (user, 5 Dec: does Parcae's GPT8 need its value embeddings?): GPT8 d768 without value embeddings (tables and
 # gates removed) at LR 4e-3, at 4x (equal tokens; measures the B200 speed) and at the same training wall-clock as GPT8 eqt
 # (steps from the A100 speed ratio, to be checked against the train seconds)
 SPECS['parcae_gpt8_nove_lr4e3_4x'] = dict(SPECS['parcae_gpt8_lr4e3_4x'], full=dict(SPECS['parcae_gpt8_lr4e3_4x']['full'], no_ve=True))
 SPECS['parcae_gpt8_nove_lr4e3_eqt'] = dict(SPECS['parcae_gpt8_nove_lr4e3_4x'], steps=79104)  # 76,288 x 244.0 / 235.5 ms (A100)
+# L150c (user, 6 Dec: "GPT8 or GPT12 without value embeddings?"): both dense baselines without value embeddings at their
+# best LR (GPT8 1.4e-3; GPT12 2e-3), at equal wall-clock (no-VE steps from the measured speed: GPT8 275K vs 260K
+# tokens/s -> 79,104 as before; GPT12 measured 322.1 vs 308.9 ms on the A100 -> 60,672) - our DOT has no value embeddings either
+SPECS['parcae_gpt8_nove_lr14e4_eqt'] = dict(SPECS['parcae_gpt8_nove_lr4e3_eqt'], lr_scale=1.4e-3 / 6e-4)
 
 # L151 (user, 5 Dec): (1) attention heads split into heads shared by all loops and heads owned by one loop (2 of the 6
 # MHA heads per core block; 3 head sets: loops 1, 2, 3+ with 'clamp', or cycling), and 2 extra loop-owned heads ('add');
@@ -1594,6 +1600,9 @@ for _lr, _lt in ((1.4e-3, '14e4'), (2.8e-3, '28e4')):
 # L148e (6 Dec, after L148d: both our DOT MHA (3.5860) and GPT8 (3.5696) are best at 1.4e-3 on seed 0): seeds at 1.4e-3,
 # GPT12 at 1.4e-3, and the same sqrt(2) refinement at d1536 (our DOT 1.4e-3; GPT8 5.6e-3 / 1.13e-2 around 8e-3)
 SPECS['parcae_gpt12_lr14e4_eqt'] = dict(SPECS['parcae_gpt12_lr4e3_eqt'], lr_scale=1.4e-3 / 6e-4)
+SPECS['parcae_gpt12_lr28e4_eqt'] = dict(SPECS['parcae_gpt12_lr4e3_eqt'], lr_scale=2.8e-3 / 6e-4)  # L157: bracket 2e-3
+SPECS['parcae_gpt12_nove_lr2e3_eqt'] = dict(SPECS['parcae_gpt12_lr2e3_eqt'], steps=60672,
+                                            full=dict(SPECS['parcae_gpt12_lr2e3_eqt']['full'], no_ve=True))  # L150c
 SPECS[f'{_O7}_muon_lr14e4_d1536_eqw'] = dict(SPECS[f'{_O7}_muon_lr2e3_d1536_eqw'], lr_scale=1.4e-3 / 6e-4)
 for _lr, _lt in ((5.6e-3, '56e4'), (1.13e-2, '113e4')):
     SPECS[f'parcae_gpt8_lr{_lt}_d1536_eqt'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_eqt'], lr_scale=_lr / 6e-4)
@@ -1639,6 +1648,12 @@ for _tag, _extra in (('', {}), ('_lhsplit_clamp', dict(loop_heads=dict(mode='spl
                      ('_last_dim25', dict(loop_rows=dict(kind='dimsplit', m=16, sets=3, wrap='clamp', positions=(3,))))):
     SPECS[_MH.replace('_4x', f'{_tag}_fbp_4x')] = dict(SPECS[_MH], dotrec=dict(SPECS[_MH]['dotrec'], full_backprop=True,
                                                                              no_ckpt=True, **_extra))
+
+# L157 (6 Dec, after L156: full backprop improves the MHA base at equal tokens by -0.003 / -0.009 (r1 / r2) but runs ~15%
+# slower on the B200 (207K vs 243K tokens/s)): full backprop at the same training wall-clock as our DOT eqw (71,424 x
+# 207 / 243 -> 60,800 steps) at the best LR 1.4e-3, seeds 0-1
+SPECS[f'{_O7}_mha128_muon_lr14e4_fbp_eqw'] = dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw'], steps=60800,
+                                                  dotrec=dict(SPECS[f'{_O7}_mha128_muon_lr14e4_eqw']['dotrec'], full_backprop=True, no_ckpt=True))
 
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
