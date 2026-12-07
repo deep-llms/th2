@@ -1844,6 +1844,26 @@ SPECS['parcae_gpt8_lr28e4_d2048_eqt'] = dict(SPECS['parcae_gpt8_lr4e3_d2048_eqt'
 # both 2x arms
 SPECS['parcae_gpt8_lr28e4_d2048_eqt2x'] = dict(SPECS['parcae_gpt8_lr4e3_d2048_eqt2x'], lr_scale=2.8e-3 / 6e-4)
 
+# L173 (7 Dec, own initiative under the standing rules; user: "keep looking for ways"): on the best looped model (tilted
+# DOT-in-Parcae (1, 6, 1), 7 seeds r1 3.5590 / r2 3.5392) - (a) loop warm-up: p1 falls linearly from 1 (all steps at r = 1,
+# i.e. dense-like training) to 0.5 over the first half of training (the 2x d2048 run suggested looped models learn slower
+# early); mean p1 0.625 -> cost model (Parcae sampler, E[n] 1.135 x (1 - p1)) 1.020 x cheaper per step -> 65,664 x 1.02 =
+# 66,944 steps; (b) a stronger constant tilt p1 = 0.7 (1.033 -> 67,840 steps). Both 2 seeds; rule: vs the tilted (1, 6, 1)
+# same seed (3.5591 / 3.5570), better if r1 <= -0.003 on both seeds with r2 <= +0.003
+SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50w50_eqw2'] = dict(_P1T, steps=66944, full=dict(_P1T['full'], depth_p1_warm=.5))
+SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q70_eqw2'] = dict(_P1T, steps=67840, full=dict(_P1T['full'], depth_p1=.7))
+# L174 (pre-registered for the batch after L172): looping vs dense at EQUAL inference compute with fewer parameters - the
+# tilted DOT-in-Parcae (1, 5, 1): r = 1 is 7 layer passes (vs GPT8's 8), r = 2 is 12 passes = GPT12's 12, with 7 unique
+# layers (vs GPT12's 12). Cost model 1.09 x cheaper per step than the (1, 6, 1) -> 65,664 x 1.09 = 71,552 steps (checked
+# against the B200 tokens/s). Rule: r2 vs GPT12 same seed (tie <= +0.005, win <= -0.005 on both seeds); r1 vs GPT8 reported
+SPECS['parcae_dot_p1c5c1_mu2_lr2e3_pbatch_p1q50_eqw2'] = dict(_P1T, steps=71552, full=dict(_P1T['full'], core=5))
+# and the best layout at d2048 with 2x data (the tilted (1, 6, 1) DOT-in-Parcae; 41,600 x 2 = 83,200 steps)
+SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt2x'] = dict(SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt'],
+                                                                   steps=83200)
+# and the data-budget effect at d768: GPT8 (1.4e-3, its bracketed best) vs the tilted DOT-in-Parcae (1, 6, 1), both 2x
+SPECS['parcae_gpt8_lr14e4_eqt2x'] = dict(SPECS['parcae_gpt8_lr14e4_eqt'], steps=2 * SPECS['parcae_gpt8_lr14e4_eqt']['steps'])
+SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_eqw2x'] = dict(_P1T, steps=2 * _P1T['steps'])
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config

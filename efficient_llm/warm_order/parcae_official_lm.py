@@ -61,6 +61,8 @@ def parcae_config(c, f):
         raise ValueError(f"depth {f['depth']}")
     if f.get('depth_p1') and f.get('depth') != 'per-batch':
         raise ValueError('depth_p1 (the r = 1-tilted sampler) is defined for per-batch depth')
+    if f.get('depth_p1_warm') is not None and not (f.get('depth_p1') and 0 < float(f['depth_p1_warm']) <= 1):
+        raise ValueError('depth_p1_warm (a fraction in (0, 1]) needs depth_p1')
     cfg = ParcaeConfig.from_name(
         'parcae-small-140m', block_size=c.length, vocab_size=c.vocab, n_embd=c.d, num_attention_heads=heads,
         num_key_value_heads=kv, intermediate_size=ff, recurrent_embedding_dimension=c.d,
@@ -135,6 +137,10 @@ class ParcaeOfficialLM(_Base):
             m.step = self._step  # their sampler seeds from model.step
             pair = None
             p1 = self.f.get('depth_p1')
+            warm = self.f.get('depth_p1_warm')  # L173: loop warm-up - p1 falls linearly from 1 (every step at r = 1)
+            if p1 and warm:                      # to depth_p1 over the first `warm` fraction of training, then stays
+                frac = min(self._step / max(float(warm) * self._total, 1.), 1.)
+                p1 = 1. - (1. - float(p1)) * frac
             if p1:  # L163: L158 (2a) ported - with probability p1 (seeded by the step) the step trains at r = 1 (n, k = 0, 1)
                 g = torch.Generator().manual_seed(271828 + int(self._step))
                 if float(torch.rand(1, generator=g)) < float(p1):
