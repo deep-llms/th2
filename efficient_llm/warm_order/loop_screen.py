@@ -1815,6 +1815,25 @@ SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p0c7c1_eqw2'] = dict(_T7, steps=72192, do
 _PT = SPECS['parcae_dot_p2c4c2_mu2_lr2e3_pbatch_p1q50_eqw2']
 SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_eqw2'] = dict(_PT, steps=65664, full=dict(_PT['full'], prelude=1, core=6, coda=1))
 
+# L170 (7 Dec, pre-registered; the open problem is the d2048 gap: tilted DOT-in-Parcae +0.029, tilted (1, 6, 1) +0.040 vs
+# GPT8 at r1): (a) is the gap a data-budget effect? GPT8 and the tilted DOT-in-Parcae at d2048 trained 2x longer (equal
+# time, 2x steps); (b) the tilted DOT-in-Parcae at d2048: LR 1.4e-3, seeds 1 / 2, combine + T_out (no h0 = e; better
+# on 4 seeds at d768), and (1, 6, 1) (41,600 steps by the cost model); GPT8 seed 2; (c) does h0 = e also hurt our DOT?
+# the tilted (1, 6, 1) with s0 = zero (Huginn-like initial state; T injects e from the first recurrence)
+SPECS['parcae_gpt8_lr4e3_d2048_eqt2x'] = dict(SPECS['parcae_gpt8_lr4e3_d2048_eqt'], steps=98304)
+_DT2 = SPECS['parcae_dot_p2c4c2_mu2_lr2e3_pbatch_p1q50_d2048_eqt']
+SPECS['parcae_dot_p2c4c2_mu2_lr2e3_pbatch_p1q50_d2048_eqt2x'] = dict(_DT2, steps=85504)
+SPECS['parcae_dot_p2c4c2_mu2_lr14e4_pbatch_p1q50_d2048_eqt'] = dict(_DT2, lr_scale=1.4e-3 / 6e-4)
+SPECS['parcae_dotct_p2c4c2_mu2_lr2e3_pbatch_p1q50_d2048_eqt'] = dict(_DT2, full=dict(_DT2['full'], dot_parts=('combine', 'tout')))
+SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt'] = dict(_DT2, steps=41600, full=dict(_DT2['full'], prelude=1, core=6,
+                                                                                               coda=1))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_s0zero_eqw2'] = dict(_P161, dotrec=dict(_P161['dotrec'], s0='zero'))
+# L170b (after L168: the tilted DOT-in-Parcae in (1, 6, 1) gave r1 3.5591 / 3.5570 (-0.006 / -0.004 vs (2, 4, 2), -0.0105 /
+# -0.0130 vs GPT8) and r2 3.5388 / 3.5376): its seeds 2-4 at d768, and the better translator variant (combine + T_out, no
+# h0 = e) in the same layout, seeds 0 / 1
+_P1T = SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_eqw2']
+SPECS['parcae_dotct_p1c6c1_mu2_lr2e3_pbatch_p1q50_eqw2'] = dict(_P1T, full=dict(_P1T['full'], dot_parts=('combine', 'tout')))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config
