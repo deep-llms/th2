@@ -1834,6 +1834,16 @@ SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_s0zero_eqw2'] = dict(_P161, dotrec
 _P1T = SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_eqw2']
 SPECS['parcae_dotct_p1c6c1_mu2_lr2e3_pbatch_p1q50_eqw2'] = dict(_P1T, full=dict(_P1T['full'], dot_parts=('combine', 'tout')))
 
+# L172 (7 Dec, pre-registered after L170 d2048: GPT8 4e-3 seed 2 = 3.4339 (seeds 0 / 1 = 3.3657 / 3.3770; its calibration
+# NLL fell behind from step ~10K on - a training instability at the edge LR), the tilted DOT-in-Parcae 3.3948 / 3.3898 /
+# 3.3906, combine + T_out 3.3865, (1, 6, 1) 3.3898): a fair d2048 table - GPT8 at 2.8e-3 (between its 2e-3 and 4e-3)
+# seeds 0-2 and at 4e-3 seeds 3 / 4; the tilted looped arms (DOT-in-Parcae, combine + T_out, (1, 6, 1)) to 3+ seeds
+SPECS['parcae_gpt8_lr28e4_d2048_eqt'] = dict(SPECS['parcae_gpt8_lr4e3_d2048_eqt'], lr_scale=2.8e-3 / 6e-4)
+# L172b (after L170 2x: GPT8 4e-3 2x 3.3523 (only -0.013 vs its 1x s0) vs the tilted DOT-in-Parcae 2x r1 3.3024 (-0.092 vs
+# its 1x): the gap flips from +0.029 to -0.050 - check GPT8 2x at the lower LR 2.8e-3 (stability) and a second seed of
+# both 2x arms
+SPECS['parcae_gpt8_lr28e4_d2048_eqt2x'] = dict(SPECS['parcae_gpt8_lr4e3_d2048_eqt2x'], lr_scale=2.8e-3 / 6e-4)
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config
