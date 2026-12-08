@@ -1912,6 +1912,22 @@ SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q80_eqw2'] = dict(_P1T, steps=68864,
 # and the same control on our DOT (1, 6, 1): never loop (p1 = 1) - cost 1.075 x cheaper than p1 = 0.5 -> 78,336 steps
 SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_eqw2'] = dict(_P161, steps=78336, dotrec=dict(_P161['dotrec'], depth_p1=1.0))
 
+# L182 (L180: the never-looping DOT-in-Parcae (1, 6, 1), p1 = 1.0, beats GPT8 by 0.022 at r = 1 on 3 / 3 seeds and the
+# tilted looped model by 0.010 - the r = 1 gain is the translators, not the looping): decisive dense tests -
+# (a) DOT's T_out alone on the plain GPT8 (e = layer-1 output, re-injected before layer 8: ~+0.7% compute -> 75,776);
+# (b) the closest dense prior, modded-nanogpt's residual mixing (x0 lambdas + U-Net skips; scalars only -> 76,160);
+# (c) both; (d) the dense DOT LR bracket (2.8e-3 / 1.4e-3 around the looped-tuned 2e-3); (e) d1536 never-looping DOT at
+# the d1536-tuned 2.8e-3 (steps: tilted 65,920 x 1.089 = 71,808, conservative vs the cost model's 1.107)
+_G8 = SPECS['parcae_gpt8_lr4e3_eqt']
+SPECS['parcae_gpt8_tout_lr4e3_eqt'] = dict(_G8, steps=75776, full=dict(_G8['full'], gpt_tout=True))
+SPECS['parcae_gpt8_skips_lr4e3_eqt'] = dict(_G8, steps=76160, full=dict(_G8['full'], gpt_skips=True))
+SPECS['parcae_gpt8_skips_tout_lr4e3_eqt'] = dict(_G8, steps=75648, full=dict(_G8['full'], gpt_skips=True, gpt_tout=True))
+_P1D = SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q100_eqw2']
+SPECS['parcae_dot_p1c6c1_mu2_lr28e4_pbatch_p1q100_eqw2'] = dict(_P1D, lr_scale=2.8e-3 / 6e-4)
+SPECS['parcae_dot_p1c6c1_mu2_lr14e4_pbatch_p1q100_eqw2'] = dict(_P1D, lr_scale=1.4e-3 / 6e-4)
+_P15 = SPECS['parcae_dot_p1c6c1_mu2_lr28e4_pbatch_p1q50_d1536_eqt']
+SPECS['parcae_dot_p1c6c1_mu2_lr28e4_pbatch_p1q100_d1536_eqt'] = dict(_P15, steps=71808, full=dict(_P15['full'], depth_p1=1.0))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config

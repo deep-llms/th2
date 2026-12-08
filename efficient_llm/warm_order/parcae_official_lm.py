@@ -251,6 +251,20 @@ class ParcaeGPTOfficialLM(ParcaeOfficialLM):
             self.parcae.value_embeds = torch.nn.ModuleDict()
             for blk in self.parcae.transformer.h:
                 blk.attn.ve_gate = None
+        if self.f.get('gpt_tout'):
+            # L182 (L180: the never-looping DOT-in-Parcae (1, 6, 1) beats GPT8 by 0.022 at r = 1 - is it T_out?): DOT's T_out
+            # on the plain dense baseline - before the last layer h = norm_out(h + W' norm_e(e)), e = the output of layer 1;
+            # W' initialised as DotOut's (Parcae's init table, key C); inside transformer so the authors' grouping sees it
+            t = DotInjection(cfg)
+            cfg.init.fn('C', 1)(t.W.weight)
+            self.parcae.transformer['t_out'] = t
+        if self.f.get('gpt_skips'):
+            # L182: the closest dense prior - modded-nanogpt's residual mixing: every block input is lam_i x + lam0_i x0 (x0 =
+            # the first block's input; lam = 1, lam0 = 0 at init) and U-Net skips (layer L/2 + j adds w_j times the output of
+            # layer L/2 - 1 - j; w = 1 at init); scalars, so AdamW in the authors' grouping
+            if self.f['layers'] % 2:
+                raise ValueError('gpt_skips (U-Net pairs) needs an even layer count')
+            self.parcae.transformer['resid_mix'] = ResidMix(self.f['layers'])
 
     def hidden(self, x, path=None, *, skip=None, segments=None):
         if segments is not None:
@@ -262,9 +276,23 @@ class ParcaeGPTOfficialLM(ParcaeOfficialLM):
         h = m.transformer.wte(x)
         if m.emb_scale != 1:
             h = h * m.emb_scale
+        t_out = m.transformer['t_out'] if 't_out' in m.transformer else None
+        mix = m.transformer['resid_mix'] if 'resid_mix' in m.transformer else None
+        n = len(m.transformer.h)
+        x0, e, skips = h, None, []
         for i, block in enumerate(m.transformer.h):
+            if mix is not None:
+                if i >= n // 2:
+                    h = h + mix.skip_w[i - n // 2] * skips.pop()
+                h = mix.lam[i] * h + mix.lam0[i] * x0
+            if t_out is not None and i == n - 1:
+                h = t_out(h, e)
             ve = m.value_embeds[str(i)](x) if str(i) in m.value_embeds else None
             h = block(h, freqs_cis, None, ve=ve)
+            if i == 0:
+                e = h
+            if mix is not None and i < n // 2:
+                skips.append(h)
         return m.transformer.ln_f(h)
 
     def eval_variants(self):
@@ -272,6 +300,16 @@ class ParcaeGPTOfficialLM(ParcaeOfficialLM):
 
     def applications(self):
         return self.f['layers']
+
+
+class ResidMix(torch.nn.Module):
+    """modded-nanogpt's residual scalars for an L-layer stack: lam / lam0 (x0 mixing per block) and U-Net skip weights."""
+
+    def __init__(self, layers):
+        super().__init__()
+        self.lam = torch.nn.Parameter(torch.ones(layers))
+        self.lam0 = torch.nn.Parameter(torch.zeros(layers))
+        self.skip_w = torch.nn.Parameter(torch.ones(layers - layers // 2))
 
 
 class CosStateGate(torch.nn.Module):
