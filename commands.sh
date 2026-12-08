@@ -1,5 +1,5 @@
 #1 +45+a
-#th2-gepj-dot-l178-health-or-wrapup-20261208-a05
+#th2-gepj-dot-l178-health-or-wrapup-20261208-a06
 set -uo pipefail
 printf 'READ_ONLY_GEPJ_BATCH_HEALTH_OR_WRAPUP (never signals a process)\n'
 date -u
