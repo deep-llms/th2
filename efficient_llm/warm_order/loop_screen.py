@@ -1873,6 +1873,23 @@ for _lr, _lt in ((2e-3, '2e3'), (2.8e-3, '28e4')):
     SPECS[f'parcae_dot_p1c6c1_mu2_lr{_lt}_pbatch_p1q50_d1536_eqt'] = dict(_D15, steps=65920, lr_scale=_lr / 6e-4, full=dict(
         _D15['full'], depth='per-batch', depth_p1=.5))
 
+# L177 (8 Dec, local; ablations on the final recipe for the paper): the tilted (1, 6, 1) per-batch setting with (a) plain
+# Parcae (no DOT parts; its bracketed LR 1.4e-3; steps 66,432 / 1.027 = 64,640 by the same cost model) and (b) DOT-in-Parcae
+# without T_out (combine + h0 = e only) - how much of the final model's gain is the translator, and T_out in particular
+_POT = SPECS['parcae_off_p2c4c2_mu2_lr14e4_pbatch_p1q50_eqw2']
+SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2'] = dict(_POT, steps=64640, full=dict(_POT['full'], prelude=1, core=6, coda=1))
+SPECS['parcae_dotnotout_p1c6c1_mu2_lr2e3_pbatch_p1q50_eqw2'] = dict(_P1T, full=dict(_P1T['full'], dot_parts=('combine', 's0')))
+
+# L178 (user, 8 Dec: "try a breakthrough / something different"): attention T_out on the best model (tilted DOT-in-Parcae
+# (1, 6, 1)) - the coda input reads the prelude output e through a causal cross-attention after the linear T_out (+4 d^2
+# = 2.36M parameters, ~+3% compute: 65,664 / 1.03 = 63,744 steps, checked against measured tokens/s)
+SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_txattn_eqw2'] = dict(_P1T, steps=63744, full=dict(_P1T['full'], tout_xattn=True))
+# L178b (after L176 d1536: the tilted (1, 6, 1) at 2.8e-3 3.3768 / 3.3786 beat 2e-3 (3.3838 / 3.3809), best at the upper
+# edge; GPT8 d1536 5.6e-3 3.4452 / 3.4341 / 3.4313, 8e-3 (5 Dec) 3.4084 / 3.4330 / 3.4156, traces clean): bracket the
+# looped LR above (4e-3), more seeds at 2.8e-3, and fresh GPT8 8e-3 seeds 0 / 3 / 4 in the current code
+SPECS['parcae_dot_p1c6c1_mu2_lr4e3_pbatch_p1q50_d1536_eqt'] = dict(SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d1536_eqt'],
+                                                                 lr_scale=4e-3 / 6e-4)
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config

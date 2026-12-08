@@ -331,6 +331,35 @@ class DotOut(DotInjection):
         cfg.init.fn('C', cfg.n_layers_in_prelude)(self.W.weight)
 
 
+class XAttnOut(torch.nn.Module):
+    """L178 (user, 8 Dec: "try something different / a breakthrough"): an attention T_out. After DOT's linear T_out, the
+    coda input also reads the prelude output e through one causal cross-attention - queries from the state, keys and
+    values from e (token mixing between the two depths, which the per-token linear T cannot do), no RoPE (the causal
+    mask orders it), o zero-initialised so the model starts exactly as DOT. 4 d^2 parameters, one attention per forward."""
+
+    def __init__(self, cfg, head_dim=128):
+        super().__init__()
+        d = cfg.n_embd
+        if d % head_dim:
+            raise ValueError('width must be a multiple of the head size')
+        self.heads, self.hd = d // head_dim, head_dim
+        self.norm_q = cfg.Norm(d, eps=cfg.norm_eps)
+        self.norm_kv = cfg.Norm(d, eps=cfg.norm_eps)
+        self.q, self.k, self.v, self.o = (torch.nn.Linear(d, d, bias=False) for _ in range(4))
+        with torch.no_grad():
+            for lin in (self.q, self.k, self.v):
+                lin.weight.normal_(0., .02)
+            self.o.weight.zero_()
+
+    def forward(self, h, e):
+        b, t, d = h.shape
+        split = lambda z: z.view(b, t, self.heads, self.hd).transpose(1, 2)
+        q, kv = self.norm_q(h), self.norm_kv(e)
+        a = torch.nn.functional.scaled_dot_product_attention(split(self.q(q)), split(self.k(kv)), split(self.v(kv)),
+                                                             is_causal=True)
+        return h + self.o(a.transpose(1, 2).reshape(b, t, d))
+
+
 class ParcaeDotLM(ParcaeOfficialLM):
     """L134 (user, 3 Dec: can DOT beat Parcae with its current differences, in Parcae's own setup?). The authors' Parcae
     model, optimizer (MuonAdamW), schedule, depth sampler and truncation, with exactly DOT's three differences:
@@ -357,6 +386,10 @@ class ParcaeDotLM(ParcaeOfficialLM):
         if 'tout' in self.parts:
             del m.transformer['C']
             m.transformer['t_out'] = DotOut(cfg, gate)  # inside the model, so the authors' param grouping sees it
+        if self.f.get('tout_xattn'):  # L178: attention T_out after the linear one
+            if 'tout' not in self.parts:
+                raise ValueError('tout_xattn needs the linear T_out')
+            m.transformer['t_xattn'] = XAttnOut(cfg)
         rot = self.f.get('rot')  # L139 (user, 4 Dec): per-loop orthogonal transforms of the core weights
         if rot is not None:
             from .loop_rotation import LoopRotation
@@ -479,7 +512,10 @@ class ParcaeDotLM(ParcaeOfficialLM):
 
     def _pre_coda(self, h, e):
         if 'tout' in self.parts:
-            return self.parcae.transformer.t_out(h, e)
+            h = self.parcae.transformer.t_out(h, e)
+            if 't_xattn' in self.parcae.transformer:
+                h = self.parcae.transformer.t_xattn(h, e)
+            return h
         return super()._pre_coda(h, e)
 
 
