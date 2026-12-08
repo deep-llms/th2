@@ -11,7 +11,8 @@ import io
 from pathlib import Path
 import tarfile
 
-PER_RUN = ('summary.json', 'calibration.jsonl', 'terminal.json', 'scores.npz', 'downstream_scores.json')
+PER_RUN = ('summary.json', 'calibration.jsonl', 'terminal.json', 'scores.npz', 'downstream_scores.json',
+           'downstream_scores_r1.json')  # L176: the optional r = 1 score of looped arms
 BATCH = ('jobs.json', 'terminal.json', 'native-verified.json', 'failure.json', 'handoff-failure.json',
          'admission.json', 'reclaim.json', 'gpus-free-before-training.json')
 

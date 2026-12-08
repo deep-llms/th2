@@ -98,10 +98,18 @@ def arm_python(arm, python, kind_python):
     return kind_python.get(SPECS.get(arm, {}).get('full', {}).get('kind'), python)
 
 
-def run_jobs(jobs, base, rows, requests, python=sys.executable, poll=20, gpus=None, kind_python=None):
+def looped_r1(arm):
+    """L176: the (DOT-in-)Parcae arms, whose native depth is r = 2; their extra downstream score at r = 1 (the GPT8-matched
+    compute) goes to downstream_scores_r1.json. Our DotPair arms are native r = 1 already; dense arms have no depth."""
+    return arm.startswith(('parcae_dot', 'parcae_off'))
+
+
+def run_jobs(jobs, base, rows, requests, python=sys.executable, poll=20, gpus=None, kind_python=None, downstream_r1=False):
     """jobs: [(seed, arm)], any number, queued over the GPUs. Each GPU runs one job at a time: its fit, then (on fit
     success) its downstream score on the same GPU, then the next pending job, so no GPU idles while work remains.
-    kind_python: {spec kind: interpreter} for the arms that need their own environment (arm_python)."""
+    kind_python: {spec kind: interpreter} for the arms that need their own environment (arm_python).
+    downstream_r1 (L176, off by default): after the native downstream score of a looped (DOT-in-)Parcae arm, also score
+    it at r = 1 on the same GPU (optional: not part of the batch's success condition)."""
     gpus = list(GPUS if gpus is None else gpus)
     (base/'logs').mkdir(parents=True, exist_ok=True)
     pending, results, running = list(jobs), {}, {}
@@ -111,7 +119,7 @@ def run_jobs(jobs, base, rows, requests, python=sys.executable, poll=20, gpus=No
         argv = ([py, '-u', 'scripts/local_screen.py', 'run', '--rows', str(rows), '--base', str(base),
                  '--seed', str(seed), '--arm', arm] if stage == 'fit' else
                 [py, '-u', 'scripts/local_downstream.py', 'score', '--base', str(base), '--seed', str(seed),
-                 '--arm', arm, '--requests', str(requests)])
+                 '--arm', arm, '--requests', str(requests)] + (['--steps', '1'] if stage == 'downstream_r1' else []))
         env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), OMP_NUM_THREADS='8', PYTHONDONTWRITEBYTECODE='1')
         log = (base/'logs'/f'{stage}-s{seed}-{arm}.log').open('x')
         running[gpu] = (subprocess.Popen(argv, cwd=str(ROOT), env=env, stdout=log, stderr=subprocess.STDOUT),
@@ -131,6 +139,9 @@ def run_jobs(jobs, base, rows, requests, python=sys.executable, poll=20, gpus=No
                 del running[gpu]
                 if stage == 'fit' and child.returncode == 0:
                     start(gpu, seed, arm, 'downstream')
+                    continue
+                if stage == 'downstream' and downstream_r1 and looped_r1(arm):
+                    start(gpu, seed, arm, 'downstream_r1')
                     continue
             if gpu not in running and pending:
                 seed, arm = pending.pop(0)
@@ -235,7 +246,7 @@ def supervise(a):
         write_json(a.base/'before-reclaim.json', before)
         reclaimed = True
         stop_burns(a.base, {native[0]: native[1]})
-        results = run_jobs(jobs, a.base, a.rows, a.requests, kind_python=kind_python)
+        results = run_jobs(jobs, a.base, a.rows, a.requests, kind_python=kind_python, downstream_r1=a.downstream_r1)
         success = all(r.get('fit') == 0 and r.get('downstream') == 0 for r in results.values()) and \
             len(results) == len(jobs)
     except BaseException as failure:
@@ -271,6 +282,7 @@ if __name__ == '__main__':
     p.add_argument('--inspection', type=Path, required=True)
     p.add_argument('--inspection-sha256', required=True)
     p.add_argument('--jobs', nargs='+', required=True)
+    p.add_argument('--downstream-r1', action='store_true', help='also score looped (DOT-in-)Parcae arms at r = 1')
     p.add_argument('--kind-python', nargs='*', default=[], metavar='KIND=PYTHON',
                    help='interpreter for official-code baselines, e.g. ouro_official=/mnt/local/conda-py311/envs/ouro_env/bin/python3.11')
     sys.exit(supervise(p.parse_args()))

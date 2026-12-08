@@ -1864,6 +1864,15 @@ SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt2x'] = dict(SPECS['parc
 SPECS['parcae_gpt8_lr14e4_eqt2x'] = dict(SPECS['parcae_gpt8_lr14e4_eqt'], steps=2 * SPECS['parcae_gpt8_lr14e4_eqt']['steps'])
 SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_eqw2x'] = dict(_P1T, steps=2 * _P1T['steps'])
 
+# L176 (8 Dec, pre-registered): (a) a middle scale for the main comparison - the tilted DOT-in-Parcae (1, 6, 1) at d1536,
+# LR 2e-3 / 2.8e-3, equal time with GPT8 d1536 eqt (77,312 steps) by the step ratio measured at d768 / d2048 (0.861 /
+# 0.846 -> 0.853 x 77,312 = 65,920; checked against the B200 tokens/s), vs GPT8 d1536 8e-3 (3 seeds 3.4190, noisy) and
+# 5.6e-3 (stability); (b) d2048 (1, 6, 1) with downstream at r = 1 (node_dot_queue --downstream-r1); (c) more d2048 2x seeds
+_D15 = SPECS['parcae_dot_p1c6c1_mu2_lr8e3_d1536_4x']
+for _lr, _lt in ((2e-3, '2e3'), (2.8e-3, '28e4')):
+    SPECS[f'parcae_dot_p1c6c1_mu2_lr{_lt}_pbatch_p1q50_d1536_eqt'] = dict(_D15, steps=65920, lr_scale=_lr / 6e-4, full=dict(
+        _D15['full'], depth='per-batch', depth_p1=.5))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config
