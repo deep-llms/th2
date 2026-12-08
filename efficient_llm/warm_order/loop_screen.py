@@ -1951,6 +1951,31 @@ SPECS['parcae_dotnotout_p1c6c1_mu2_lr2e3_pbatch_p1q100_eqw2'] = dict(_NT, steps=
 _PO = SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2']
 SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q100_eqw2'] = dict(_PO, steps=70144, full=dict(_PO['full'], depth_p1=1.0))
 
+# L185 (looped line only; L184: our DOT + Parcae's schedule, no value embeddings, beats GPT8 by 0.025 at d768 (5 seeds) and
+# 0.041 at d1536 (2 seeds), ties DOT-in-Parcae at d1536; LR 2e-3 ~ 1.4e-3 at d768, 2e-3 ~ 2.8e-3 at d1536):
+# (a) d2048 (MHA 16 x 128, SwiGLU 5440 ~ parameter-equal to Parcae's ReLU^2 8192) vs GPT8 2.8e-3 (stable) at 1x and 2x data -
+# the open d2048 gap; equal time: DOT-in-Parcae d2048 201 ms / step x (our DOT / DOT-in-Parcae step-time ratio measured at
+# d1536: 128 / 142.4 ms) = 181 ms -> 8,411 s / 0.181 = 46,470 steps; 46,336 (conservative), 2x 92,672;
+# (b) d1536 2x data pair (ours 2e-3 145,920 steps, GPT8 8e-3 154,624) - the data-budget trend;
+# (c) the schedule change split: our 128-step warm-up + Parcae's 50% cool-down (sched warm_cool50) on the d768 recipe
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+_C20 = dict(d=2048, heads=16, kv_heads=16, head_dim=128, ff=5440)
+for _lt, _lr in (('2e3', 2e-3), ('28e4', 2.8e-3)):
+    SPECS[f'{_O7}_mha128_muon_lr{_lt}_p1q50_p1c6c1_parsched_d2048_eqt'] = dict(_OPS, steps=46336, lr_scale=_lr / 6e-4, config=_C20)
+SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt2x'] = dict(_OPS, steps=92672, lr_scale=2e-3 / 6e-4, config=_C20)
+SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d1536_eqt2x'] = dict(
+    SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d1536_eqt'], steps=145920)
+SPECS['parcae_gpt8_lr8e3_d1536_eqt2x'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_eqt'], steps=154624)
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_warmcool50_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], sched='warm_cool50'))
+
+# L186 (docs/DOT_HIGHWAY_AND_EXIT_LENS_20261209.md; user, 9 Dec: "try these ideas - tight thresholds can lose promising
+# directions"): on the 7-seed base (our DOT (1, 6, 1) tilted + Parcae schedule, LR 1.4e-3, 72,960 steps): the highway
+# (scalar / token-gated step), the rank-64 exit lens on T_out, and both. Extra cost ~0 (checked against measured tok/s)
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _tag, _extra in (('hwscalar', dict(highway='scalar')), ('hwtok', dict(highway='tokgate')),
+                     ('lens', dict(tout_lens=64)), ('hwlens', dict(highway='scalar', tout_lens=64))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], **_extra))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config

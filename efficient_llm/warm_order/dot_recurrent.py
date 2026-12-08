@@ -659,6 +659,24 @@ class TMLPStack(nn.Module):
         return self.down_proj(x)
 
 
+class ExitLens(nn.Module):
+    """L186: the low-rank depth-exit correction of T_out (state and anchor branches); B and dgamma zero-initialised."""
+
+    def __init__(self, d, m):
+        super().__init__()
+        self.norm_s, self.norm_e = RMSNorm(d), RMSNorm(d)
+        self.As, self.Ae = nn.Linear(d, m, bias=False), nn.Linear(d, m, bias=False)
+        self.Bs, self.Be = nn.Linear(m, d, bias=False), nn.Linear(m, d, bias=False)
+        for lin in (self.As, self.Ae):
+            nn.init.normal_(lin.weight, std=.02)
+        for lin in (self.Bs, self.Be):
+            nn.init.zeros_(lin.weight)
+        self.dgamma = nn.Parameter(torch.zeros(d))
+
+    def extra(self, s, e):
+        return self.Bs(self.As(self.norm_s(s))) + self.Be(self.Ae(self.norm_e(e)))
+
+
 class Translator(nn.Module):
     """anchor_gate (L33 idea 1): T(s, e) = norm_out(g * n(s) + (1 - g) * n(e) + MLP(...)), g = sigmoid(per-channel
     logit, init 3 -> 0.95): the translator learns how far to pull the state back toward the anchor each time.
@@ -851,6 +869,10 @@ class DotRecurrent(EmbeddingAnchor):
             self.optimizer = self._muon_optimizer
             if f.get('sched') == 'parcae':  # L179: Parcae's schedule too (no warm-up, constant, 50% linear cool-down to 0)
                 self.lr = self._parcae_lr
+            elif f.get('sched') == 'warm_cool50':  # L185: separate the two changes - our 128-step warm-up + Parcae's 50%
+                self.lr = self._warm_cool50_lr     # cool-down
+            elif f.get('sched') is not None:
+                raise ValueError('sched is parcae, warm_cool50 or unset')
         elif f.get('optim') is not None:
             raise ValueError('optim is huginn, muon or unset')
 
@@ -898,6 +920,12 @@ class DotRecurrent(EmbeddingAnchor):
         if step >= total - cool:
             return max(peak * (total - step) / cool, 0.)
         return peak
+
+    @staticmethod
+    def _warm_cool50_lr(step, total, peak, warmup=128):
+        if step < warmup:  # as lr_at's warm-up (our default schedule)
+            return peak * (step + 1) / warmup
+        return DotRecurrent._parcae_lr(step, total, peak)
 
     @staticmethod
     def _huginn_lr(step, total, peak):
@@ -956,7 +984,7 @@ class DotRecurrent(EmbeddingAnchor):
         amp = (torch.autocast(dt, dtype=torch.get_autocast_dtype(dt), cache_enabled=False)
                if torch.is_autocast_enabled(dt) else nullcontext())
         lk = ((lambda i: dict(loop=i)) if (getattr(self, 'loop_mods', None) or getattr(self, 'loop_layers', None)
-                                            or self.f.get('t_first'))
+                                            or self.f.get('t_first') or self.f.get('highway') is not None)
               else (lambda i: {}))  # L145 / L155 / L164: loop index
         with torch.no_grad(), amp:
             for i in range(n):
@@ -968,12 +996,21 @@ class DotRecurrent(EmbeddingAnchor):
             dsig = self._depth(n + j + 1)  # L96: the depth signal is an explicit argument (checkpoint recomputes)
             s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
                  else self._recur(s, e, pos, segments, a, *dsig, **lk(n + j + 1)))
+        self._exit_r = int(n + k)  # L186: the exit depth (the lens reads it; _out is never checkpointed)
         return self._out(s, e, pos, segments, a)
 
     def _out(self, s, e, pos, segments, a=None):
         if segments is not None and self.f.get('t_conv'):
             raise NotImplementedError('the token-mixing translator assumes single-document rows (segments=None)')
-        h = self._tx(1, s, e, a) if self.final_t else s  # the head's translator (L35: optionally none)
+        lens, r = getattr(self, 'tout_lens', None), getattr(self, '_exit_r', 1)
+        if lens is not None and r > 1:  # L186: the exit lens (phi(1) = 0: r = 1 takes the plain T_out, 0 extra FLOPs)
+            i = len(self.translators) - 1
+            phi = 1. - 1. / r
+            base = self.translators[i].anchor(e) if a is None else a[i]
+            h = self.translators[i](s, e, anchor=base + phi * lens.extra(s, e).to(base.dtype))
+            h = h * (1 + phi * lens.dgamma).to(h.dtype)
+        else:
+            h = self._tx(1, s, e, a) if self.final_t else s  # the head's translator (L35: optionally none)
         if not self.coda:
             return h
         h = self.blocks[3](h, pos, segments)
@@ -1534,6 +1571,25 @@ class DotPair(DotRecurrent):
                 raise ValueError(f'unknown loop_layers kind {kind}')
             self.loop_layers = dict(sets=sets, wrap=ll.get('wrap', 'clamp'))
             object.__setattr__(self, '_layer_sets', layer_sets)  # references to registered blocks (no re-registration)
+        # L186 (docs/DOT_HIGHWAY_AND_EXIT_LENS_20261209.md; user, 9 Dec: "try these ideas"): built last, so every other
+        # tensor keeps the base arm's init. Highway: from recurrence 2 on, the core's net update is added to an outer
+        # stream, u_t = u_(t-1) + alpha_t (C(T(u_(t-1), e)) - T(u_(t-1), e)), alpha_t = 2^-(t-2) sigmoid(beta) ('scalar')
+        # or 2^-(t-2) sigmoid(w . T(u, e) + b) ('tokgate'), zero init (alpha_2 = 0.5); recurrence 1 is unchanged.
+        # Exit lens: T_out(u_r, e, r) = (1 + phi dgamma) * norm_out(u_r + a_1 + phi (B_s A_s n_s(u_r) + B_e A_e n_e(e))),
+        # phi = 1 - 1/r (0 at r = 1: skipped), rank m, B and dgamma zero init (exact base model at every r at init)
+        hw = f.get('highway')
+        if hw is not None:
+            if hw not in ('scalar', 'tokgate'):
+                raise ValueError('highway is scalar or tokgate')
+            if f.get('full_backprop') or f.get('t_form') != 'we':
+                raise ValueError('highway is defined on the we translator with truncated backprop')
+            self.hw_beta = nn.Parameter(torch.zeros(1))
+            if hw == 'tokgate':
+                self.hw_w = nn.Parameter(torch.zeros(config.d))
+        if f.get('tout_lens'):
+            if not self.final_t or not self.coda:
+                raise ValueError('tout_lens needs T_out and a coda')
+            self.tout_lens = ExitLens(config.d, int(f['tout_lens']))
 
     def _swap_relu2(self, ff, d):
         from efficient_llm.dot_pool.model import MLP
@@ -1586,6 +1642,7 @@ class DotPair(DotRecurrent):
         else:  # 'film': T(s, e) * (1 + gamma(i)) + beta(i)
             g, b = dsig.to(s.dtype).chunk(2, -1)
             h = self._tx(0, s, e, a) * (1 + g) + b
+        h_in = h
         mids = dict(zip(self.t_mid_at, range(len(self._mids()))))
         core_blocks = (self.blocks[1], self.blocks[2], *self.core_extra)
         if getattr(self, 'loop_layers', None) is not None:  # L155: the loop's own list of core blocks
@@ -1597,6 +1654,10 @@ class DotPair(DotRecurrent):
                 j = mids[i]
                 h = self._mids()[j](h, e, anchor=None if a is None else a[len(self.translators) + j])
             h = block(h, pos, segments)
+        if self.f.get('highway') is not None and loop is not None and loop >= 2:  # L186: u_t = u_(t-1) + alpha_t Delta_t
+            g = (torch.sigmoid(h_in.float() @ self.hw_w.float() + self.hw_beta.float()).unsqueeze(-1)
+                 if self.f['highway'] == 'tokgate' else torch.sigmoid(self.hw_beta.float()))
+            return (s.float() + 2. ** -(loop - 2) * g * (h.float() - h_in.float())).to(h.dtype)
         return h
 
     def _recur_delta(self, s, e, d, pos, segments):
