@@ -1890,6 +1890,28 @@ SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_txattn_eqw2'] = dict(_P1T, steps
 SPECS['parcae_dot_p1c6c1_mu2_lr4e3_pbatch_p1q50_d1536_eqt'] = dict(SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d1536_eqt'],
                                                                  lr_scale=4e-3 / 6e-4)
 
+# L179 (user, 8 Dec: "we took Muon etc. from Parcae into our DOT - why is DOT-in-Parcae still better?" (tilted (1, 6, 1):
+# 3.5651 vs 3.5590)): attribute the gap by single swaps on our DOT - (a) Parcae's LR schedule (no warm-up, 50% linear
+# cool-down; peak as ours), (b) Parcae's FFN (BaseMLP, ReLU^2, width 4d = 3072, same parameter count as our SwiGLU 2048).
+# (The depth law is not a difference: our sampler at mean 1 + backprop 1 already averages ~2 loops with P(r = 1) 0.42,
+# Parcae's Poisson(2) gives 2.13 / 0.41.) Remaining unported: Parcae's scaled-zero + orthogonal init and value embeddings
+# (the latter shown unnecessary for DOT-in-Parcae in L138: +0.002)
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2'] = dict(_P161, dotrec=dict(_P161['dotrec'], sched='parcae'))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_relu2_eqw2'] = dict(_P161, dotrec=dict(_P161['dotrec'], mlp='relu2', mlp_ff=3072))
+
+# L180 (user, 8 Dec: "find bolder directions and try them"): the mechanism behind the r = 1 win - is it the looping during
+# training, or only DOT's translators / the Parcae recipe? The tilt curve on the best model (DOT-in-Parcae (1, 6, 1)):
+# p1 = 1.0 never loops (a dense 8-layer net with T at the entry and T_out; = "GPT8 + DOT translators"), p1 = 0.9 loops on
+# 10% of steps; existing p1 = 0.5 / 0.7. Equal time by the cost model (Parcae sampler E[n] = 1.135 (1 - p1)): p1 1.0 ->
+# 65,664 x 1.086 = 71,296 steps; 0.9 -> x 1.068 = 70,016. If p1 = 1.0 already beats GPT8, the gain is architectural; if
+# the curve has its minimum below 1 the extra loops during training make the dense forward better ("loop to train,
+# deploy dense")
+SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q100_eqw2'] = dict(_P1T, steps=71296, full=dict(_P1T['full'], depth_p1=1.0))
+SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q90_eqw2'] = dict(_P1T, steps=70016, full=dict(_P1T['full'], depth_p1=.9))
+SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q80_eqw2'] = dict(_P1T, steps=68864, full=dict(_P1T['full'], depth_p1=.8))  # x1.050
+# and the same control on our DOT (1, 6, 1): never loop (p1 = 1) - cost 1.075 x cheaper than p1 = 0.5 -> 78,336 steps
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_eqw2'] = dict(_P161, steps=78336, dotrec=dict(_P161['dotrec'], depth_p1=1.0))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config

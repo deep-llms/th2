@@ -849,6 +849,8 @@ class DotRecurrent(EmbeddingAnchor):
             self.optimizer, self.lr = self._huginn_optimizer, self._huginn_lr
         elif f.get('optim') == 'muon':  # L140 (user, 4 Dec): DOT with Parcae's MuonAdamW; our schedule is kept
             self.optimizer = self._muon_optimizer
+            if f.get('sched') == 'parcae':  # L179: Parcae's schedule too (no warm-up, constant, 50% linear cool-down to 0)
+                self.lr = self._parcae_lr
         elif f.get('optim') is not None:
             raise ValueError('optim is huginn, muon or unset')
 
@@ -889,6 +891,13 @@ class DotRecurrent(EmbeddingAnchor):
         rest = [p for n, p in self.named_parameters() if _no_decay(n, p)]
         return ELLISAdam([dict(params=decay, weight_decay=self.f.get('weight_decay', 4e-5)),
                           dict(params=rest, weight_decay=0.)], lr=peak, betas=(.9, .95))
+
+    @staticmethod
+    def _parcae_lr(step, total, peak):
+        cool = total // 2  # as ParcaeOfficialLM.lr (parcae-small yaml: trapezoid, warm-up 0, cool-down 50%)
+        if step >= total - cool:
+            return max(peak * (total - step) / cool, 0.)
+        return peak
 
     @staticmethod
     def _huginn_lr(step, total, peak):
