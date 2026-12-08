@@ -1927,6 +1927,29 @@ SPECS['parcae_dot_p1c6c1_mu2_lr28e4_pbatch_p1q100_eqw2'] = dict(_P1D, lr_scale=2
 SPECS['parcae_dot_p1c6c1_mu2_lr14e4_pbatch_p1q100_eqw2'] = dict(_P1D, lr_scale=1.4e-3 / 6e-4)
 _P15 = SPECS['parcae_dot_p1c6c1_mu2_lr28e4_pbatch_p1q50_d1536_eqt']
 SPECS['parcae_dot_p1c6c1_mu2_lr28e4_pbatch_p1q100_d1536_eqt'] = dict(_P15, steps=71808, full=dict(_P15['full'], depth_p1=1.0))
+# L183 (L180: our DOT + Parcae's LR schedule beats DOT-in-Parcae at r = 1 and r = 2 without value embeddings): the never-
+# looping our DOT (p1 = 1.0, 78,336 steps) with Parcae's schedule - the dense DOT without value embeddings
+_O100 = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_eqw2']
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_parsched_eqw2'] = dict(_O100, dotrec=dict(_O100['dotrec'], sched='parcae'))
+# L184 candidates (L180: our DOT + Parcae's schedule is the best looped model): the LR re-bracketed under the new schedule
+# at d768 (1e-3 / 2e-3 around 1.4e-3), and d1536 (MHA 12 x 128, SwiGLU 4096 - parameter-equal to Parcae's ReLU^2 6144) at
+# 1.4e-3 / 2e-3 / 2.8e-3. Equal time with GPT8 d1536 (9,452 s): our DOT d768 65.7 ms / step x 1.95 (the d1536 / d768 step
+# ratio measured for GPT8 1.947 and DOT-in-Parcae 1.95) = 128 ms -> 73,380 steps; 72,960 (conservative)
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _lt, _lr in (('1e3', 1e-3), ('2e3', 2e-3)):
+    SPECS[f'{_O7}_mha128_muon_lr{_lt}_p1q50_p1c6c1_parsched_eqw2'] = dict(_OPS, lr_scale=_lr / 6e-4)
+for _lt, _lr in (('14e4', 1.4e-3), ('2e3', 2e-3), ('28e4', 2.8e-3)):
+    SPECS[f'{_O7}_mha128_muon_lr{_lt}_p1q50_p1c6c1_parsched_d1536_eqt'] = dict(
+        _OPS, steps=72960, lr_scale=_lr / 6e-4, config=dict(d=1536, heads=12, kv_heads=12, head_dim=128, ff=4096))
+
+# L184 (L182: DOT's T_out on plain GPT8 hurts (+0.020 / +0.008) - the never-looping DOT-in-Parcae's -0.022 vs GPT8 is not a
+# generic T_out effect): ablate the never-looping model itself - without T_out (combine + s0) and Parcae's own adapter / C
+# (no DOT part); equal time (p1 = 1.0 costs 1.086 x less than p1 = 0.5: DOT-in-Parcae 71,296; Parcae 64,640 x 1.086 ->
+# 70,144; without T_out keeps 71,296, slightly conservative)
+_NT = SPECS['parcae_dotnotout_p1c6c1_mu2_lr2e3_pbatch_p1q50_eqw2']
+SPECS['parcae_dotnotout_p1c6c1_mu2_lr2e3_pbatch_p1q100_eqw2'] = dict(_NT, steps=71296, full=dict(_NT['full'], depth_p1=1.0))
+_PO = SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2']
+SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q100_eqw2'] = dict(_PO, steps=70144, full=dict(_PO['full'], depth_p1=1.0))
 
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
