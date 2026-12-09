@@ -2021,6 +2021,13 @@ SPECS['parcae_dot_p1c6c1_mu2_lr28e4_pbatch_p1q50_nove_d1536_eqt'] = dict(_D15, s
 SPECS['parcae_dot_p1c6c1_mu2_lr28e4_pbatch_p1q50_d1536_eqt2x'] = dict(_D15, steps=131840)
 SPECS['parcae_gpt8_lr4e3_d1536_eqt2x'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_eqt2x'], lr_scale=4e-3 / 6e-4)
 
+# L192 (L190: no value embeddings are needed at any scale; the d2048 2x gap of our DOT to DOT-in-Parcae (+0.010) and the
+# trend with width (d768 -0.012, d1536 0, d2048 +0.01) point at the init: ours a fixed N(0, 0.02) + GPT-2 scaled outputs,
+# Parcae's scaled-zero N(0, 2 / (5 d)) with zero residual outputs): one swap on our DOT + Parcae schedule at three widths
+for _src in (f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2', f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d1536_eqt',
+             f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt', f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt2x'):
+    SPECS[_src.replace('_parsched_', '_parsched_szinit_')] = dict(SPECS[_src], dotrec=dict(SPECS[_src]['dotrec'], init='scaledzero'))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config

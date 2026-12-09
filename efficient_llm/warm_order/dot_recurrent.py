@@ -1597,6 +1597,22 @@ class DotPair(DotRecurrent):
             if not self.final_t or not self.coda:
                 raise ValueError('tout_lens needs T_out and a coda')
             self.tout_lens = ExitLens(config.d, int(f['tout_lens']))
+        if f.get('init') == 'scaledzero':
+            # L192 (L190: value embeddings do not explain why DOT-in-Parcae pulls ahead of our DOT with scale): Parcae's
+            # released init (scaled-zero, Le Scao et al.) on our blocks - embedding and every block matrix N(0, 2 / (5 d)),
+            # the residual outputs (attention o_proj, MLP down_proj) zero; the translators keep their init. Re-drawn last
+            with torch.no_grad():
+                std = math.sqrt(2 / (5 * config.d))
+                nn.init.normal_(self.embed.weight, std=std)
+                for block in [*self.blocks, *getattr(self, 'core_extra', ())]:
+                    for name, mod in block.named_modules():
+                        if isinstance(mod, nn.Linear):
+                            if name.endswith(('o_proj', 'down_proj')):
+                                nn.init.zeros_(mod.weight)
+                            else:
+                                nn.init.normal_(mod.weight, std=std)
+        elif f.get('init') is not None:
+            raise ValueError('init is scaledzero or unset')
         if f.get('feedback'):
             # L187 (user, 9 Dec: "an idea strong enough for A*"): prediction feedback - from recurrence 2 on, the loop T
             # also reads the model's own draft readout of the previous recurrence, y_(t-1) = coda(T_out(s_(t-1), e))
