@@ -984,7 +984,8 @@ class DotRecurrent(EmbeddingAnchor):
         amp = (torch.autocast(dt, dtype=torch.get_autocast_dtype(dt), cache_enabled=False)
                if torch.is_autocast_enabled(dt) else nullcontext())
         lk = ((lambda i: dict(loop=i)) if (getattr(self, 'loop_mods', None) or getattr(self, 'loop_layers', None)
-                                            or self.f.get('t_first') or self.f.get('highway') is not None)
+                                            or self.f.get('t_first') or self.f.get('highway') is not None
+                                            or self.f.get('multires'))
               else (lambda i: {}))  # L145 / L155 / L164: loop index
         fbk, fb = bool(self.f.get('feedback')), None
         with torch.no_grad(), amp:
@@ -1664,6 +1665,8 @@ class DotPair(DotRecurrent):
         h_in = h
         mids = dict(zip(self.t_mid_at, range(len(self._mids()))))
         core_blocks = (self.blocks[1], self.blocks[2], *self.core_extra)
+        if self.f.get('multires') and loop is not None and loop >= 3:  # L189: a coarser time scale for each deeper loop
+            return h + self._coarse_update(h, core_blocks, min(2 ** (loop - 2), int(self.f['multires'])), segments)
         if getattr(self, 'loop_layers', None) is not None:  # L155: the loop's own list of core blocks
             r, ls = max(int(loop or 1), 1), self.loop_layers
             j = min(r, ls['sets']) - 1 if ls['wrap'] == 'clamp' else (r - 1) % ls['sets']
@@ -1678,6 +1681,26 @@ class DotPair(DotRecurrent):
                  if self.f['highway'] == 'tokgate' else torch.sigmoid(self.hw_beta.float()))
             return (s.float() + 2. ** -(loop - 2) * g * (h.float() - h_in.float())).to(h.dtype)
         return h
+
+    @staticmethod
+    def _coarse_update(h, core_blocks, k, segments):
+        """L189 (user, 9 Dec: a strong new component): the shared core on the sequence pooled by k. Block j is the mean of
+        positions jk .. jk + k - 1 (rotary position = its last token); the coarse sequence is causal in j. Fine position i
+        receives the core's update of the last block that ends at or before i (j = floor((i + 1) / k) - 1; none before
+        the first block ends), so nothing reads a later token. No parameters: loops 1 - 2 are the base model exactly."""
+        if segments is not None:
+            raise NotImplementedError('multires assumes single-document rows')
+        b, n, d = h.shape
+        if n % k:
+            raise ValueError(f'sequence length {n} is not a multiple of the stride {k}')
+        hc = h.reshape(b, n // k, k, d).mean(2)
+        pos = (torch.arange(n // k, device=h.device) * k + k - 1).expand(b, -1)
+        oc = hc
+        for block in core_blocks:
+            oc = block(oc, pos, None)
+        idx = (torch.arange(n, device=h.device) + 1) // k - 1
+        up = (oc - hc)[:, idx.clamp_min(0)] * (idx >= 0).to(h.dtype)[None, :, None]
+        return up
 
     def _recur_delta(self, s, e, d, pos, segments):
         return self.blocks[2](self.blocks[1](self.translators[0](s, e, delta=d), pos, segments), pos, segments)

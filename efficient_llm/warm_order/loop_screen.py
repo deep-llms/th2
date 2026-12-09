@@ -2000,6 +2000,27 @@ SPECS['parcae_gpt8_lr56e4_d1536_eqt2x'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_eq
 SPECS['parcae_dot_p1c6c1_mu2_lr28e4_pbatch_p1q50_d2048_eqt2x'] = dict(
     SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt2x'], lr_scale=2.8e-3 / 6e-4)
 
+# L189 (user, 9 Dec: "a new component strong enough for A*"; L186 / L187: no change of the state update or the loop input
+# makes loops >= 3 pay): multi-resolution recurrence - loops 1 - 2 unchanged, loop t >= 3 runs the shared core on the
+# sequence pooled causally by 2^(t-2) (capped at 8) and adds the causally upsampled update. No parameters; deeper loops get
+# cheaper (equal time kept at the base step counts: conservative). With the base and the deeper (mean 2) depth laws
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_mres_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], multires=8))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_mresmr2_eqw2'] = dict(
+    _OPS, steps=70528, dotrec=dict(_OPS['dotrec'], multires=8, mean_recurrence=2))
+
+# L190 (L188: at d2048 2x DOT-in-Parcae beats our DOT by 0.008 at r1, while ours wins by 0.012 at d768 and ties at d1536 -
+# is it the value embeddings (+400M lookup parameters at d2048) growing in value with scale and data?): DOT-in-Parcae
+# without value embeddings (no tables, no gates; ~3.7% faster, so x1.03 steps - checked against train seconds) at d2048
+# 2x and in the d768 / d1536 recipe; plus fairness / seeds at 2x (GPT8 d1536 4e-3; DOT-in-Parcae d1536 2x; d2048 2x s2)
+_D20 = SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt2x']
+SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_nove_d2048_eqt2x'] = dict(_D20, steps=85632, full=dict(_D20['full'], no_ve=True))
+SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_nove_eqw2'] = dict(_P1T, steps=68096, full=dict(_P1T['full'], no_ve=True))
+_D15 = SPECS['parcae_dot_p1c6c1_mu2_lr28e4_pbatch_p1q50_d1536_eqt']
+SPECS['parcae_dot_p1c6c1_mu2_lr28e4_pbatch_p1q50_nove_d1536_eqt'] = dict(_D15, steps=67840, full=dict(_D15['full'], no_ve=True))
+SPECS['parcae_dot_p1c6c1_mu2_lr28e4_pbatch_p1q50_d1536_eqt2x'] = dict(_D15, steps=131840)
+SPECS['parcae_gpt8_lr4e3_d1536_eqt2x'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_eqt2x'], lr_scale=4e-3 / 6e-4)
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config
