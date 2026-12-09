@@ -1976,6 +1976,30 @@ for _tag, _extra in (('hwscalar', dict(highway='scalar')), ('hwtok', dict(highwa
                      ('lens', dict(tout_lens=64)), ('hwlens', dict(highway='scalar', tout_lens=64))):
     SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], **_extra))
 
+# L187 (user, 9 Dec: "an idea strong enough for A* if it works"): prediction feedback - each recurrence reads the previous
+# recurrence's draft readout (coda(T_out(s, e)), stop-gradient); target: extra recurrences keep paying (r = 4 < r = 2)
+# without an r = 1 cost. Deeper recurrences must be trained to be usable, so also a deeper depth law (p1 = 0.5 kept, the
+# other half from mean_recurrence 2: ~3 loops) - alone (control) and with feedback. Equal time by the cost model: the
+# drafts add T_out + one coda block (no head) per non-final recurrence, forward only: x1.014 at mean 1 (72,960 ->
+# 71,936), the deeper law x1.035 (70,528) and both (69,504); checked against measured tokens/s after the run
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fb_eqw2'] = dict(_OPS, steps=71936, dotrec=dict(_OPS['dotrec'], feedback=True))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_mr2_eqw2'] = dict(_OPS, steps=70528, dotrec=dict(_OPS['dotrec'], mean_recurrence=2))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fbmr2_eqw2'] = dict(
+    _OPS, steps=69504, dotrec=dict(_OPS['dotrec'], mean_recurrence=2, feedback=True))
+
+# L188 (L185: d2048 our DOT ties GPT8 at 1x, 2.8e-3 > 2e-3 (LR at the upper edge); 2x beats GPT8 but trails DOT-in-Parcae
+# on s0): bracket the d2048 LR above (4e-3 at 1x) and rerun 2x at 2.8e-3
+_C20 = dict(d=2048, heads=16, kv_heads=16, head_dim=128, ff=5440)
+SPECS[f'{_O7}_mha128_muon_lr4e3_p1q50_p1c6c1_parsched_d2048_eqt'] = dict(
+    SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt'], lr_scale=4e-3 / 6e-4)
+SPECS[f'{_O7}_mha128_muon_lr28e4_p1q50_p1c6c1_parsched_d2048_eqt2x'] = dict(
+    SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt2x'], lr_scale=2.8e-3 / 6e-4)
+# fairness at 2x: GPT8 d1536 2x at a lower LR (8e-3 was tuned at 1x; 5.6e-3) and DOT-in-Parcae d2048 2x at 2.8e-3 (as ours)
+SPECS['parcae_gpt8_lr56e4_d1536_eqt2x'] = dict(SPECS['parcae_gpt8_lr8e3_d1536_eqt2x'], lr_scale=5.6e-3 / 6e-4)
+SPECS['parcae_dot_p1c6c1_mu2_lr28e4_pbatch_p1q50_d2048_eqt2x'] = dict(
+    SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt2x'], lr_scale=2.8e-3 / 6e-4)
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config

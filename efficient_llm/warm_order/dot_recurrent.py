@@ -986,16 +986,22 @@ class DotRecurrent(EmbeddingAnchor):
         lk = ((lambda i: dict(loop=i)) if (getattr(self, 'loop_mods', None) or getattr(self, 'loop_layers', None)
                                             or self.f.get('t_first') or self.f.get('highway') is not None)
               else (lambda i: {}))  # L145 / L155 / L164: loop index
+        fbk, fb = bool(self.f.get('feedback')), None
         with torch.no_grad(), amp:
             for i in range(n):
-                s = self._recur(s, e, pos, segments, a, *self._depth(i + 1), **lk(i + 1))
+                s = self._recur(s, e, pos, segments, a, *self._depth(i + 1), **lk(i + 1), **({'fb': fb} if fbk else {}))
+                if fbk and i + 1 < n + k:  # L187: the draft readout of this recurrence (no gradient)
+                    fb = self._out(s, e, pos, segments, a)
         # full_backprop (A') keeps every recurrence on the gradient path (up to 20 in Huginn's sequence): checkpoint
         # each recurrence so activations fit (same values and gradients, one extra forward per recurrence)
         ckpt = self.f.get('full_backprop') and self.training and torch.is_grad_enabled() and self._checkpoint(k)
         for j in range(k):
             dsig = self._depth(n + j + 1)  # L96: the depth signal is an explicit argument (checkpoint recomputes)
             s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
-                 else self._recur(s, e, pos, segments, a, *dsig, **lk(n + j + 1)))
+                 else self._recur(s, e, pos, segments, a, *dsig, **lk(n + j + 1), **({'fb': fb} if fbk else {})))
+            if fbk and j + 1 < k:
+                with torch.no_grad():
+                    fb = self._out(s, e, pos, segments, a)
         self._exit_r = int(n + k)  # L186: the exit depth (the lens reads it; _out is never checkpointed)
         return self._out(s, e, pos, segments, a)
 
@@ -1590,6 +1596,16 @@ class DotPair(DotRecurrent):
             if not self.final_t or not self.coda:
                 raise ValueError('tout_lens needs T_out and a coda')
             self.tout_lens = ExitLens(config.d, int(f['tout_lens']))
+        if f.get('feedback'):
+            # L187 (user, 9 Dec: "an idea strong enough for A*"): prediction feedback - from recurrence 2 on, the loop T
+            # also reads the model's own draft readout of the previous recurrence, y_(t-1) = coda(T_out(s_(t-1), e))
+            # (stop-gradient, as diffusion self-conditioning): T(s, e, y) = norm_out(s + W n(e) + V n(y)), V zero init
+            # (the base model at every depth at init); r = 1 has no draft (unchanged)
+            if f.get('tout_lens') or f.get('highway') is not None or f.get('full_backprop') or not self.coda:
+                raise ValueError('feedback is defined alone, with truncated backprop and a coda')
+            self.fb_norm = RMSNorm(config.d)
+            self.fb_V = nn.Linear(config.d, config.d, bias=False)
+            nn.init.zeros_(self.fb_V.weight)
 
     def _swap_relu2(self, ff, d):
         from efficient_llm.dot_pool.model import MLP
@@ -1616,7 +1632,7 @@ class DotPair(DotRecurrent):
         a = super()._anchors(e)  # the mid translators' anchors too, once per forward (we / weraw)
         return a if a is None else a + tuple(t.anchor(e) for t in self._mids())
 
-    def _recur(self, s, e, pos, segments, a=None, dsig=None, loop=None):
+    def _recur(self, s, e, pos, segments, a=None, dsig=None, loop=None, fb=None):
         if loop is not None:  # L145: the recurrence index for the loop-modulated core FFNs (set inside: recompute-safe)
             for m in self.loop_mods:
                 m.loop = loop
@@ -1635,6 +1651,9 @@ class DotPair(DotRecurrent):
                 uh = uf / uf.norm(dim=-1, keepdim=True).clamp_min(1e-6)
                 s = (s.float() - (s.float() * uh).sum(-1, keepdim=True) * uh).to(s.dtype)
             h = self.translators[0](s, e, anchor=u)
+        elif fb is not None:  # L187: the previous recurrence's draft readout joins the loop T's anchor
+            base = self.translators[0].anchor(e) if a is None else a[0]
+            h = self.translators[0](s, e, anchor=base + self.fb_V(self.fb_norm(fb)).to(base.dtype))
         elif dsig is None:
             h = s if (loop == 1 and self.f.get('t_first') == 'skip') else self._tx(0, s, e, a)
         elif self.f['t_depth_pos'] == 'add':  # L96: norm_out(s + W n(e) + c(i)), c added to the loop T's anchor
