@@ -2028,6 +2028,17 @@ for _src in (f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2', f'{_O7}_mha
              f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt', f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt2x'):
     SPECS[_src.replace('_parsched_', '_parsched_szinit_')] = dict(SPECS[_src], dotrec=dict(SPECS[_src]['dotrec'], init='scaledzero'))
 
+# L194 (main tables): the closest prior, tilted Parcae (1, 6, 1) (no DOT part), at d1536 / d2048 in the current protocol
+# (LR bracketed around 2e-3: DOT-in-Parcae's d1536 optimum is 2.8e-3, Parcae's d768 one 1.4e-3); equal time: Parcae
+# runs 0.984 x DOT-in-Parcae's steps at d768 (64,640 / 65,664) -> d1536 64,768, d2048 40,832, d2048 2x 81,664
+_POT1 = SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2']
+_C15 = SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d1536_eqt']['config']
+_C20P = SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt']['config']
+for _lt, _lr in (('2e3', 2e-3), ('28e4', 2.8e-3)):
+    SPECS[f'parcae_off_p1c6c1_mu2_lr{_lt}_pbatch_p1q50_d1536_eqt'] = dict(_POT1, steps=64768, lr_scale=_lr / 6e-4, config=_C15)
+SPECS['parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt'] = dict(_POT1, steps=40832, lr_scale=2e-3 / 6e-4, config=_C20P)
+SPECS['parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt2x'] = dict(_POT1, steps=81664, lr_scale=2e-3 / 6e-4, config=_C20P)
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config
