@@ -2052,7 +2052,7 @@ for _tag, _extra, _steps in (('', {}, 56704), ('_p1q50', dict(depth_p1=.5), 5952
 # L198 (user, 10 Dec: novelty plan (b) - an anytime baseline): the authors' Ouro (official code, MHA, T = 4, per-step
 # losses with the entropy-regularised exit objective) with 8 shared layers at our d768 MHA 6 x 128 width, so T = 1 is the
 # same 8 layer passes as GPT8 / our r = 1. Three LRs around the f19 one; steps set from measured speed (below)
-for _lr, _tag in ((1.0, '10'), (.7, '07'), (1.4, '14')):
+for _lr, _tag in ((1.0, '10'), (.7, '07'), (1.4, '14'), (.5, '05'), (.35, '035')):  # L198b: .5 / .35 bracket the low edge
     SPECS[f'ouro_off_l8_t4_mha128_lr{_tag}'] = dict(SPECS['ouro_t4'], lr_scale=_lr, config=dict(d=768, heads=6, kv_heads=6, head_dim=128, ff=2048),
                                                    full=dict(SPECS['ouro_t4']['full'], kind='ouro_official', layers=8))
     # equal time with our DOT (1, 6, 1) tilted (72,960 steps): Ouro measured through the training path 20.0k vs 69.0k
@@ -2065,6 +2065,15 @@ _HG = SPECS['huginn_p2c4c2_r1_lr28']
 for _tag, _extra, _steps in (('', {}, 64000), ('_p1q50', dict(depth_p1=.5), 66816), ('_tout', dict(coda_t='we'), 62592),
                              ('_tout_p1q50', dict(coda_t='we', depth_p1=.5), 65920)):
     SPECS[f'huginn_p2c4c2_r1_lr28{_tag}_eqw3'] = dict(_HG, steps=_steps, full=dict(_HG['full'], **_extra))
+
+# L200 (novelty plan (a) at scale): Huginn (2, 4, 2) at d1536 (its config: GQA 24 x 64, kv 8, ff 4096; 206.1M; LR x1.0 =
+# its best at d1536 in L98c) with / without DOT's T_out and the tilt, equal time with GPT8 d1536 (9,452 s): Huginn's
+# B200 speed estimated from d768 (219k vs our DOT 248k tokens/s -> 0.883 x our d1536 128k = 113k) -> 65,152 steps,
+# T_out 64,512, tilted x1.04 67,712 / 67,072; checked against train seconds after the run
+_HG15 = SPECS['huginn_p2c4c2_r1_lr10_d1536']
+for _tag, _extra, _steps in (('', {}, 65152), ('_tout', dict(coda_t='we'), 64512), ('_p1q50', dict(depth_p1=.5), 67712),
+                             ('_tout_p1q50', dict(coda_t='we', depth_p1=.5), 67072)):
+    SPECS[f'huginn_p2c4c2_r1_lr10{_tag}_d1536_eqt'] = dict(_HG15, steps=_steps, full=dict(_HG15['full'], **_extra))
 
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
