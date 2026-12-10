@@ -2049,6 +2049,23 @@ for _tag, _extra, _steps in (('', {}, 56704), ('_p1q50', dict(depth_p1=.5), 5952
                              ('_tout_p1q50', dict(coda_t='we', depth_p1=.5), 59520)):
     SPECS[f'huginn_p2c4c2_r1_lr28{_tag}_eqw2'] = dict(_HG, steps=_steps, full=dict(_HG['full'], **_extra))
 
+# L198 (user, 10 Dec: novelty plan (b) - an anytime baseline): the authors' Ouro (official code, MHA, T = 4, per-step
+# losses with the entropy-regularised exit objective) with 8 shared layers at our d768 MHA 6 x 128 width, so T = 1 is the
+# same 8 layer passes as GPT8 / our r = 1. Three LRs around the f19 one; steps set from measured speed (below)
+for _lr, _tag in ((1.0, '10'), (.7, '07'), (1.4, '14')):
+    SPECS[f'ouro_off_l8_t4_mha128_lr{_tag}'] = dict(SPECS['ouro_t4'], lr_scale=_lr, config=dict(d=768, heads=6, kv_heads=6, head_dim=128, ff=2048),
+                                                   full=dict(SPECS['ouro_t4']['full'], kind='ouro_official', layers=8))
+    # equal time with our DOT (1, 6, 1) tilted (72,960 steps): Ouro measured through the training path 20.0k vs 69.0k
+    # tokens/s on the same idle GPU (it runs all T = 4 loops with gradients every step) -> 72,960 / 3.44 = 21,120 steps
+    SPECS[f'ouro_off_l8_t4_mha128_lr{_tag}_eqw2'] = dict(SPECS[f'ouro_off_l8_t4_mha128_lr{_tag}'], steps=21120)
+# L197b: Huginn at true equal time. The L196 step counts used a shared-GPU timing (1.258x); the B200 L197 runs measured
+# 218.9k / 228.4k / 214.0k / 225.3k tokens/s (base / tilt / T_out / both), so 4,794 s (our DOT tilted, GPT8) needs
+# 64,000 / 66,816 / 62,592 / 65,920 steps (the local A100 ratio 1.041 does not carry over to the B200)
+_HG = SPECS['huginn_p2c4c2_r1_lr28']
+for _tag, _extra, _steps in (('', {}, 64000), ('_p1q50', dict(depth_p1=.5), 66816), ('_tout', dict(coda_t='we'), 62592),
+                             ('_tout_p1q50', dict(coda_t='we', depth_p1=.5), 65920)):
+    SPECS[f'huginn_p2c4c2_r1_lr28{_tag}_eqw3'] = dict(_HG, steps=_steps, full=dict(_HG['full'], **_extra))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config
