@@ -2095,6 +2095,127 @@ SPECS['parcae_dotcomb_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2'] = dict(_P1T, steps=6
 _OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
 SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tdecay_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], t_decay=True))
 
+# L202 (user, 11 Dec: "measure whatever is not measured yet"; reframe = one architecture that is both a better dense model
+# and an anytime looped model): d768 unless named, steps from the cost model (GPT12 / GPT8 = 1.31 -> head ~4.9 layer units;
+# GPT16 / GPT8 = 1.62; ours dense (1, 6, 1) 78,336 -> (1, 10, 1) 59,776, (1, 14, 1) 48,320; tilted / dense 0.931)
+#   * compute-equivalence: GPT8 d768 at 2x tokens (LR 4e-3 = the 1x optimum, and 2.8e-3)
+#   * the pair on a plain stack: our dense (1, 6, 1) without T_out (GPT8 + the entry T only)
+#   * equal-token tax: our dense (1, 6, 1) at the tilted model's 72,960 steps
+#   * scale: our dense (1, 6, 1) at d2048 (szinit, 2e-3, 46,336 x 78,336 / 72,960 -> 49,728)
+#   * depth: our dense (1, 10, 1) vs GPT12, the tilted (1, 10, 1), our dense (1, 14, 1) vs GPT16 (new, LR 2e-3 / 1.4e-3)
+_OD = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_parsched_eqw2']
+SPECS['parcae_gpt8_lr4e3_eqt2x'] = dict(SPECS['parcae_gpt8_lr4e3_eqt'], steps=152576)
+SPECS['parcae_gpt8_lr28e4_eqt2x'] = dict(SPECS['parcae_gpt8_lr28e4_eqt'], steps=152576)
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_parsched_notout_eqw2'] = dict(_OD, dotrec=dict(_OD['dotrec'], final_t=False))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_parsched_eqtok'] = dict(_OD, steps=72960)
+_ODD = SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_szinit_d2048_eqt']
+SPECS[f'{_O7}_mha128_muon_lr2e3_p1q100_p1c6c1_parsched_szinit_d2048_eqt'] = dict(_ODD, steps=49728,
+                                                                                 dotrec=dict(_ODD['dotrec'], depth_p1=1.0))
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _lr, _lt in ((1.4e-3, '14e4'), (1e-3, '1e3')):
+    for _c, _st in ((10, 59776), (14, 48320)):
+        SPECS[f'{_O7}_mha128_muon_lr{_lt}_p1q100_p1c{_c}c1_parsched_eqw2'] = dict(
+            _OD, steps=_st, lr_scale=_lr / 6e-4, dotrec=dict(_OD['dotrec'], core_layers=_c))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c10c1_parsched_eqw2'] = dict(_OPS, steps=55616,
+                                                                      dotrec=dict(_OPS['dotrec'], core_layers=10))
+for _lr, _lt in ((2e-3, '2e3'), (1.4e-3, '14e4')):
+    SPECS[f'parcae_gpt16_lr{_lt}_eqt'] = dict(SPECS['parcae_gpt8_lr4e3_4x'], blocks=16, lr_scale=_lr / 6e-4, steps=47104,
+                                             full=dict(SPECS['parcae_gpt8_lr4e3_4x']['full'], layers=16))
+
+# L203 (user, 11 Dec: "RMSNorm -> Partial RMSNorm, a different partial at each loop?"): the loop T's output norm only
+# (T_out and the block norms unchanged), our DOT (1, 6, 1) tilted + Parcae schedule, d768, 72,960 steps: the RMS from a
+# fixed 1/8 of the channels (isolates the partial estimate); from a 1/8 block that moves with the loop (the user's idea);
+# from a half that alternates with the loop
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _tag, _fr, _rot in (('prms8', 0.125, False), ('prms8rot', 0.125, True), ('prms2rot', 0.5, True)):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], prms=_fr,
+                                                                                               prms_rot=_rot))
+
+# L204 (user, 11 Dec: "add the variants in the core layers too, not only in T"): the two pre-norms of each of the 6 shared
+# core blocks as partial RMSNorms (1/8 of the channels; prelude, coda, QK-norm and T_out unchanged): fixed first block;
+# the block moving with the loop; moving with layer and loop; and the loop-moving block in both the loop T and the core
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _tag, _extra in (('cprms8', dict(cprms=0.125)), ('cprms8rot', dict(cprms=0.125, cprms_rot='loop')),
+                     ('cprms8lrot', dict(cprms=0.125, cprms_rot='layer')),
+                     ('aprms8rot', dict(prms=0.125, prms_rot=True, cprms=0.125, cprms_rot='loop'))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], **_extra))
+
+# L205 (user, 11 Dec: "add the remaining variants of cprms and aprms"): the rest of the grid, same base and steps as L204
+#   core (cprms): fraction 1/2 (fixed, loop, layer+loop), 1/4 (loop, layer+loop), 1/16 (loop), and 1/8 with a different
+#   block per norm that stays the same in every loop (layerfix); layer+loop at 1/2 and 1/4 with loop stride 1 (the default
+#   stride 12 is 0 mod 2 and mod 4)
+#   loop T + core (aprms): 1/8 fixed, 1/8 (T by loop, core by layer+loop), 1/2 by loop, 1/4 by loop
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _tag, _extra in (('cprms2', dict(cprms=0.5)), ('cprms2rot', dict(cprms=0.5, cprms_rot='loop')),
+                     ('cprms2lrot', dict(cprms=0.5, cprms_rot='layer', cprms_stride=1)),
+                     ('cprms4rot', dict(cprms=0.25, cprms_rot='loop')),
+                     ('cprms4lrot', dict(cprms=0.25, cprms_rot='layer', cprms_stride=1)),
+                     ('cprms16rot', dict(cprms=0.0625, cprms_rot='loop')),
+                     ('cprms8lfix', dict(cprms=0.125, cprms_rot='layerfix')),
+                     ('aprms8', dict(prms=0.125, cprms=0.125)),
+                     ('aprms8lrot', dict(prms=0.125, prms_rot=True, cprms=0.125, cprms_rot='layer')),
+                     ('aprms2rot', dict(prms=0.5, prms_rot=True, cprms=0.5, cprms_rot='loop')),
+                     ('aprms4rot', dict(prms=0.25, prms_rot=True, cprms=0.25, cprms_rot='loop'))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], **_extra))
+
+# L206 (user, 11 Dec: "keep the main parameters but change factors such as pre-norm -> post-norm in the core between
+# loops"): no new parameter, the same weights arranged differently, our DOT (1, 6, 1) tilted + Parcae schedule, d768:
+#   cpost     post-norm core in every loop (the structure control)
+#   cprepost  loop 1 pre-norm, loops >= 2 post-norm          cpostpre  loop 1 post-norm, loops >= 2 pre-norm
+#   corderalt even loops run MLP before attention             crevalt   even loops run the 6 core blocks in reverse order
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _tag, _extra in (('cpost', dict(core_norm='post')), ('cprepost', dict(core_norm='prepost')),
+                     ('cpostpre', dict(core_norm='postpre')), ('corderalt', dict(core_order_alt=True)),
+                     ('crevalt', dict(core_rev_alt=True))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], **_extra))
+
+# L207 (user, 11 Dec: "post-norm may need a warm-up, or train post-norm at loop 1, then pre-norm at loop 1, then stack";
+# "crevalt - did we try it with a warm-up?"): same base and steps as L206
+#   *_wu2k   2,000-step linear warm-up (2.7%) + Parcae's 50% cool-down: cpost, cprepost, cpostpre, and the base (control)
+#   *_cur    curriculum: 10% of the steps at r = 1 with the post-norm core, 10% at r = 1 pre-norm, then the tilted sampler
+#            with the arm's own arrangement (with the 2,000-step warm-up): cprepost, cpostpre
+#   crevalt_cur / base_cur: 20% at r = 1, then the tilted sampler (stack later; Parcae's schedule)
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+_WU = dict(sched='warm_cool50', warmup=2000)
+_CUR = ((0.1, True, 'post'), (0.1, True, 'pre'), (0.8, False, None))
+_STACK = ((0.2, True, None), (0.8, False, None))
+for _tag, _extra in (('cpost_wu2k', dict(core_norm='post', **_WU)), ('cprepost_wu2k', dict(core_norm='prepost', **_WU)),
+                     ('cpostpre_wu2k', dict(core_norm='postpre', **_WU)), ('base_wu2k', dict(_WU)),
+                     ('cprepost_cur', dict(core_norm='prepost', cur=_CUR, **_WU)),
+                     ('cpostpre_cur', dict(core_norm='postpre', cur=_CUR, **_WU)),
+                     ('crevalt_cur', dict(core_rev_alt=True, cur=_STACK)), ('base_cur', dict(cur=_STACK))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], **_extra))
+
+# L208 (user, 11 Dec: "I asked to use the order-robust DOT sandwich for the looped model, a different order in each
+# loop"): the L142 idea (old recipe: no gain over a fixed-order sandwich loop) in the current recipe - our DOT (1, 6, 1)
+# tilted + Parcae schedule, d768, with one shared sandwich T (receiver codes, W = 0 and codes = 0 at init) before core
+# blocks 2..6 of every loop. sand_fixed: canonical order in every loop (the control); sand_rev: even loops reversed;
+# sand_rand: a fixed random permutation per loop index (loop 1 canonical); sand_rand_warm: first 20% of the steps at
+# r = 1 with a random core order per step (the order-robust sandwich phase), then sand_rand
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _tag, _extra in (('sand_fixed', dict(sand=True)), ('sand_rev', dict(sand=True, sand_order='rev')),
+                     ('sand_rand', dict(sand=True, sand_order='rand')),
+                     ('sand_rand_warm', dict(sand=True, sand_order='rand', sand_warm=0.2))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], **_extra))
+
+# L209 (user, 11 Dec: "see what can be improved or which variants of this approach to try"): variants of the L208
+# sandwich loop, same base and steps: milder orders (cyc: loop r starts at block r - 1; pairswap: even loops swap
+# neighbours); sandwich T without its output norm (rand order); the sandwich T reusing the loop T's anchor W n(e) (no W of
+# its own, codes only; rand order); a longer order-robust phase (50% at r = 1 with random orders, as the old sandwich's
+# phase A); a fresh random order per training step at loops >= 2 (evaluated with the fixed per-loop permutations)
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _tag, _extra in (('sand_cyc', dict(sand=True, sand_order='cyc')), ('sand_pairswap', dict(sand=True, sand_order='pairswap')),
+                     ('sand_rand_nonorm', dict(sand=True, sand_order='rand', sand_norm=False)),
+                     ('sand_rand_share', dict(sand=True, sand_order='rand', sand_share=True)),
+                     ('sand_rand_warm50', dict(sand=True, sand_order='rand', sand_warm=0.5)),
+                     ('sand_randtrain', dict(sand=True, sand_order='randtrain'))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], **_extra))
+
+# L210 (L201: a scalar long skip from the prelude to the exit already gives most of T_out's gain - Parcae -0.013 vs T_out
+# -0.016/-0.019, Huginn -0.031 vs -0.026): the rung between the scalar and the matrix, a per-channel lambda (ones at init)
+SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_exvskip_eqw2'] = dict(_POT1, full=dict(_POT1['full'], exit='vskip'))
+SPECS['huginn_p2c4c2_r1_lr28_vskip_eqw3'] = dict(_HG, steps=64000, full=dict(_HG['full'], coda_t='vskip'))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config

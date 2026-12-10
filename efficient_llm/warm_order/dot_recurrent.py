@@ -659,6 +659,52 @@ class TMLPStack(nn.Module):
         return self.down_proj(x)
 
 
+class PartialRMSNorm(RMSNorm):
+    """L203 (user, 11 Dec: "RMSNorm -> Partial RMSNorm, a different partial at each loop?"): pRMSNorm (Zhang & Sennrich,
+    2019) - the RMS is estimated from one block of k = frac * d channels and divides all d channels (same learned gain,
+    no new parameter). rot: the block moves with the recurrence index, block (loop - 1) mod (d / k); otherwise (or with
+    no index) the first block. The owner sets .loop before each call."""
+
+    def __init__(self, d, frac, rot, offset=0, stride=1):
+        super().__init__(d)
+        self.k = int(round(d * float(frac)))
+        if self.k < 1 or d % self.k:
+            raise ValueError('frac must split d into equal blocks')
+        self.nb, self.rot, self.loop = d // self.k, bool(rot), None
+        # L204: core norms rotating with layer and loop: block ((loop - 1) * stride + offset) mod nb
+        self.offset, self.stride = int(offset), int(stride)
+
+    def forward(self, x):
+        b = ((int(self.loop) - 1) * self.stride + self.offset) % self.nb if (self.rot and self.loop is not None) else 0
+        xs = x[..., b * self.k:(b + 1) * self.k].float()
+        return self.weight * (x.float() * torch.rsqrt(xs.square().mean(-1, keepdim=True) + 1e-6)).to(x.dtype)
+
+
+class SandT(nn.Module):
+    """L208 (user, 11 Dec: "use the order-robust DOT sandwich for the looped model, a different order in each loop"): the
+    sandwich translator in the current recipe - one shared T at every boundary inside the core,
+    T(h, e, j) = norm_out(h + W n(e) + c_j), c_j a learned code of the receiving core block j (the sandwich's receiver
+    ID), W and the codes zero at init (so T = norm_out(h) at init)."""
+
+    def __init__(self, d, n_core, norm=True, own_w=True):
+        super().__init__()
+        # L209: norm=False drops norm_out (h + u + c_j); own_w=False reuses the loop T's anchor W n(e) (no W of its own)
+        self.norm_out = RMSNorm(d) if norm else None
+        if own_w:
+            self.norm_e = RMSNorm(d)
+            self.W = nn.Linear(d, d, bias=False)
+            nn.init.zeros_(self.W.weight)
+        self.own_w = bool(own_w)
+        self.code = nn.Parameter(torch.zeros(n_core, d))
+
+    def anchor(self, e):
+        return self.W(self.norm_e(e))
+
+    def forward(self, h, u, j):  # u = the anchor, computed once per forward
+        h = h + u + self.code[j].to(h.dtype)
+        return self.norm_out(h) if self.norm_out is not None else h
+
+
 class ExitLens(nn.Module):
     """L186: the low-rank depth-exit correction of T_out (state and anchor branches); B and dgamma zero-initialised."""
 
@@ -870,7 +916,10 @@ class DotRecurrent(EmbeddingAnchor):
             if f.get('sched') == 'parcae':  # L179: Parcae's schedule too (no warm-up, constant, 50% linear cool-down to 0)
                 self.lr = self._parcae_lr
             elif f.get('sched') == 'warm_cool50':  # L185: separate the two changes - our 128-step warm-up + Parcae's 50%
-                self.lr = self._warm_cool50_lr     # cool-down
+                # cool-down; L207: f['warmup'] sets the warm-up length (128 by default)
+                wu = int(f.get('warmup', 128))
+                self.lr = self._warm_cool50_lr if wu == 128 else (
+                    lambda step, total, peak: DotRecurrent._warm_cool50_lr(step, total, peak, warmup=wu))
             elif f.get('sched') is not None:
                 raise ValueError('sched is parcae, warm_cool50 or unset')
         elif f.get('optim') is not None:
@@ -985,7 +1034,10 @@ class DotRecurrent(EmbeddingAnchor):
                if torch.is_autocast_enabled(dt) else nullcontext())
         lk = ((lambda i: dict(loop=i)) if (getattr(self, 'loop_mods', None) or getattr(self, 'loop_layers', None)
                                             or self.f.get('t_first') or self.f.get('highway') is not None
-                                            or self.f.get('multires'))
+                                            or self.f.get('multires') or self.f.get('prms') is not None
+                                            or self.f.get('cprms') is not None or self.f.get('core_norm')
+                                            or self.f.get('core_order_alt') or self.f.get('core_rev_alt')
+                                            or self.f.get('sand'))
               else (lambda i: {}))  # L145 / L155 / L164: loop index
         fbk, fb = bool(self.f.get('feedback')), None
         with torch.no_grad(), amp:
@@ -1114,6 +1166,22 @@ class DotRecurrent(EmbeddingAnchor):
             g = torch.Generator().manual_seed(271828 + int(step))
             if float(torch.rand(1, generator=g)) < float(p1):
                 n, k = 0, 1
+        self._mode_override = self._order_override = None
+        self._step_now = int(step)
+        sw = self.f.get('sand_warm')
+        if sw and step < float(sw) * int(total):  # L208: the order-robust phase - r = 1, a random core order per step
+            n, k = 0, 1
+            self._order_override = torch.randperm(2 + len(self.core_extra),
+                                                  generator=torch.Generator().manual_seed(314159 + int(step))).tolist()
+        if self.f.get('cur'):  # L207: a training curriculum - phases (fraction of the steps, force r = 1, core arrangement)
+            t, acc = step / max(int(total), 1), 0.
+            for frac, r1, mode in self.f['cur']:
+                acc += float(frac)
+                if t < acc:
+                    if r1:
+                        n, k = 0, 1
+                    self._mode_override = mode
+                    break
         if self.f.get('distill'):  # L97: a tap at a uniform j in [1, r - 1] (seeded by the step); r = 1 is plain
             r = int(n + k)
             if not self.f.get('full_backprop'):
@@ -1144,6 +1212,7 @@ class DotRecurrent(EmbeddingAnchor):
             return loss
         finally:
             self.train_steps = None
+            self._mode_override = self._order_override = None
 
     def eval_variants(self):
         r = sorted({1, 2, 3, 4, 6, 8, 16, 32, 2 * self.mean_recurrence} - {self.mean_recurrence})
@@ -1623,6 +1692,42 @@ class DotPair(DotRecurrent):
             self.fb_norm = RMSNorm(config.d)
             self.fb_V = nn.Linear(config.d, config.d, bias=False)
             nn.init.zeros_(self.fb_V.weight)
+        if f.get('prms') is not None:  # L203: the loop T's output norm as a partial RMSNorm (gain kept: ones at init)
+            if f.get('layout') != 'pair' or f.get('t_form') != 'we' or f.get('t_decay'):
+                raise ValueError('prms is defined for the loop T of the pair layout (we form)')
+            t0 = self.translators[0]
+            pn = PartialRMSNorm(config.d, f['prms'], f.get('prms_rot'))
+            pn.weight.data.copy_(t0.norm_out.weight.data)
+            t0.norm_out = pn
+        self.sand = None
+        if f.get('sand'):  # L208: the shared sandwich T between the core blocks (built last: the base tensors keep their init)
+            if f.get('layout') != 'pair' or getattr(self, 'loop_layers', None) or self.t_mid is not None \
+                    or f.get('sand_order', 'fixed') not in ('fixed', 'rev', 'rand', 'cyc', 'pairswap', 'randtrain'):
+                raise ValueError('sand is defined on the shared core of the pair layout; sand_order fixed / rev / rand / '
+                                 'cyc / pairswap / randtrain')
+            if f.get('sand_share') and f.get('t_form') != 'we':
+                raise ValueError('sand_share reuses the we loop T anchor')
+            self.sand = SandT(config.d, 2 + len(self.core_extra), norm=f.get('sand_norm', True),
+                              own_w=not f.get('sand_share'))
+        self._cpn = []
+        if f.get('cprms') is not None:
+            # L204 (user, 11 Dec: "variants in the core layers too, not only in T"): the two pre-norms of every shared core
+            # block as partial RMSNorms; cprms_rot None = the first block always, 'loop' = the block moves with the loop
+            # (the same block in every core layer), 'layer' = it moves with the layer and the loop
+            # L205: 'layerfix' = a different block per norm, the same in every loop (stride 0); cprms_stride overrides
+            # the layer mode's loop stride (2 * #core norms by default; 1 for fractions where that stride is 0 mod nb)
+            rot = f.get('cprms_rot')
+            if rot not in (None, 'loop', 'layer', 'layerfix') or f.get('layout') != 'pair' or getattr(self, 'loop_layers', None):
+                raise ValueError('cprms_rot is None / loop / layer / layerfix, on the shared core of the pair layout')
+            core = [self.blocks[1], self.blocks[2], *self.core_extra]
+            stride = {'layer': int(f.get('cprms_stride', 2 * len(core))), 'layerfix': 0}.get(rot, 1)
+            for i, blk in enumerate(core):
+                for j, name in enumerate(('input_layernorm', 'post_attention_layernorm')):
+                    pn = PartialRMSNorm(config.d, f['cprms'], rot is not None,
+                                        offset=2 * i + j if rot in ('layer', 'layerfix') else 0, stride=stride)
+                    pn.weight.data.copy_(getattr(blk, name).weight.data)
+                    setattr(blk, name, pn)
+                    self._cpn.append(pn)
 
     def _swap_relu2(self, ff, d):
         from efficient_llm.dot_pool.model import MLP
@@ -1647,12 +1752,20 @@ class DotPair(DotRecurrent):
 
     def _anchors(self, e):
         a = super()._anchors(e)  # the mid translators' anchors too, once per forward (we / weraw)
-        return a if a is None else a + tuple(t.anchor(e) for t in self._mids())
+        if a is not None:
+            a = a + tuple(t.anchor(e) for t in self._mids())
+            if getattr(self, 'sand', None) is not None and self.sand.own_w:  # L208: the sandwich T's anchor, last
+                a = a + (self.sand.anchor(e),)
+        return a
 
     def _recur(self, s, e, pos, segments, a=None, dsig=None, loop=None, fb=None):
         if loop is not None:  # L145: the recurrence index for the loop-modulated core FFNs (set inside: recompute-safe)
             for m in self.loop_mods:
                 m.loop = loop
+        if self.f.get('prms') is not None:  # L203: the partial norm's block follows the recurrence index
+            self.translators[0].norm_out.loop = loop
+        for pn in self._cpn:  # L204: the core's partial norms too
+            pn.loop = loop
         if self.f.get('t_proj') or (dsig is not None and self.f['t_depth_pos'] == 'rot'):
             # L114: the loop T's injection u = W n(e), optionally rotated by the recurrence index (RoPE-style, channel
             # pairs (2j, 2j + 1) by angle (i - 1) theta_j; |u| is unchanged), and optionally a projection injection:
@@ -1687,11 +1800,29 @@ class DotPair(DotRecurrent):
             r, ls = max(int(loop or 1), 1), self.loop_layers
             j = min(r, ls['sets']) - 1 if ls['wrap'] == 'clamp' else (r - 1) % ls['sets']
             core_blocks = self._layer_sets[j]
+        cn, odd = self.f.get('core_norm'), int(loop or 1) % 2 == 1
+        if self.f.get('core_rev_alt') and not odd:  # L206: even loops run the shared core blocks in reverse order
+            core_blocks = tuple(core_blocks)[::-1]
+        mode = ('post' if cn == 'post' or (cn == 'prepost' and int(loop or 1) >= 2) or (cn == 'postpre' and int(loop or 1) == 1)
+                else 'pre')
+        mode = getattr(self, '_mode_override', None) or mode  # L207: a curriculum phase fixes the arrangement
+        swap = bool(self.f.get('core_order_alt')) and not odd
+        if self.sand is not None:  # L208: the sandwich core - the loop's block order, the shared T before blocks 2..n
+            if self.f.get('sand_share'):  # L209: the loop T's own anchor W n(e)
+                u = a[0] if a is not None else self.translators[0].anchor(e)
+            else:
+                u = a[-1] if a is not None else self.sand.anchor(e)
+            order = self._sand_order(loop, len(core_blocks))
+            for p_, j in enumerate(order):
+                if p_ > 0:
+                    h = self.sand(h, u, j)
+                h = core_blocks[j](h, pos, segments)
+            core_blocks = ()
         for i, block in enumerate(core_blocks):
             if i in mids:
                 j = mids[i]
                 h = self._mids()[j](h, e, anchor=None if a is None else a[len(self.translators) + j])
-            h = block(h, pos, segments)
+            h = block(h, pos, segments) if mode == 'pre' and not swap else self._core_step(block, h, pos, segments, mode, swap)
         if self.f.get('highway') is not None and loop is not None and loop >= 2:  # L186: u_t = u_(t-1) + alpha_t Delta_t
             g = (torch.sigmoid(h_in.float() @ self.hw_w.float() + self.hw_beta.float()).unsqueeze(-1)
                  if self.f['highway'] == 'tokgate' else torch.sigmoid(self.hw_beta.float()))
@@ -1717,6 +1848,40 @@ class DotPair(DotRecurrent):
         idx = (torch.arange(n, device=h.device) + 1) // k - 1
         up = (oc - hc)[:, idx.clamp_min(0)] * (idx >= 0).to(h.dtype)[None, :, None]
         return up
+
+    def _sand_order(self, loop, n):
+        """L208: the core block order of a loop - a training override (the order-robust phase), else loop 1 canonical and
+        later loops 'rev' (even loops reversed) or 'rand' (a fixed random permutation per loop index)."""
+        if getattr(self, '_order_override', None) is not None:
+            return self._order_override
+        r, how = int(loop or 1), self.f.get('sand_order', 'fixed')
+        if how == 'fixed' or r == 1:
+            return list(range(n))
+        if how == 'rev':
+            return list(range(n))[::-1] if r % 2 == 0 else list(range(n))
+        if how == 'cyc':  # L209: loop r starts at block (r - 1) mod n (one new adjacency, n-1 -> 0)
+            return [(i + r - 1) % n for i in range(n)]
+        if how == 'pairswap':  # L209: even loops swap neighbouring blocks (1, 0, 3, 2, 5, 4)
+            return [i ^ 1 if i ^ 1 < n else i for i in range(n)] if r % 2 == 0 else list(range(n))
+        if how == 'randtrain' and self.training:  # L209: a fresh random order per training step and loop
+            return torch.randperm(n, generator=torch.Generator().manual_seed(
+                90001 + 7919 * int(getattr(self, '_step_now', 0)) + r)).tolist()
+        return torch.randperm(n, generator=torch.Generator().manual_seed(20261211 + r)).tolist()
+
+    @staticmethod
+    def _core_step(block, h, pos, segments, mode, swap):
+        """L206 (user, 11 Dec: "keep the main parameters but change factors such as pre-norm -> post-norm in the core
+        between loops"): the same block weights and norms in another arrangement. post: h = n1(h + Attn(h)), then
+        h = n2(h + MLP(h)) (input_layernorm / post_attention_layernorm reused as the post-norms); swap: the MLP sub-layer
+        before the attention sub-layer (each with its own pre-norm, or post-norm in post mode)."""
+        n1, n2 = block.input_layernorm, block.post_attention_layernorm
+
+        def attn(x):
+            return n1(x + block.self_attn(x, pos, segments)) if mode == 'post' else x + block.self_attn(n1(x), pos, segments)
+
+        def mlp(x):
+            return n2(x + block.mlp(x)) if mode == 'post' else x + block.mlp(n2(x))
+        return attn(mlp(h)) if swap else mlp(attn(h))
 
     def _recur_delta(self, s, e, d, pos, segments):
         return self.blocks[2](self.blocks[1](self.translators[0](s, e, delta=d), pos, segments), pos, segments)

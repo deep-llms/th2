@@ -105,10 +105,10 @@ class ParcaeOfficialLM(_Base):
         # of the prelude output). Built after the authors' model, inside transformer so their optimiser grouping sees them
         ex = f.get('exit')
         if ex is not None:
-            if ex not in ('identity', 'skip', 'tout', 'tout_nonorm', 'tout_x0'):
+            if ex not in ('identity', 'skip', 'vskip', 'tout', 'tout_nonorm', 'tout_x0'):
                 raise ValueError(f'exit {ex}')
-            if ex == 'skip':
-                self.parcae.transformer['exit_skip'] = _Scalar(1.)
+            if ex in ('skip', 'vskip'):  # L210: vskip = a per-channel lambda (ones at init)
+                self.parcae.transformer['exit_skip'] = _Scalar(1., cfg.n_embd if ex == 'vskip' else 1)
             else:  # C is unused: drop it (no parameter without a gradient in the optimiser)
                 del self.parcae.transformer['C']
                 if ex != 'identity':
@@ -182,7 +182,7 @@ class ParcaeOfficialLM(_Base):
             return t.C(h)  # Parcae: C h_T
         if ex == 'identity':
             return h
-        if ex == 'skip':
+        if ex in ('skip', 'vskip'):
             return t.C(h) + t['exit_skip'].w.to(h.dtype) * e
         if ex == 'tout_nonorm':
             return h + t['exit_t'].W(t['exit_t'].norm_e(e))
@@ -331,9 +331,9 @@ class ParcaeGPTOfficialLM(ParcaeOfficialLM):
 class _Scalar(torch.nn.Module):
     """One learned scalar (a 1-element vector: AdamW in the authors' grouping)."""
 
-    def __init__(self, value):
+    def __init__(self, value, n=1):
         super().__init__()
-        self.w = torch.nn.Parameter(torch.full((1,), float(value)))
+        self.w = torch.nn.Parameter(torch.full((int(n),), float(value)))
 
 
 class ResidMix(torch.nn.Module):

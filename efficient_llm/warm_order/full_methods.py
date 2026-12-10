@@ -220,8 +220,8 @@ class HuginnLM(_Base):
         # L49 analysis (not part of the published method): DOT's readout translator T(s, e) = norm(s + W [n(s), n(e)])
         # in place of ln_f before the coda; built after reset_parameters so every Huginn tensor keeps its init
         self.coda_t = self.coda_skip = None
-        if f.get('coda_t') == 'skip':  # L201: a learned scalar long skip, ln_f(s) + lambda e (lambda = 1 at init)
-            self.coda_skip = nn.Parameter(torch.ones(1))
+        if f.get('coda_t') in ('skip', 'vskip'):  # L201: a learned scalar long skip, ln_f(s) + lambda e (lambda = 1 at
+            self.coda_skip = nn.Parameter(torch.ones(c.d if f['coda_t'] == 'vskip' else 1))  # init); L210 vskip: per channel
         elif f.get('coda_t'):
             from .dot_recurrent import Translator
             # L196: coda_t='we' is DOT's T_out exactly, norm_out(s + W n(e)) (True: the L49 full form W [n(s), n(e)]);
