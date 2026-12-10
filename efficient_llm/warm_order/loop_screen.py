@@ -2036,8 +2036,18 @@ _C15 = SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d1536_eqt']['config']
 _C20P = SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt']['config']
 for _lt, _lr in (('2e3', 2e-3), ('28e4', 2.8e-3)):
     SPECS[f'parcae_off_p1c6c1_mu2_lr{_lt}_pbatch_p1q50_d1536_eqt'] = dict(_POT1, steps=64768, lr_scale=_lr / 6e-4, config=_C15)
+SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_d1536_eqt'] = dict(_POT1, steps=64768, lr_scale=1.4e-3 / 6e-4, config=_C15)  # L197
 SPECS['parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt'] = dict(_POT1, steps=40832, lr_scale=2e-3 / 6e-4, config=_C20P)
 SPECS['parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt2x'] = dict(_POT1, steps=81664, lr_scale=2e-3 / 6e-4, config=_C20P)
+
+# L196 (user, 10 Dec: raise the novelty - show the two fixes are general): Huginn (2, 4, 2) (its blocks, adapter, random
+# s0, optimizer and schedule; mean recurrence 1 + backprop 1, LR x2.8 as before) with DOT's T_out ('we' form) and / or our
+# r = 1 tilt. Equal time with our DOT (2, 4, 2) eqw (71,424 steps, 4,807 s): Huginn measured 1.258x slower per step
+# (546.8 vs 687.8 ms, same GPU) -> 56,704 steps; tilted x1.05 -> 59,520; checked against train seconds after the run
+_HG = SPECS['huginn_p2c4c2_r1_lr28']
+for _tag, _extra, _steps in (('', {}, 56704), ('_p1q50', dict(depth_p1=.5), 59520), ('_tout', dict(coda_t='we'), 56704),
+                             ('_tout_p1q50', dict(coda_t='we', depth_p1=.5), 59520)):
+    SPECS[f'huginn_p2c4c2_r1_lr28{_tag}_eqw2'] = dict(_HG, steps=_steps, full=dict(_HG['full'], **_extra))
 
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""

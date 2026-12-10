@@ -222,7 +222,8 @@ class HuginnLM(_Base):
         self.coda_t = None
         if f.get('coda_t'):
             from .dot_recurrent import Translator
-            self.coda_t = Translator(c.d, 0, True, True, linear=True)
+            # L196: coda_t='we' is DOT's T_out exactly, norm_out(s + W n(e)) (True: the L49 full form W [n(s), n(e)])
+            self.coda_t = Translator(c.d, 0, True, True, linear=True, form='we' if f['coda_t'] == 'we' else None)
             nn.init.normal_(self.coda_t.mlp.weight, std=.02)
         # L70 analysis (not part of the published method): DOT's loop-boundary translator in place of Huginn's adapter,
         # s = T(s, e) before the core each recurrence; 'we' = norm_out(s + W n(e)), 'full' = norm_out(s + W [n(s), n(e)]).
@@ -279,7 +280,14 @@ class HuginnLM(_Base):
             tn(block.mlp.proj.weight, out)
 
     def sample_steps(self, step):
-        """GH 'poisson-lognormal-filling', one draw per optimizer step (lockstep), CPU generator 514229 + step."""
+        """GH 'poisson-lognormal-filling', one draw per optimizer step (lockstep), CPU generator 514229 + step.
+        L196: with depth_p1 (our r = 1 tilt) the step trains at (n, k) = (0, 1) with probability p1 (seeded by the step,
+        as DotPair / ParcaeOfficialLM)."""
+        p1 = self.f.get('depth_p1')
+        if p1:
+            g1 = torch.Generator().manual_seed(271828 + int(step))
+            if float(torch.rand(1, generator=g1)) < float(p1):
+                return 0, 1
         t, s = max(self.mean_recurrence - self.backprop, 0), self.backprop
         g = torch.Generator(device='cpu')
         g.manual_seed((514229 + step) % (2 ** 31 - 1))
