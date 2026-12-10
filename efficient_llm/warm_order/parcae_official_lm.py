@@ -98,6 +98,21 @@ class ParcaeOfficialLM(_Base):
         # evaluation is reproducible and CPU / device see the same h0 (as the Huginn wrapper does); training keeps the
         # authors' own draw. An instance attribute, so their file is unchanged.
         object.__setattr__(self.parcae, 'initialize_state', self._initial_state)
+        # L201 (user, 10 Dec: compare T_out with the earlier ways of doing the same job, on the same base): the exit to the
+        # coda on plain Parcae - 'identity' (C = I), 'skip' (C h + lambda e, a learned scalar long skip from the prelude
+        # as modded-nanogpt's U-Net skips / DenseFormer, lambda = 1 at init), 'tout' (DOT's T_out in C's place),
+        # 'tout_nonorm' (C's place: h + W' n(e), no output norm), 'tout_x0' (T_out reading the token embedding instead
+        # of the prelude output). Built after the authors' model, inside transformer so their optimiser grouping sees them
+        ex = f.get('exit')
+        if ex is not None:
+            if ex not in ('identity', 'skip', 'tout', 'tout_nonorm', 'tout_x0'):
+                raise ValueError(f'exit {ex}')
+            if ex == 'skip':
+                self.parcae.transformer['exit_skip'] = _Scalar(1.)
+            else:  # C is unused: drop it (no parameter without a gradient in the optimiser)
+                del self.parcae.transformer['C']
+                if ex != 'identity':
+                    self.parcae.transformer['exit_t'] = DotOut(cfg)
 
     def _initial_state(self, input_embeds):
         m = self.parcae
@@ -126,6 +141,7 @@ class ParcaeOfficialLM(_Base):
         h = m.transformer.wte(x)
         if m.emb_scale != 1:
             h = h * m.emb_scale
+        self._x0 = h  # L201: the token embedding, for exit = 'tout_x0'
         m._current_input_ids = x
         for i, block in enumerate(m.transformer.prelude):
             ve = m.value_embeds[str(i)](x) if str(i) in m.value_embeds else None
@@ -160,7 +176,17 @@ class ParcaeOfficialLM(_Base):
         return None  # the authors' per-sequence sampler
 
     def _pre_coda(self, h, e):
-        return self.parcae.transformer.C(h)  # Parcae: C h_T
+        ex = self.f.get('exit')
+        t = self.parcae.transformer
+        if ex is None:
+            return t.C(h)  # Parcae: C h_T
+        if ex == 'identity':
+            return h
+        if ex == 'skip':
+            return t.C(h) + t['exit_skip'].w.to(h.dtype) * e
+        if ex == 'tout_nonorm':
+            return h + t['exit_t'].W(t['exit_t'].norm_e(e))
+        return t['exit_t'](h, self._x0 if ex == 'tout_x0' else e)
 
     def readout_hidden(self, h):
         return h * self.parcae.config.init.logit_scale  # 1.0 under the released scaled-zero init
@@ -300,6 +326,14 @@ class ParcaeGPTOfficialLM(ParcaeOfficialLM):
 
     def applications(self):
         return self.f['layers']
+
+
+class _Scalar(torch.nn.Module):
+    """One learned scalar (a 1-element vector: AdamW in the authors' grouping)."""
+
+    def __init__(self, value):
+        super().__init__()
+        self.w = torch.nn.Parameter(torch.full((1,), float(value)))
 
 
 class ResidMix(torch.nn.Module):

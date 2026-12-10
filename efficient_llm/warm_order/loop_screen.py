@@ -2075,6 +2075,26 @@ for _tag, _extra, _steps in (('', {}, 65152), ('_tout', dict(coda_t='we'), 64512
                              ('_tout_p1q50', dict(coda_t='we', depth_p1=.5), 67072)):
     SPECS[f'huginn_p2c4c2_r1_lr10{_tag}_d1536_eqt'] = dict(_HG15, steps=_steps, full=dict(_HG15['full'], **_extra))
 
+# L201 (user, 10 Dec: "if we claim we help every looped model, check whether earlier methods help as much - and do the
+# same for our entry T and the corresponding parts of Parcae and Huginn"), d768, 2 seeds, equal time:
+# EXIT, on plain tilted Parcae (1, 6, 1) (64,640 steps): C = I; C h + lambda e (learned scalar long skip, the
+#   modded-nanogpt U-Net / DenseFormer way); DOT's T_out; T_out without its output norm; T_out reading the token embedding
+# EXIT, on Huginn (2, 4, 2) eqw3: ln_f(s) + lambda e (64,000); T_out full form W [n(s), n(e)] (L49; 62,592); T_out we
+#   reading the token embedding (62,592)
+# ENTRY (the loop injection swapped across families): Parcae + DOT's T (combine only, Parcae's LR, 64,640); Huginn with
+#   DOT's T in its adapter's place (loop_t we, 64,000); our DOT with Parcae's decay injection (t_decay, 72,960)
+_POT1 = SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2']
+for _ex in ('identity', 'skip', 'tout', 'tout_nonorm', 'tout_x0'):
+    SPECS[f'parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_ex{_ex.replace("_", "")}_eqw2'] = dict(_POT1, full=dict(_POT1['full'], exit=_ex))
+_HG = SPECS['huginn_p2c4c2_r1_lr28']
+for _tag, _ct, _steps in (('_skip', 'skip', 64000), ('_toutfull', True, 62592), ('_toutx0', 'we_x0', 62592)):
+    SPECS[f'huginn_p2c4c2_r1_lr28{_tag}_eqw3'] = dict(_HG, steps=_steps, full=dict(_HG['full'], coda_t=_ct))
+SPECS['huginn_p2c4c2_r1_lr28_loopt_eqw3'] = dict(_HG, steps=64000, full=dict(_HG['full'], loop_t='we'))
+SPECS['parcae_dotcomb_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2'] = dict(_P1T, steps=64640, lr_scale=1.4e-3 / 6e-4,
+                                                                    full=dict(_P1T['full'], dot_parts=('combine',)))
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tdecay_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], t_decay=True))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config

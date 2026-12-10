@@ -219,11 +219,15 @@ class HuginnLM(_Base):
         self.reset_parameters()
         # L49 analysis (not part of the published method): DOT's readout translator T(s, e) = norm(s + W [n(s), n(e)])
         # in place of ln_f before the coda; built after reset_parameters so every Huginn tensor keeps its init
-        self.coda_t = None
-        if f.get('coda_t'):
+        self.coda_t = self.coda_skip = None
+        if f.get('coda_t') == 'skip':  # L201: a learned scalar long skip, ln_f(s) + lambda e (lambda = 1 at init)
+            self.coda_skip = nn.Parameter(torch.ones(1))
+        elif f.get('coda_t'):
             from .dot_recurrent import Translator
-            # L196: coda_t='we' is DOT's T_out exactly, norm_out(s + W n(e)) (True: the L49 full form W [n(s), n(e)])
-            self.coda_t = Translator(c.d, 0, True, True, linear=True, form='we' if f['coda_t'] == 'we' else None)
+            # L196: coda_t='we' is DOT's T_out exactly, norm_out(s + W n(e)) (True: the L49 full form W [n(s), n(e)]);
+            # L201: 'we_x0' is the we form reading the token embedding instead of the prelude output
+            we = f['coda_t'] in ('we', 'we_x0')
+            self.coda_t = Translator(c.d, 0, True, True, linear=True, form='we' if we else None)
             nn.init.normal_(self.coda_t.mlp.weight, std=.02)
         # L70 analysis (not part of the published method): DOT's loop-boundary translator in place of Huginn's adapter,
         # s = T(s, e) before the core each recurrence; 'we' = norm_out(s + W n(e)), 'full' = norm_out(s + W [n(s), n(e)]).
@@ -328,6 +332,7 @@ class HuginnLM(_Base):
     def hidden(self, x, path=None, *, skip=None, segments=None):
         pos = positions(x, segments)
         e = self.embed(x) * self.emb_scale
+        x0 = e  # L201: the token embedding (exit 'we_x0')
         for block in self.prelude:
             e = block(e, pos, segments)
         s = self.initial_state(e)
@@ -346,7 +351,12 @@ class HuginnLM(_Base):
         ckpt = 'full_bp' in self.ablate and self.training and torch.is_grad_enabled()
         for _ in range(k):
             s = checkpoint(self._core, s, e, pos, segments, use_reentrant=False) if ckpt else self._core(s, e, pos, segments)
-        h = self.coda_t(s, e) if self.coda_t is not None else self.ln_f(s)
+        if self.coda_skip is not None:
+            h = self.ln_f(s) + self.coda_skip.to(s.dtype) * e
+        elif self.coda_t is not None:
+            h = self.coda_t(s, x0 if self.f['coda_t'] == 'we_x0' else e)
+        else:
+            h = self.ln_f(s)
         for block in self.coda:
             h = block(h, pos, segments)
         return h
