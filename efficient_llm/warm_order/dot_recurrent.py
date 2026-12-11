@@ -686,16 +686,20 @@ class SandT(nn.Module):
     T(h, e, j) = norm_out(h + W n(e) + c_j), c_j a learned code of the receiving core block j (the sandwich's receiver
     ID), W and the codes zero at init (so T = norm_out(h) at init)."""
 
-    def __init__(self, d, n_core, norm=True, own_w=True):
+    def __init__(self, d, n_core, norm=True, own_w=True, code=True):
         super().__init__()
         # L209: norm=False drops norm_out (h + u + c_j); own_w=False reuses the loop T's anchor W n(e) (no W of its own)
+        # L214: code=False drops the receiver codes (c_j = 0, no parameter)
         self.norm_out = RMSNorm(d) if norm else None
         if own_w:
             self.norm_e = RMSNorm(d)
             self.W = nn.Linear(d, d, bias=False)
             nn.init.zeros_(self.W.weight)
         self.own_w = bool(own_w)
-        self.code = nn.Parameter(torch.zeros(n_core, d))
+        if code:
+            self.code = nn.Parameter(torch.zeros(n_core, d))
+        else:
+            self.register_buffer('code', torch.zeros(n_core, d), persistent=False)
 
     def anchor(self, e):
         return self.W(self.norm_e(e))
@@ -1707,8 +1711,18 @@ class DotPair(DotRecurrent):
                                  'cyc / pairswap / randtrain')
             if f.get('sand_share') and f.get('t_form') != 'we':
                 raise ValueError('sand_share reuses the we loop T anchor')
+            if (f.get('sand_share') or f.get('sand_share_norm')) and f.get('sand_anchor') is False:
+                raise ValueError('sand_anchor=False has no anchor to share')
             self.sand = SandT(config.d, 2 + len(self.core_extra), norm=f.get('sand_norm', True),
-                              own_w=not f.get('sand_share'))
+                              own_w=not (f.get('sand_share') or f.get('sand_anchor') is False), code=f.get('sand_code', True))
+            if f.get('sand_share_norm'):  # L214: one translator everywhere - the sandwich T reuses the loop T's output norm
+                if not f.get('sand_share') or self.sand.norm_out is None:
+                    raise ValueError('sand_share_norm shares the loop T itself (needs sand_share and a norm)')
+                self.sand.norm_out = self.translators[0].norm_out
+            if f.get('sand_prms') is not None:  # L212: a partial RMSNorm whose block moves with the loop
+                pn = PartialRMSNorm(config.d, f['sand_prms'], True)
+                pn.weight.data.copy_(self.sand.norm_out.weight.data)
+                self.sand.norm_out = pn
         self._cpn = []
         if f.get('cprms') is not None:
             # L204 (user, 11 Dec: "variants in the core layers too, not only in T"): the two pre-norms of every shared core
@@ -1810,13 +1824,19 @@ class DotPair(DotRecurrent):
         if self.sand is not None:  # L208: the sandwich core - the loop's block order, the shared T before blocks 2..n
             if self.f.get('sand_share'):  # L209: the loop T's own anchor W n(e)
                 u = a[0] if a is not None else self.translators[0].anchor(e)
+            elif self.f.get('sand_anchor') is False:  # L214: renormalise + receiver code only, no input anchor
+                u = torch.zeros((), dtype=h.dtype, device=h.device)
             else:
                 u = a[-1] if a is not None else self.sand.anchor(e)
             order = self._sand_order(loop, len(core_blocks))
+            if self.f.get('sand_prms') is not None:  # L212: the sandwich T's output norm as a loop-rotating partial norm
+                self.sand.norm_out.loop = loop
             for p_, j in enumerate(order):
                 if p_ > 0:
                     h = self.sand(h, u, j)
-                h = core_blocks[j](h, pos, segments)
+                # L212: the core arrangement (pre / post-norm, sub-layer order) applies inside the sandwich core too
+                h = (core_blocks[j](h, pos, segments) if mode == 'pre' and not swap
+                     else self._core_step(core_blocks[j], h, pos, segments, mode, swap))
             core_blocks = ()
         for i, block in enumerate(core_blocks):
             if i in mids:

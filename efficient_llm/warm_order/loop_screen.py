@@ -2216,6 +2216,63 @@ for _tag, _extra in (('sand_cyc', dict(sand=True, sand_order='cyc')), ('sand_pai
 SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_exvskip_eqw2'] = dict(_POT1, full=dict(_POT1['full'], exit='vskip'))
 SPECS['huginn_p2c4c2_r1_lr28_vskip_eqw3'] = dict(_HG, steps=64000, full=dict(_HG['full'], coda_t='vskip'))
 
+# L211 (L202 offline (i): GPT8 d768 jumps at 2x its best LR - 8e-3: max rise 0.123, 14.5 jumps per run - while DOT was
+# never run that far above its optimum 1.4e-3): our DOT d768 at 2x and ~3x its best LR, looped (2.8e-3, 4e-3) and dense
+# (2.8e-3), local, seed 0 - the stability half of the reframed claim
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+_OD = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_parsched_eqw2']
+for _lt, _lr in (('28e4', 2.8e-3), ('4e3', 4e-3)):
+    SPECS[f'{_O7}_mha128_muon_lr{_lt}_p1q50_p1c6c1_parsched_eqw2'] = dict(_OPS, lr_scale=_lr / 6e-4)
+SPECS[f'{_O7}_mha128_muon_lr28e4_p1q100_p1c6c1_parsched_eqw2'] = dict(_OD, lr_scale=2.8e-3 / 6e-4)
+
+# L212 (user, 11 Dec: "are there variants combining the DOT sandwich loop with core changes across loops (RMSNorm ...)?"):
+# the sandwich loop with a per-loop random core order (sand_rand) combined with the loop-dependent core changes, local
+# (A100), seed 0, with sand_rand itself rerun locally as the same-hardware reference
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+_SR = dict(sand=True, sand_order='rand')
+for _tag, _extra in (('sand_rand_cprms8rot', dict(_SR, cprms=0.125, cprms_rot='loop')),
+                     ('sand_rand_aprms8rot', dict(_SR, prms=0.125, prms_rot=True, cprms=0.125, cprms_rot='loop')),
+                     ('sand_rand_sprms8rot', dict(_SR, sand_prms=0.125)),
+                     ('sand_rand_cprepost', dict(_SR, core_norm='prepost'))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], **_extra))
+
+# L212b (L202 a02: sand_fixed - the shared sandwich T before core blocks 2..6, canonical order - is -0.013 / -0.010 at
+# r1 / r2 s0): the same loop-dependent core changes on the sand_fixed base instead of sand_rand
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+_SF = dict(sand=True)
+for _tag, _extra in (('sand_fixed_cprms8rot', dict(_SF, cprms=0.125, cprms_rot='loop')),
+                     ('sand_fixed_aprms8rot', dict(_SF, prms=0.125, prms_rot=True, cprms=0.125, cprms_rot='loop')),
+                     ('sand_fixed_sprms8rot', dict(_SF, sand_prms=0.125)),
+                     ('sand_fixed_cprepost', dict(_SF, core_norm='prepost'))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], **_extra))
+
+# L213 (user, 11 Dec, "ok"): firm up the two positive arms with seeds 4-6 (the DOT base has s0-s7), and close the two open
+# LR edges - GPT16 was best at its top LR (2e-3 > 1.4e-3) -> 2.8e-3; GPT8 d768 at 2x data was best at its lowest LR
+# (2.8e-3 > 4e-3) -> 2e-3
+SPECS['parcae_gpt16_lr28e4_eqt'] = dict(SPECS['parcae_gpt16_lr2e3_eqt'], lr_scale=2.8e-3 / 6e-4)
+SPECS['parcae_gpt8_lr2e3_eqt2x'] = dict(SPECS['parcae_gpt8_lr2e3_eqt'], steps=152576)
+
+# L214 (user, 11 Dec: claim = looped DOT + a new component; the only positive new part is sand_fixed - a shared
+# translator with receiver codes before every core block, which also removes the looping tax at r1): dissect it and check
+# that it grows, d768 unless named, seeds s4 / s5 (the paper's seeds; base s4 / s5 3.5438 / 3.5456):
+#   sand_fixed_nocode   no receiver codes (renormalise + anchor only)
+#   sand_fixed_noe      no input anchor (renormalise + receiver code only)
+#   sand_fixed_share    the sandwich T reuses the loop T's anchor W n(e) (codes only, +5k parameters)
+#   sand_all            ONE translator at every boundary: loop entry, before every core block, exit (pair_shared_we +
+#                       sand_share + the loop T's output norm; entry / exit / block codes) - fewer parameters than the base
+#   sand_fixed dense    never looping (p1 = 1.0) with the sandwich, vs our dense DOT at s4 / s5 (also run)
+#   sand_fixed d1536    seeds 1 / 2 (base d1536 s1 / s2 3.3800 / 3.3760)
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _tag, _extra in (('sand_fixed_nocode', dict(sand=True, sand_code=False)),
+                     ('sand_fixed_noe', dict(sand=True, sand_anchor=False)),
+                     ('sand_fixed_share', dict(sand=True, sand_share=True)),
+                     ('sand_all', dict(sand=True, sand_share=True, sand_share_norm=True, pair_shared_we=True))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], **_extra))
+_OD = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_parsched_eqw2']
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_parsched_sand_fixed_eqw2'] = dict(_OD, dotrec=dict(_OD['dotrec'], sand=True))
+_O15 = SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d1536_eqt']
+SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_sand_fixed_d1536_eqt'] = dict(_O15, dotrec=dict(_O15['dotrec'], sand=True))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config
