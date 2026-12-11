@@ -1,17 +1,34 @@
-#1 +15+a
-#th2-gepj-backup-listing-20261211-a06
+#1 +20+a
+#th2-gepj-dot-l202-partial-bundle-20261211-a01
 set -uo pipefail
-printf 'READ_ONLY_BACKUP_LISTING a06 (ls/du/df/find only; never writes, never signals a process)\n'
+printf 'L202 PARTIAL RESULT BUNDLE a01 (reads finished runs, writes new tar files under the batch out dir only; never signals a process)\n'
 date -u
-df -h /mnt/local 2>&1 | tail -1
-printf '== /mnt\n'; ls -la /mnt 2>&1 | head -20
-printf '== /mnt/local\n'; ls -la /mnt/local 2>&1 | head -40
-printf '== /\n'; ls -la / 2>&1 | head -40
-for B in /mnt/local/_b200 /mnt/_b200 /_b200 /mnt/local/_backup /mnt/_backup /_backup "$HOME/_b200"; do
-  if [ -d "$B" ]; then
-    printf '== FOUND %s\n' "$B"; ls -la "$B" 2>&1 | head -40
-    for d in "$B"/*/; do [ -d "$d" ] && { printf '== %s ' "$d"; timeout 180 du -sh "$d" 2>&1 | tail -1; }; done
-  else printf 'absent %s\n' "$B"; fi
-done
-printf '== find _b200 / backup (depth 4)\n'
-timeout 180 find / -maxdepth 4 \( -iname '_b200*' -o -iname '*b200_backup*' -o -iname '_backup*' \) -not -path '/proc/*' 2>/dev/null | head -20
+out=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l202_20261211
+dst=$out/partial_a01
+test -e "$dst" && { echo PARTIAL_EXISTS; ls -la "$dst"; sha256sum "$dst"/*.tar.gz; exit 0; }
+mkdir -p "$dst"
+python3 - "$out/run" "$dst" <<'PY'
+import hashlib, sys, tarfile
+from pathlib import Path
+base, dst = Path(sys.argv[1]), Path(sys.argv[2])
+names = ('summary.json', 'terminal.json', 'calibration.jsonl', 'downstream_scores.json', 'downstream_scores_r1.json')
+runs = [r for r in sorted(base.glob('s*/*')) if r.is_dir() and not r.name.startswith('qualification-')
+        and (r / 'downstream_scores.json').is_file()]
+print('FINISHED_RUNS_WITH_DOWNSTREAM', len(runs))
+part, n, tar = 0, 0, None
+for r in runs:
+    if tar is None or n >= 14:
+        if tar is not None:
+            tar.close()
+        part += 1; n = 0
+        tar = tarfile.open(dst / f'part{part}.tar.gz', 'w:gz')
+    for nm in names:
+        f = r / nm
+        if f.is_file():
+            tar.add(f, arcname=str(f.relative_to(base)))
+    n += 1
+if tar is not None:
+    tar.close()
+for t in sorted(dst.glob('part*.tar.gz')):
+    print('PART', t, t.stat().st_size, hashlib.sha256(t.read_bytes()).hexdigest())
+PY
