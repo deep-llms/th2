@@ -18,6 +18,10 @@ from torch.nn import functional as F
 TASKS = ('hellaswag', 'piqa', 'arc_easy', 'lambada_openai')
 COUNTS = dict(hellaswag=10042, piqa=1838, arc_easy=2376, lambada_openai=5153)
 PRIMARY = dict(hellaswag='acc_norm', piqa='acc_norm', arc_easy='acc', lambada_openai='acc')
+# 12 Dec: five more tasks of the pinned nine-task suite (eval/downstream_suite.py counts and primary metrics)
+TASKS_X5 = ('arc_challenge', 'winogrande', 'openbookqa', 'sciq', 'boolq')
+COUNTS_X5 = dict(arc_challenge=1172, winogrande=1267, openbookqa=500, sciq=1000, boolq=3270)
+PRIMARY_X5 = dict(arc_challenge='acc_norm', winogrande='acc', openbookqa='acc_norm', sciq='acc', boolq='acc')
 
 
 def digest(value):
@@ -78,13 +82,21 @@ def choices_of(task, doc):
         return doc['choices']
     if task == 'piqa':
         return [doc['sol1'], doc['sol2']]
-    return doc['choices']['text']
+    if task == 'winogrande':  # lm-eval: two option-filled contexts, one shared continuation
+        return [doc['option1'], doc['option2']]
+    if task == 'sciq':  # lm-eval: [distractor1, distractor2, distractor3, correct_answer], gold 3
+        return [doc['distractor1'], doc['distractor2'], doc['distractor3'], doc['correct_answer']]
+    if task == 'boolq':
+        return ['no', 'yes']
+    return doc['choices']['text']  # arc_easy, arc_challenge, openbookqa
 
 
-def items(raw, prepared, scores, expected_counts=COUNTS):
+def items(raw, prepared, scores, expected_counts=COUNTS, tasks=None, primary=None):
     """Per-item correctness from OUR scores, using the harness sample structure (docs, args, gold)."""
     if raw['a2_metadata']['prepared_sha256'] != digest(prepared):
         raise ValueError('Request identity')
+    tasks = TASKS if tasks is None else tasks  # read at call time (tests patch the module constants)
+    primary = PRIMARY if primary is None else primary
     # Duplicate request texts can score slightly differently for token-routed (DOT) models: batch-shape float
     # noise can flip a near-tied argmax route. Use the first occurrence in request order (deterministic) and
     # count/measure the disagreement instead of failing (dot_sandwich a01 downstream failure).
@@ -96,7 +108,7 @@ def items(raw, prepared, scores, expected_counts=COUNTS):
         else:
             lookup[key] = value
     result = {}
-    for task in TASKS:
+    for task in tasks:
         ll_rows, gold_rows, chars_rows, correct, ids = [], [], [], [], []
         ambiguous, worst = 0, 0.
         for r in sorted(raw['samples'][task], key=lambda r: r['doc_id']):
@@ -115,10 +127,11 @@ def items(raw, prepared, scores, expected_counts=COUNTS):
                 ok, gold, chars = int(values[0][1]), 0, [1]
             else:
                 chars = [len(c) for c in choices_of(task, r['doc'])]
-                gold = int(r['target'])
+                # lm-eval's WinoGrande target is the shared continuation text; its gold is the answer option (1 / 2)
+                gold = int(r['doc']['answer']) - 1 if task == 'winogrande' else int(r['target'])
                 if min(chars) <= 0 or len(chars) != len(ll) or not 0 <= gold < len(ll):
                     raise ValueError('Choice shape')
-                vals = ll / np.array(chars) if PRIMARY[task] == 'acc_norm' else ll
+                vals = ll / np.array(chars) if primary[task] == 'acc_norm' else ll
                 ok = int(vals.argmax() == gold)
             ids.append(r['doc_id'])
             ll_rows.append(ll)
@@ -133,7 +146,7 @@ def items(raw, prepared, scores, expected_counts=COUNTS):
         for i, (x, c) in enumerate(zip(ll_rows, chars_rows)):
             ll_mat[i, :len(x)] = x
             chars_mat[i, :len(c)] = c
-        result[task] = dict(metric=PRIMARY[task], accuracy=float(np.mean(correct)), ambiguous=ambiguous, ambiguous_max=worst,
+        result[task] = dict(metric=primary[task], accuracy=float(np.mean(correct)), ambiguous=ambiguous, ambiguous_max=worst,
                             id=np.array(ids),
                             correct=np.array(correct, dtype=np.int8), gold=np.array(gold_rows, dtype=np.int16),
                             ll=ll_mat, chars=chars_mat, count=np.array([len(x) for x in ll_rows], dtype=np.int16))

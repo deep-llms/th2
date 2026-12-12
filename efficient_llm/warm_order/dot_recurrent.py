@@ -1065,7 +1065,13 @@ class DotRecurrent(EmbeddingAnchor):
         from recpre_optim.muon_adamw import MuonAdamW, get_muon_param_groups
         o, total = OPTIM, max(int(self.spec['steps']), 1)
         wd = compute_scaled_muon_wd(o['muon_wd'], self.embed.weight.shape[1])
-        groups = get_muon_param_groups(self.named_parameters(), adamw_lr=peak, adamw_betas=o['betas'],
+        # Code review F1 (12 Dec): 2-D *tables* of learned vectors (sand.code, we_codes, pair_codes, ...) are not linear
+        # maps, but the vendored grouping sends every 2-D tensor whose name lacks an exempt word to Muon. Route a 2-D
+        # parameter that is not a module '.weight' (and not a MASA atom) to AdamW by tagging its name; the state dict is
+        # unchanged (only the names handed to the grouping are). Runs launched before 12 Dec 08:40 had these in Muon.
+        named = [((n + '.embed_table') if p.ndim == 2 and not n.endswith('.weight') and '.atoms.' not in n else n, p)
+                 for n, p in self.named_parameters()]
+        groups = get_muon_param_groups(named, adamw_lr=peak, adamw_betas=o['betas'],
                                        adamw_eps=o['eps'], adamw_wd=o['weight_decay'], muon_lr=peak,
                                        muon_momentum=o['muon_momentum'], muon_wd=wd, muon_ns_steps=o['muon_ns_steps'])
 
@@ -1167,7 +1173,7 @@ class DotRecurrent(EmbeddingAnchor):
                                             or self.f.get('core_order_alt') or self.f.get('core_rev_alt')
                                             or self.f.get('sand') or self.f.get('loop_blocks') or self.f.get('layerdrop')
                                             or self.f.get('udrop') or self.f.get('ffn_later') or self.f.get('qkv_bank')
-                                            or self.f.get('masa_loop'))
+                                            or self.f.get('masa_loop') or self.eval_mode.get('loop_blocks'))
               else (lambda i: {}))  # L145 / L155 / L164: loop index
         fbk, fb = bool(self.f.get('feedback')), None
         with torch.no_grad(), amp:
@@ -1869,6 +1875,9 @@ class DotPair(DotRecurrent):
             mc = f['masa_core']
             core_b = [self.blocks[1], self.blocks[2], *self.core_extra]
             w0 = core_b[0].self_attn.q_proj.weight
+            att0 = core_b[0].self_attn.c
+            if att0.kv_heads != att0.heads or att0.heads * att0.head_dim != config.d:  # code review F9.1
+                raise ValueError('masa_core assumes square MHA projections (heads = kv_heads, heads * head_dim = d)')
             self.masa_core = MasaCore(w0.shape[0], w0.shape[1], n_core_l, int(mc['S']), mc['projs'], mc.get('mlp', False))
             for b in core_b:  # the replaced per-layer projections are removed (honest parameter count)
                 for p_ in mc['projs']:
@@ -2031,8 +2040,8 @@ class DotPair(DotRecurrent):
                 self.sand.norm_out.loop = loop
             for p_, j in enumerate(order):
                 if p_ > 0 or (keep is not None and j != 0):  # L216: a subset entering at block j gets its T too
-                    if getattr(self, 'sand_pos', None) is not None:  # L215: the position's own T and anchor
-                        pt = self.sand_pos[p_ - 1]
+                    if getattr(self, 'sand_pos', None) is not None:  # L215: the T of the boundary before block j
+                        pt = self.sand_pos[j - 1]  # (code review F4: indexed by the receiving block, not the list position)
                         h = pt(h, pt.anchor(e), 0)
                     else:
                         h = self.sand(h, u, j)

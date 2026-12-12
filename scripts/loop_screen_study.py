@@ -242,6 +242,11 @@ def qualify(base, seed, arm, config, rows, cal):
                         # AttnRes scale; std .02 on A and B failed parity (moe/dyn a01, mean 1.9e-4).
                         scale = .003 if name == 'attnres_dyn_b' else .02 if name.startswith('attnres_') else .3
                         p.copy_(torch.randn(p.shape, generator=g) * scale)
+                        continue
+                    # code review F8 (12 Dec): every other all-zero-init tensor (sandwich / MASA / feedback / exit /
+                    # gate parts added since November) is exercised too, at a small scale (<= 600k elements)
+                    if p.numel() <= 600_000 and not bool(p.detach().abs().max()):
+                        p.copy_(torch.randn(p.shape, generator=g) * .01)
             gpu.load_state_dict(cpu.state_dict())
         for passes in ((1, 3, 5) if arm in LOOP_ARMS else (3,)):
             cpu.passes = gpu.passes = passes
@@ -254,6 +259,16 @@ def qualify(base, seed, arm, config, rows, cal):
             if hasattr(gpu, 'forced_decisions'):
                 gpu.forced_decisions = None
             check_parity(got, ref)
+        if SPECS[arm].get('mix') == 'dotrec':  # code review F8: the loop >= 2 paths of DotPair arms, not only r = 1
+            saved = dict(cpu.eval_mode), dict(gpu.eval_mode)
+            for k in (2, 3):
+                cpu.eval_mode, gpu.eval_mode = dict(saved[0], steps=k), dict(saved[1], steps=k)
+                with torch.inference_mode(), measurement_runtime('cpu'), anchor_runtime('cpu'):
+                    ref = cpu.token_losses(x, path)
+                with torch.inference_mode(), measurement_runtime(DEVICE), anchor_runtime(DEVICE):
+                    got = gpu.token_losses(x.to(DEVICE), path).cpu()
+                check_parity(got, ref)
+            cpu.eval_mode, gpu.eval_mode = saved
         if SPECS[arm]['var'] == 'token':  # copy-through training path on the device
             targets = token_pass_targets(x.shape, 0, seed, 'cpu')
             cpu.token_passes, gpu.token_passes = targets, targets.to(DEVICE)
@@ -427,8 +442,9 @@ def fit(base, seed, arm, meta, config, rows, ids, cal, measurement):
         nll={k: float(v.mean()) for k, v in values.items()}, train_seconds=train_seconds,
         tokens_per_s=total*BATCH*512/train_seconds, block_applications_per_token=block_applications(arm),
         parameters=sum(p.numel() for p in model.parameters()),
-        non_embedding_parameters=sum(p.numel() for n, p in model.named_parameters()
-                                     if not n.startswith(('embed', 'lm_head'))),  # Ouro's untied head is embedding
+        non_embedding_parameters=sum(p.numel() for n, p in model.named_parameters()  # code review F5: wrappers prefix
+                                     if not n.startswith(('embed', 'lm_head'))  # their names (parcae., raven., ...)
+                                     and not any(k in n for k in ('.wte.', 'value_embeds', 'embed_tokens', 'lm_head'))),
         **extra))
 
 

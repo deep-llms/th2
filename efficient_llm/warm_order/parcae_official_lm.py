@@ -123,8 +123,10 @@ class ParcaeOfficialLM(_Base):
         shape = list(input_embeds.size())
         shape[-1] = m.config.recurrent_embedding_dimension
         std = m.config.init.get_std('embedding')
-        x = torch.empty(shape, dtype=torch.float32)
-        torch.nn.init.trunc_normal_(x, mean=0., std=std, a=-3 * std, b=3 * std, generator=torch.Generator().manual_seed(20261203))
+        # code review F6 (12 Dec): one (position, channel) draw shared by every row, independent of batch position and
+        # padded length (before: the whole (B, T, D) tensor was filled, so a row's h0 depended on where it sat)
+        from .full_methods import fixed_eval_state
+        x = fixed_eval_state(tuple(shape), std, 20261203)
         return x.to(device=input_embeds.device, dtype=input_embeds.dtype)
 
     @property

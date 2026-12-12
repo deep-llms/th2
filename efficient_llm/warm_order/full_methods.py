@@ -41,6 +41,26 @@ class RMSNorm(nn.Module):
         return y.to(x.dtype) * self.weight
 
 
+_EVAL_STATE_CACHE = {}
+
+
+def fixed_eval_state(shape, std, seed, max_len=4096):
+    """Code review F6 (12 Dec): the fixed evaluation draw of a random initial state, identical for every row of a batch
+    and independent of the batch's padded length - a (1, max_len, D) truncated normal (+-3 std) from a CPU generator
+    seeded `seed`, sliced to T and expanded to B. Before 12 Dec the draw filled the whole (B, T, D) tensor, so a row's
+    state depended on its batch position and length (the answer options of one question got different states)."""
+    b, t, d = shape
+    if t > max_len:
+        raise ValueError(f'sequence length {t} > {max_len}')
+    key = (d, float(std), int(seed), max_len)
+    if key not in _EVAL_STATE_CACHE:
+        x = torch.empty((1, max_len, d), dtype=torch.float32)
+        nn.init.trunc_normal_(x, mean=0., std=std, a=-3 * std, b=3 * std,
+                              generator=torch.Generator(device='cpu').manual_seed(int(seed)))
+        _EVAL_STATE_CACHE[key] = x
+    return _EVAL_STATE_CACHE[key][:, :t].expand(b, t, d)
+
+
 def positions(x, segments):
     if segments is None:
         return torch.arange(x.shape[1], device=x.device).expand_as(x)
@@ -311,13 +331,10 @@ class HuginnLM(_Base):
         # Training draws from the device generator; every no-grad forward (evaluation, qualification parity in
         # either mode) from a fixed CPU generator, so CPU and device see the same s0 (f18 lesson).
         fresh = self.training and torch.is_grad_enabled() and self.generator is not None
-        x = torch.empty(e.shape, dtype=torch.float32, device=self.generator.device if fresh else 'cpu')
-        if fresh:
-            g = self.generator
-        else:
-            g = torch.Generator(device='cpu')
-            g.manual_seed(EVAL_STATE_SEED)
-        nn.init.trunc_normal_(x, mean=0., std=self.std, a=-3 * self.std, b=3 * self.std, generator=g)
+        if not fresh:  # code review F6: the same draw for every row, independent of batch position and padding
+            return (fixed_eval_state(e.shape, self.std, EVAL_STATE_SEED) * self.emb_scale).to(e.device, e.dtype)
+        x = torch.empty(e.shape, dtype=torch.float32, device=self.generator.device)
+        nn.init.trunc_normal_(x, mean=0., std=self.std, a=-3 * self.std, b=3 * self.std, generator=self.generator)
         return (x * self.emb_scale).to(e.device, e.dtype)
 
     def _core(self, s, e, pos, segments):
