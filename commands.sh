@@ -1,36 +1,13 @@
-#1 +300+a
-#th2-gepj-dot-l221-launch-20261212-a01
-set -euo pipefail
-export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
+#1 +60+a
+#th2-gepj-dot-l202-bundle-split-20261212-a01
+set -uo pipefail
+printf 'L202 RESULT BUNDLE SPLIT a01 (reads the finished batch bundle, writes byte-split copies under the batch out dir only; never signals a process)\n'
 date -u
-hostname
-prev=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l216_20261212
-out=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l221_20261212
-src=$out/src
-base=$out/run
-data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
-PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-receipt=$prev/inspection-a01.json
-rsha=8a86990d9b051faa1f294efd6df7624c04ffcdacdc59c880606a9d6f83a6659f
-if [ -e "$out" ]; then echo BATCH_ALREADY_LAUNCHED; cat "$base/jobs.json" 2>/dev/null || true; exit 0; fi
-python3 -c "import json,sys;t=json.load(open(sys.argv[1]));sys.exit(0 if t.get('native_restored') else 1)" "$prev/run/terminal.json"
-echo "$rsha  $receipt" | sha256sum -c -
-test -x "$PY"
-command -v tmux >/dev/null
-mkdir -p "$src/docs/results/local_rows_20261126"
-cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
-cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
-(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
-wc -l "$out/src.sha256"
-jobs="4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tail3_f10_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_head3_f10_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_ldrop50_f10_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bank_qkv_f10_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tail3_f10_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_head3_f10_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_ldrop50_f10_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bank_qkv_f10_eqw2 0:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt4x 0:parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt4x 0:parcae_gpt8_lr2e3_d2048_eqt4x 1:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt4x 1:parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt4x 1:parcae_gpt8_lr2e3_d2048_eqt4x 0:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr2e3_p1q100_p1c6c1_parsched_szinit_d2048_eqt4x 0:parcae_gpt8_lr28e4_d2048_eqt4x 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_udrop10_all_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_udrop10_all_eqw2"
-cmd="DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 $PY -u scripts/node_dot_queue.py --base $base --rows $data/norm/local_rows_e2x --requests $data/downstream/requests.json --inspection $receipt --inspection-sha256 $rsha --downstream-r1 --jobs $jobs > $out/supervisor.log 2>&1"
-tmux new-session -d -s dotl221_20261212 -c "$src" "$cmd"
-tmux set-option -w -t dotl221_20261212 remain-on-exit on
-echo LAUNCHED_TMUX dotl221_20261212
-sleep 200
-tmux ls 2>/dev/null || true
-tail -n 30 "$out/supervisor.log" | cut -c1-300
-cat "$base/jobs.json" 2>/dev/null | head -c 1500 || echo NO_JOBS_YET
-ls -la /mnt/local/_gpu_guard/
-nvidia-smi --query-gpu=index,memory.used,utilization.gpu,power.draw --format=csv,noheader
-nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader
+out=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l202_20261211
+ls -la "$out" | grep -iE "results|tar|terminal" || true
+f=$out/gepj_l202_results.tar.gz
+test -f "$f" || { echo NO_BUNDLE; ls "$out"; exit 0; }
+sha256sum "$f"
+dst=$out/split_a01
+test -e "$dst" && { echo SPLIT_EXISTS; ls -la "$dst"; sha256sum "$dst"/*; exit 0; }
+mkdir -p "$dst" && split -b 18m -d -a 2 "$f" "$dst/part_" && ls -la "$dst" && sha256sum "$dst"/*
