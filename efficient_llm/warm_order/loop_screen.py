@@ -2273,6 +2273,64 @@ SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_parsched_sand_fixed_eqw2'] = dict
 _O15 = SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d1536_eqt']
 SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_sand_fixed_d1536_eqt'] = dict(_O15, dotrec=dict(_O15['dotrec'], sand=True))
 
+# L215 (user, 12 Dec: "a different T for each block within the same loop?"): sand_pos - one unshared sandwich T per
+# position before core blocks 2..6 (no codes), fixed order; the ablation of the shared sandwich T (+2.95M at d768)
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_sand_pos_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], sand=True, sand_pos=True))
+
+# L216 (user, 12 Dec: "loops that differ hurt - how to get past it? a new norm, dropout differing between loops, or loop 1
+# with many layers and later loops with only a few - try it with the sandwich DOT and the plain DOT"): d768, seeds s4 / s5
+#   tail3 / head3   loops >= 2 run only B4..B6 / B1..B3 (loop 1 runs all six)
+#   sand_tail3      the sandwich DOT with tail3 (B4 gets its own sandwich T with B4's code when a loop enters there)
+#   ldrop50         training only: in loops >= 2 each core block is dropped with p = 0.5; evaluation runs all blocks,
+#                   plus r2 / r4 with tail3 and head3 on the same checkpoint (a compute dial for later loops)
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _tag, _extra in (('tail3', dict(loop_blocks='tail3')), ('head3', dict(loop_blocks='head3')),
+                     ('sand_tail3', dict(sand=True, loop_blocks='tail3')), ('ldrop50', dict(layerdrop=0.5))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], **_extra))
+
+# L216b (user, 12 Dec: "why training only? inference matters too; layer dropping probably suits the sandwich DOT; unit
+# dropout works for the plain DOT too"): d768, s4 / s5
+#   sand_ldrop50   the sandwich DOT with the training-only per-loop layer drop (evaluated full and with tail3 / head3)
+#   udrop10        unit dropout 0.1 on the core sub-layer outputs in loops >= 2 only (training only)
+#   udrop10_all    the same in every loop (control: dropout itself vs loops that differ)
+#   ffnhalf_later  loops >= 2 run a fixed half of every core FFN (units 0..1023), in training and inference alike
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _tag, _extra in (('sand_ldrop50', dict(sand=True, layerdrop=0.5)), ('udrop10', dict(udrop=0.1)),
+                     ('udrop10_all', dict(udrop=0.1, udrop_all=True)), ('ffnhalf_later', dict(ffn_later=0.5))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], **_extra))
+
+# L217 (user, 12 Dec: "share W_q/k/v between layers: one set in loop 1, another in later loops - no new parameters";
+# literature: CLA shares K, V between adjacent layers; MASA shares Q, K, V, O through a dictionary; MoR / PLT reuse the first
+# loop's KV): core blocks paired (B1, B2), (B3, B4), (B5, B6); loop 1 uses the first block's projections for both blocks of
+# a pair, loops >= 2 the second block's; bank_qkv / bank_kv (CLA-like) / bank_qk; d768, s4 / s5
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _tag, _w in (('bank_qkv', 'qkv'), ('bank_kv', 'kv'), ('bank_qk', 'qk')):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], qkv_bank=_w))
+
+# L219 (user, 12 Dec: MASA on the loop; "test whether MASA as described works; should we use its stabiliser, and how
+# (one or several MLPs - unclear in the paper)"; "try idea B"; "not idea C (novelty)"): d768, seeds s4 / s5
+#   looped DOT + MasaLoop (atoms = the core's own matrices, per-loop coefficients, identity at init):
+#     masa_qkvo_direct_g2 / _g4   coefficients learned directly, 2 or 4 loop groups (loops >= groups share the last)
+#     masa_qkvo_mlp_g4            MASA's stabiliser read as: per (loop group, layer) embedding -> one MLP per projection
+#     masa_qkvo_mlp1_g4           ... -> one MLP for all projections
+#     masa_qkvo_sin               idea B: sinusoidal loop-index embedding + layer embedding -> MLP (any loop, no groups)
+#     masa_qkv_direct_g2          O left untouched
+#   MASA as published on the never-looping DOT (replication; vs dense DOT s4 / s5): the core's q / k / v replaced by S = 2
+#   shared atoms (L / 3), coefficients direct or through the stabiliser
+_OPS = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _tag, _ml in (('masa_qkvo_direct_g2', dict(projs='qkvo', groups=2, mode='direct')),
+                  ('masa_qkvo_direct_g4', dict(projs='qkvo', groups=4, mode='direct')),
+                  ('masa_qkvo_mlp_g4', dict(projs='qkvo', groups=4, mode='mlp')),
+                  ('masa_qkvo_mlp1_g4', dict(projs='qkvo', groups=4, mode='mlp1')),
+                  ('masa_qkvo_sin', dict(projs='qkvo', groups=1, mode='sin')),
+                  ('masa_qkv_direct_g2', dict(projs='qkv', groups=2, mode='direct'))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(_OPS, dotrec=dict(_OPS['dotrec'], masa_loop=_ml))
+_OD = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_parsched_eqw2']
+for _tag, _mlp in (('masacore_qkv_s2', False), ('masacore_qkv_s2_mlp', True)):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_parsched_{_tag}_eqw2'] = dict(
+        _OD, dotrec=dict(_OD['dotrec'], masa_core=dict(S=2, projs='qkv', mlp=_mlp)))
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config

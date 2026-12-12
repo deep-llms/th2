@@ -709,6 +709,130 @@ class SandT(nn.Module):
         return self.norm_out(h) if self.norm_out is not None else h
 
 
+class _FlatMLPs(nn.Module):
+    """k small 3-layer GELU MLPs (inp -> hid -> hid -> out) and an optional table, packed in ONE 1-D parameter: the
+    vendored AdamW step is compiled per parameter shape (recompile limit 8), so every MASA helper keeps a single shape.
+    First two layers: nn.Linear's default init; last layer: zero (or N(0, last_std))."""
+
+    def __init__(self, k, inp, hid, out, table_shape=None, table_std=0.5, last_std=0.):
+        super().__init__()
+        self.k, self.inp, self.hid, self.out = k, inp, hid, out
+        self.shapes = [(hid, inp), (hid,), (hid, hid), (hid,), (out, hid), (out,)]
+        self.table_shape = table_shape
+        chunks = []
+        for _ in range(k):
+            for i, sh in enumerate(self.shapes):
+                t = torch.empty(sh)
+                if i in (0, 2):
+                    nn.init.kaiming_uniform_(t, a=math.sqrt(5))
+                elif i in (1, 3):
+                    bound = 1 / math.sqrt(sh[0] if i == 1 else hid)
+                    nn.init.uniform_(t, -1 / math.sqrt(inp if i == 1 else hid), 1 / math.sqrt(inp if i == 1 else hid))
+                elif i == 4:
+                    nn.init.normal_(t, std=last_std) if last_std else nn.init.zeros_(t)
+                else:
+                    nn.init.zeros_(t)
+                chunks.append(t.flatten())
+        if table_shape is not None:
+            chunks.append((torch.randn(table_shape) * table_std).flatten())
+        self.flat = nn.Parameter(torch.cat(chunks))
+        self.per = sum(math.prod(sh) for sh in self.shapes)
+
+    def table(self):
+        n = math.prod(self.table_shape)
+        return self.flat[self.k * self.per:self.k * self.per + n].view(self.table_shape)
+
+    def forward(self, i, x):
+        off, ws = i * self.per, []
+        for sh in self.shapes:
+            n = math.prod(sh)
+            ws.append(self.flat[off:off + n].view(sh))
+            off += n
+        h = F.gelu(F.linear(x, ws[0], ws[1]))
+        h = F.gelu(F.linear(h, ws[2], ws[3]))
+        return F.linear(h, ws[4], ws[5])
+
+
+class MasaLoop(nn.Module):
+    """L219 (user, 12 Dec: MASA applied to the loop - "for Q/K/V/O a set of 6 W shared by every layer and every loop; at
+    each loop and layer its own 6 coefficients build the real W"): the atoms are the 6 core blocks' own projection
+    matrices (no new matrix); loop group g = min(loop, groups) - 1 has a coefficient matrix C_g (rows: core layer l,
+    columns: atom s), C_g = I + delta, delta = 0 at init (the plain DOT exactly). mode:
+      direct  delta learned directly (groups x n x n per projection)
+      mlp     MASA's stabiliser as we read it: a learned embedding per (loop group, layer) -> one shared 3-layer MLP per
+              projection -> delta row (last layer zero init)
+      mlp1    the same with ONE shared MLP for all projections (outputs n * len(projs))
+      sin     idea B: a fixed sinusoidal embedding of the loop index (any loop, no groups) + a learned layer embedding ->
+              one 3-layer MLP per projection
+    Named with 'embed' so the vendored Muon grouping sends every parameter here to AdamW (as MASA's coefficients)."""
+
+    def __init__(self, n, projs, groups, mode, emb=16, hid=64):
+        super().__init__()
+        if mode not in ('direct', 'mlp', 'mlp1', 'sin'):
+            raise ValueError(f'masa mode {mode}')
+        self.n, self.projs, self.groups, self.mode, self.emb_dim = n, tuple(projs), int(groups), mode, emb
+        P = len(self.projs)
+        if mode == 'direct':
+            self.delta = nn.Parameter(torch.zeros(P, self.groups, n, n))
+        elif mode == 'mlp':
+            self.nets = _FlatMLPs(P, emb, hid, n, table_shape=(self.groups, n, emb))
+        elif mode == 'mlp1':
+            self.nets = _FlatMLPs(1, emb, hid, n * P, table_shape=(self.groups, n, emb))
+        else:
+            self.nets = _FlatMLPs(P, 2 * emb, hid, n, table_shape=(n, emb))
+
+    def coeffs(self, loop):
+        """{projection: C (n x n)} for this loop."""
+        dev = next(self.parameters()).device
+        eye = torch.eye(self.n, device=dev)
+        t = max(int(loop or 1), 1)
+        if self.mode == 'direct':
+            g = min(t, self.groups) - 1
+            return {p: eye + self.delta[i, g] for i, p in enumerate(self.projs)}
+        if self.mode == 'mlp':
+            g = min(t, self.groups) - 1
+            tab = self.nets.table()[g]
+            return {p: eye + self.nets(i, tab) for i, p in enumerate(self.projs)}
+        if self.mode == 'mlp1':
+            g = min(t, self.groups) - 1
+            out = self.nets(0, self.nets.table()[g]).view(self.n, len(self.projs), self.n)
+            return {p: eye + out[:, i] for i, p in enumerate(self.projs)}
+        half = self.emb_dim // 2
+        freq = torch.exp(-math.log(100.) * torch.arange(half, device=dev) / half)
+        phi = torch.cat([torch.sin(t * freq), torch.cos(t * freq)])
+        inp = torch.cat([phi.expand(self.n, -1), self.nets.table()], -1)
+        return {p: eye + self.nets(i, inp) for i, p in enumerate(self.projs)}
+
+
+class MasaCore(nn.Module):
+    """L219 replication of MASA as published (a check that it works in our recipe): the core blocks' q / k / v (/ o)
+    projections replaced by S shared atoms per projection (2-D parameters: Muon, like every matrix here) and per-layer
+    coefficients (AdamW, 'embed' in the name). Coefficients either learned directly or from MASA's stabiliser (a learned
+    per-layer embedding -> one shared 3-layer MLP per projection). Init: atoms N(0, 0.02); layer l starts on atom
+    l mod S (one-hot + N(0, 0.1) noise, or + the MLP's small N(0, 0.02) last layer, so the layers are not tied)."""
+
+    def __init__(self, d_out, d_in, n, S, projs, mlp, emb=16, hid=64):
+        super().__init__()
+        self.n, self.S, self.projs, self.use_mlp = n, S, tuple(projs), bool(mlp)
+        self.atoms = nn.ParameterDict({p: nn.ParameterList(nn.Parameter(torch.randn(d_out, d_in) * 0.02) for _ in range(S))
+                                       for p in self.projs})
+        base = torch.zeros(n, S)
+        base[torch.arange(n), torch.arange(n) % S] = 1.
+        self.register_buffer('base', base, persistent=False)
+        if mlp:
+            self.embed_nets = _FlatMLPs(len(self.projs), emb, hid, S, table_shape=(n, emb), last_std=0.02)
+        else:
+            self.embed_coef = nn.Parameter(base.clone() + torch.randn(n, S) * 0.1)
+
+    def weights(self):
+        """{projection: (n, d_out, d_in)} - every layer's synthesised matrix."""
+        out = {}
+        for i, p in enumerate(self.projs):
+            c = self.base + self.embed_nets(i, self.embed_nets.table()) if self.use_mlp else self.embed_coef
+            out[p] = torch.einsum('ls,soi->loi', c, torch.stack(list(self.atoms[p])))
+        return out
+
+
 class ExitLens(nn.Module):
     """L186: the low-rank depth-exit correction of T_out (state and anchor branches); B and dgamma zero-initialised."""
 
@@ -1041,7 +1165,9 @@ class DotRecurrent(EmbeddingAnchor):
                                             or self.f.get('multires') or self.f.get('prms') is not None
                                             or self.f.get('cprms') is not None or self.f.get('core_norm')
                                             or self.f.get('core_order_alt') or self.f.get('core_rev_alt')
-                                            or self.f.get('sand'))
+                                            or self.f.get('sand') or self.f.get('loop_blocks') or self.f.get('layerdrop')
+                                            or self.f.get('udrop') or self.f.get('ffn_later') or self.f.get('qkv_bank')
+                                            or self.f.get('masa_loop'))
               else (lambda i: {}))  # L145 / L155 / L164: loop index
         fbk, fb = bool(self.f.get('feedback')), None
         with torch.no_grad(), amp:
@@ -1715,6 +1841,15 @@ class DotPair(DotRecurrent):
                 raise ValueError('sand_anchor=False has no anchor to share')
             self.sand = SandT(config.d, 2 + len(self.core_extra), norm=f.get('sand_norm', True),
                               own_w=not (f.get('sand_share') or f.get('sand_anchor') is False), code=f.get('sand_code', True))
+            # L215 (user, 12 Dec: "a different T for each block within a loop?"): one sandwich T per position (unshared,
+            # no receiver code needed - the position is the identity); an ablation of the shared T, fixed order only
+            self.sand_pos = None
+            if f.get('sand_pos'):
+                if f.get('sand_order', 'fixed') != 'fixed' or f.get('sand_share') or f.get('sand_anchor') is False:
+                    raise ValueError('sand_pos is the fixed-order ablation with its own anchors')
+                self.sand = SandT(config.d, 1, norm=False, own_w=False, code=False)  # the shared T is not used
+                self.sand_pos = nn.ModuleList(SandT(config.d, 1, norm=f.get('sand_norm', True), code=False)
+                                              for _ in range(1 + len(self.core_extra)))
             if f.get('sand_share_norm'):  # L214: one translator everywhere - the sandwich T reuses the loop T's output norm
                 if not f.get('sand_share') or self.sand.norm_out is None:
                     raise ValueError('sand_share_norm shares the loop T itself (needs sand_share and a norm)')
@@ -1723,6 +1858,21 @@ class DotPair(DotRecurrent):
                 pn = PartialRMSNorm(config.d, f['sand_prms'], True)
                 pn.weight.data.copy_(self.sand.norm_out.weight.data)
                 self.sand.norm_out = pn
+        # L219: MASA on the loop (the core's own matrices as atoms, per-loop coefficients) or MASA as published (S shared
+        # atoms replacing the core's projections); built last, so every other tensor keeps the base arm's init
+        self.masa_embed = self.masa_core = None
+        n_core_l = 2 + len(self.core_extra)
+        if f.get('masa_loop'):
+            ml = f['masa_loop']
+            self.masa_embed = MasaLoop(n_core_l, ml['projs'], ml.get('groups', 2), ml.get('mode', 'direct'))
+        if f.get('masa_core'):
+            mc = f['masa_core']
+            core_b = [self.blocks[1], self.blocks[2], *self.core_extra]
+            w0 = core_b[0].self_attn.q_proj.weight
+            self.masa_core = MasaCore(w0.shape[0], w0.shape[1], n_core_l, int(mc['S']), mc['projs'], mc.get('mlp', False))
+            for b in core_b:  # the replaced per-layer projections are removed (honest parameter count)
+                for p_ in mc['projs']:
+                    delattr(b.self_attn, f'{p_}_proj')
         self._cpn = []
         if f.get('cprms') is not None:
             # L204 (user, 11 Dec: "variants in the core layers too, not only in T"): the two pre-norms of every shared core
@@ -1815,34 +1965,97 @@ class DotPair(DotRecurrent):
             j = min(r, ls['sets']) - 1 if ls['wrap'] == 'clamp' else (r - 1) % ls['sets']
             core_blocks = self._layer_sets[j]
         cn, odd = self.f.get('core_norm'), int(loop or 1) % 2 == 1
+        # L216 (user, 12 Dec: "loop 1 with many layers, later loops with only a few?"; "dropout differing between loops?"):
+        # the core blocks a loop >= 2 runs - a fixed subset (loop_blocks: tail3 = B4..B6, head3 = B1..B3, tail2 = B5, B6;
+        # also an evaluation-only override eval_mode['loop_blocks']) or, in training only, each block dropped with
+        # probability layerdrop (seeded by step, loop and block; at least one block kept). Loop 1 always runs every block.
+        # L216b: unit dropout in training (loops >= 2, or every loop with udrop_all) and a fixed FFN slice in loops >= 2
+        later = int(loop or 1) >= 2
+        udrop = float(self.f.get('udrop', 0.)) if self.training and (later or self.f.get('udrop_all')) else 0.
+        ffn_frac = float(self.f.get('ffn_later', 1.)) if later else 1.
+        keep = None
+        lb = self.f.get('loop_blocks') if self.training else (self.eval_mode.get('loop_blocks') or self.f.get('loop_blocks'))
+        n_core_blocks = len(core_blocks)
+        if int(loop or 1) >= 2 and lb:
+            keep = {'tail3': [n_core_blocks - 3, n_core_blocks - 2, n_core_blocks - 1], 'head3': [0, 1, 2],
+                    'tail2': [n_core_blocks - 2, n_core_blocks - 1]}[lb]
+        elif int(loop or 1) >= 2 and self.training and self.f.get('layerdrop'):
+            g = torch.Generator().manual_seed(777 + 7919 * int(getattr(self, '_step_now', 0)) + 31 * int(loop))
+            keep = [j for j in range(n_core_blocks) if float(torch.rand(1, generator=g)) >= float(self.f['layerdrop'])]
+            keep = keep or [n_core_blocks - 1]
         if self.f.get('core_rev_alt') and not odd:  # L206: even loops run the shared core blocks in reverse order
             core_blocks = tuple(core_blocks)[::-1]
         mode = ('post' if cn == 'post' or (cn == 'prepost' and int(loop or 1) >= 2) or (cn == 'postpre' and int(loop or 1) == 1)
                 else 'pre')
         mode = getattr(self, '_mode_override', None) or mode  # L207: a curriculum phase fixes the arrangement
         swap = bool(self.f.get('core_order_alt')) and not odd
+        # L217 (user, 12 Dec: share W_q/k/v between layers - one set in loop 1, another in later loops, no new
+        # parameters): core blocks paired (B1, B2), (B3, B4), (B5, B6); in loop 1 both blocks of a pair use the first
+        # block's projections named in qkv_bank, in loops >= 2 the second block's
+        banks = None
+        if self.f.get('qkv_bank'):
+            full = tuple(core_blocks)
+            src = [full[(i // 2) * 2 + (1 if later else 0)].self_attn for i in range(len(full))]
+            banks = [(src[i], self.f['qkv_bank']) for i in range(len(full))]
+        elif not self.training and self.eval_mode.get('swap'):
+            # L218 (user, 12 Dec: in a single pass, does swapping W_q / W_k / W_v between layers hurt?) - evaluation
+            # only: every core block uses its pair partner's (B1<->B2, B3<->B4, B5<->B6) projections named in 'swap'
+            full = tuple(core_blocks)
+            banks = [(full[i ^ 1].self_attn, self.eval_mode['swap']) for i in range(len(full))]
+        aws = None  # L219: per-layer synthesised attention matrices (MASA on the loop, or MASA as published on the core)
+        if getattr(self, 'masa_embed', None) is not None:
+            full = tuple(core_blocks)
+            cs = self.masa_embed.coeffs(loop)
+            aws = [dict() for _ in full]
+            for p_, c_ in cs.items():
+                st = torch.stack([getattr(b.self_attn, f'{p_}_proj').weight for b in full])
+                w_ = torch.einsum('ls,soi->loi', c_.to(st.dtype), st)
+                for l_ in range(len(full)):
+                    aws[l_][p_] = w_[l_]
+        elif getattr(self, 'masa_core', None) is not None:
+            ws_ = self.masa_core.weights()
+            aws = [{p_: w_[l_] for p_, w_ in ws_.items()} for l_ in range(len(tuple(core_blocks)))]
         if self.sand is not None:  # L208: the sandwich core - the loop's block order, the shared T before blocks 2..n
-            if self.f.get('sand_share'):  # L209: the loop T's own anchor W n(e)
+            if getattr(self, 'sand_pos', None) is not None:  # L215: each position computes its own anchor below
+                u = None
+            elif self.f.get('sand_share'):  # L209: the loop T's own anchor W n(e)
                 u = a[0] if a is not None else self.translators[0].anchor(e)
             elif self.f.get('sand_anchor') is False:  # L214: renormalise + receiver code only, no input anchor
                 u = torch.zeros((), dtype=h.dtype, device=h.device)
             else:
                 u = a[-1] if a is not None else self.sand.anchor(e)
             order = self._sand_order(loop, len(core_blocks))
+            if keep is not None:
+                order = [j for j in order if j in keep]
             if self.f.get('sand_prms') is not None:  # L212: the sandwich T's output norm as a loop-rotating partial norm
                 self.sand.norm_out.loop = loop
             for p_, j in enumerate(order):
-                if p_ > 0:
-                    h = self.sand(h, u, j)
+                if p_ > 0 or (keep is not None and j != 0):  # L216: a subset entering at block j gets its T too
+                    if getattr(self, 'sand_pos', None) is not None:  # L215: the position's own T and anchor
+                        pt = self.sand_pos[p_ - 1]
+                        h = pt(h, pt.anchor(e), 0)
+                    else:
+                        h = self.sand(h, u, j)
                 # L212: the core arrangement (pre / post-norm, sub-layer order) applies inside the sandwich core too
-                h = (core_blocks[j](h, pos, segments) if mode == 'pre' and not swap
-                     else self._core_step(core_blocks[j], h, pos, segments, mode, swap))
+                bk = None if banks is None else banks[j]
+                aw_ = None if aws is None else aws[j]
+                h = (core_blocks[j](h, pos, segments) if mode == 'pre' and not swap and not (udrop or ffn_frac < 1)
+                     and bk is None and aw_ is None
+                     else self._core_step(core_blocks[j], h, pos, segments, mode, swap, udrop, ffn_frac, bk, aw_))
             core_blocks = ()
+        if keep is not None and core_blocks:  # L216: the plain core runs only the kept blocks
+            core_blocks = tuple(core_blocks[j] for j in keep)
+            banks = None if banks is None else [banks[j] for j in keep]
+            aws = None if aws is None else [aws[j] for j in keep]
         for i, block in enumerate(core_blocks):
             if i in mids:
                 j = mids[i]
                 h = self._mids()[j](h, e, anchor=None if a is None else a[len(self.translators) + j])
-            h = block(h, pos, segments) if mode == 'pre' and not swap else self._core_step(block, h, pos, segments, mode, swap)
+            bk = None if banks is None else banks[i]
+            aw_ = None if aws is None else aws[i]
+            h = (block(h, pos, segments) if mode == 'pre' and not swap and not (udrop or ffn_frac < 1) and bk is None
+                 and aw_ is None
+                 else self._core_step(block, h, pos, segments, mode, swap, udrop, ffn_frac, bk, aw_))
         if self.f.get('highway') is not None and loop is not None and loop >= 2:  # L186: u_t = u_(t-1) + alpha_t Delta_t
             g = (torch.sigmoid(h_in.float() @ self.hw_w.float() + self.hw_beta.float()).unsqueeze(-1)
                  if self.f['highway'] == 'tokgate' else torch.sigmoid(self.hw_beta.float()))
@@ -1869,6 +2082,13 @@ class DotPair(DotRecurrent):
         up = (oc - hc)[:, idx.clamp_min(0)] * (idx >= 0).to(h.dtype)[None, :, None]
         return up
 
+    def eval_variants(self):
+        v = super().eval_variants()
+        if self.f.get('layerdrop') or self.f.get('loop_blocks'):  # L216: cheap later loops, measured on the same model
+            for lb in ('tail3', 'head3'):
+                v += [(f'r{k}_{lb}', dict(steps=k, loop_blocks=lb)) for k in (2, 4)]
+        return v
+
     def _sand_order(self, loop, n):
         """L208: the core block order of a loop - a training override (the order-robust phase), else loop 1 canonical and
         later loops 'rev' (even loops reversed) or 'rand' (a fixed random permutation per loop index)."""
@@ -1889,18 +2109,73 @@ class DotPair(DotRecurrent):
         return torch.randperm(n, generator=torch.Generator().manual_seed(20261211 + r)).tolist()
 
     @staticmethod
-    def _core_step(block, h, pos, segments, mode, swap):
+    def _attn_banked(att, src, which, x, pos, segments):
+        """L217: block attention whose q / k / v projections (those named in `which`) come from block `src`'s attention
+        module; everything else (QK-norms, RoPE, o_proj) stays the block's own (as dot_pool Attention.forward)."""
+        from efficient_llm.dot_pool.model import attend
+        c = att.c
+        b, t, _ = x.shape
+        qp = src.q_proj if 'q' in which else att.q_proj
+        kp = src.k_proj if 'k' in which else att.k_proj
+        vp = src.v_proj if 'v' in which else att.v_proj
+        q = att.q_norm(qp(x).view(b, t, c.heads, c.head_dim))
+        k = att.k_norm(kp(x).view(b, t, c.kv_heads, c.head_dim))
+        v = vp(x).view(b, t, c.kv_heads, c.head_dim)
+        angles = pos.float()[..., None] * att.inv
+        angles = torch.cat([angles, angles], -1)[:, :, None, :]
+        cos, sin = angles.cos().to(q.dtype), angles.sin().to(q.dtype)
+
+        def rotary(z):
+            return z * cos + torch.cat([-z[..., c.head_dim // 2:], z[..., :c.head_dim // 2]], -1) * sin
+        return att.o_proj(attend(rotary(q), rotary(k), v, segments, c.backend))
+
+    @staticmethod
+    def _attn_weights(att, ws, x, pos, segments):
+        """L219: block attention with explicit projection matrices ws = {'q','k','v'(,'o'): (out, in)} (missing ones are
+        the block's own); QK-norms and RoPE the block's own (as dot_pool Attention.forward)."""
+        from efficient_llm.dot_pool.model import attend
+        c = att.c
+        b, t, _ = x.shape
+        lin = lambda name: (lambda z: F.linear(z, ws[name].to(z.dtype))) if name in ws else getattr(att, f'{name}_proj')
+        q = att.q_norm(lin('q')(x).view(b, t, c.heads, c.head_dim))
+        k = att.k_norm(lin('k')(x).view(b, t, c.kv_heads, c.head_dim))
+        v = lin('v')(x).view(b, t, c.kv_heads, c.head_dim)
+        angles = pos.float()[..., None] * att.inv
+        angles = torch.cat([angles, angles], -1)[:, :, None, :]
+        cos, sin = angles.cos().to(q.dtype), angles.sin().to(q.dtype)
+
+        def rotary(z):
+            return z * cos + torch.cat([-z[..., c.head_dim // 2:], z[..., :c.head_dim // 2]], -1) * sin
+        return lin('o')(attend(rotary(q), rotary(k), v, segments, c.backend))
+
+    @staticmethod
+    def _core_step(block, h, pos, segments, mode, swap, drop=0., ffn_frac=1., bank=None, aw=None):
         """L206 (user, 11 Dec: "keep the main parameters but change factors such as pre-norm -> post-norm in the core
         between loops"): the same block weights and norms in another arrangement. post: h = n1(h + Attn(h)), then
         h = n2(h + MLP(h)) (input_layernorm / post_attention_layernorm reused as the post-norms); swap: the MLP sub-layer
         before the attention sub-layer (each with its own pre-norm, or post-norm in post mode)."""
         n1, n2 = block.input_layernorm, block.post_attention_layernorm
+        # L216b: drop = unit dropout on each sub-layer's output (the caller passes it in training only); ffn_frac < 1 runs
+        # only the first ffn_frac of the FFN hidden units (a fixed slice, training and inference alike)
+        d = (lambda y: F.dropout(y, drop, True)) if drop else (lambda y: y)
+
+        def ffn(x):
+            if ffn_frac >= 1:
+                return block.mlp(x)
+            m, k = block.mlp, int(round(block.mlp.gate_proj.weight.shape[0] * ffn_frac))
+            return F.linear(F.silu(F.linear(x, m.gate_proj.weight[:k])) * F.linear(x, m.up_proj.weight[:k]),
+                            m.down_proj.weight[:, :k])
+
+        def sa(x):  # L217: bank = (source attention module, which projections) or None; L219: aw = explicit weights
+            if aw is not None:
+                return DotPair._attn_weights(block.self_attn, aw, x, pos, segments)
+            return block.self_attn(x, pos, segments) if bank is None else DotPair._attn_banked(block.self_attn, bank[0], bank[1], x, pos, segments)
 
         def attn(x):
-            return n1(x + block.self_attn(x, pos, segments)) if mode == 'post' else x + block.self_attn(n1(x), pos, segments)
+            return n1(x + d(sa(x))) if mode == 'post' else x + d(sa(n1(x)))
 
         def mlp(x):
-            return n2(x + block.mlp(x)) if mode == 'post' else x + block.mlp(n2(x))
+            return n2(x + d(ffn(x))) if mode == 'post' else x + d(ffn(n2(x)))
         return attn(mlp(h)) if swap else mlp(attn(h))
 
     def _recur_delta(self, s, e, d, pos, segments):
