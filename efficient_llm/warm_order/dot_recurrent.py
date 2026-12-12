@@ -28,6 +28,38 @@ from .embedding_anchor import EmbeddingAnchor
 from .full_methods import HuginnLM
 
 
+
+# Code review round 2, F10 (12 Dec 2026): the vendored Parcae MuonAdamW (kept byte-identical to the official file, pinned
+# in SHA256SUMS) treats a missing gradient as zero, and the orthogonalised momentum still has full size - an unused matrix
+# took a full-LR "ghost step" along its old momentum. Our DOT optimizer skips such matrices instead (as AdamW and
+# torch.optim do): weight, momentum and second moment unchanged that step. Groups in which every matrix has a gradient
+# (every main DOT arm) step exactly as before. False restores the vendored behaviour (runs launched before 12 Dec 12:00 SGT).
+SKIP_NONE_GRAD = True
+
+
+def muon_skip_none(base):
+    """A subclass of the vendored MuonAdamW whose Muon step leaves gradient-less matrices untouched (F10)."""
+    class SkipNoneGrad(base):
+        @torch.no_grad()
+        def _muon(self, group):
+            params = group['params']
+            dead = [i for i, p in enumerate(params) if p.grad is None] if SKIP_NONE_GRAD else []
+            if not dead:
+                return super()._muon(group)
+            if len(dead) == len(params):
+                return
+            s = self.state[params[0]]
+            kept = [(params[i].detach().clone(), s['m'][i].clone() if 'm' in s else None,
+                     s['v'][i].clone() if 'v' in s else None) for i in dead]
+            super()._muon(group)
+            s = self.state[params[0]]
+            for i, (w, m_i, v_i) in zip(dead, kept):
+                params[i].copy_(w)
+                s['m'][i].copy_(m_i) if m_i is not None else s['m'][i].zero_()
+                s['v'][i].copy_(v_i) if v_i is not None else s['v'][i].zero_()
+    return SkipNoneGrad
+
+
 class ReLU2MLP(nn.Module):
     """Parcae's FFN (their BaseMLP with nonlin ReLU2): down(relu(up(x))^2); two maps, no gate."""
 
@@ -1075,7 +1107,7 @@ class DotRecurrent(EmbeddingAnchor):
                                        adamw_eps=o['eps'], adamw_wd=o['weight_decay'], muon_lr=peak,
                                        muon_momentum=o['muon_momentum'], muon_wd=wd, muon_ns_steps=o['muon_ns_steps'])
 
-        class Scheduled(MuonAdamW):
+        class Scheduled(muon_skip_none(MuonAdamW)):
             t = 0
 
             @torch.no_grad()

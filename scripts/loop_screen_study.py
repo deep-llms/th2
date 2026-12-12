@@ -218,6 +218,12 @@ def qualify(base, seed, arm, config, rows, cal):
     gpu, cpu = build(config, arm, DEVICE, seed), build(config, arm, 'cpu', seed)
     x = rows.batch(cal[:2], 'cpu')
     path = native_path(arm)
+    if SPECS[arm].get('dotrec', {}).get('udrop_all'):
+        # L216b udrop_all drops units in every loop whenever the model is in training mode, so a train-mode forward is
+        # random and CPU / device draws differ (L216 udrop10_all failed here, 12 Dec). Compare the deterministic
+        # (eval-mode) forward; the finite-update check below still runs the stochastic training path on the device.
+        cpu.eval()
+        gpu.eval()
     for perturb in (False, True):
         if perturb:
             with torch.no_grad():

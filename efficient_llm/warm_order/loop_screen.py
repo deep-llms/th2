@@ -2331,6 +2331,33 @@ for _tag, _mlp in (('masacore_qkv_s2', False), ('masacore_qkv_s2_mlp', True)):
     SPECS[f'{_O7}_mha128_muon_lr14e4_p1q100_p1c6c1_parsched_{_tag}_eqw2'] = dict(
         _OD, dotrec=dict(_OD['dotrec'], masa_core=dict(S=2, projs='qkv', mlp=_mlp)))
 
+# L220 (12 Dec, code review area 2 - baseline fairness; local): the main-table baselines' LRs were bracketed at the
+# untilted (2, 4, 2) layout (Parcae 1.4e-3 of {1e-3, 1.4e-3, 2e-3, 4e-3}; DOT-in-Parcae 2e-3 of {1.4e-3, 2e-3, 4e-3})
+# and carried to the tilted (1, 6, 1) main setting, while DOT and GPT8 were bracketed in their own main setting. Bracket
+# them there too (same steps - equal time does not depend on LR): Parcae tilted 1e-3 / 2e-3, DOT-in-Parcae tilted 1.4e-3
+_PO1 = SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2']
+_PD1 = SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_eqw2']
+SPECS['parcae_off_p1c6c1_mu2_lr1e3_pbatch_p1q50_eqw2'] = dict(_PO1, lr_scale=1e-3 / 6e-4)
+SPECS['parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_eqw2'] = dict(_PO1, lr_scale=2e-3 / 6e-4)
+SPECS['parcae_dot_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2'] = dict(_PD1, lr_scale=1.4e-3 / 6e-4)
+
+# L221 (12 Dec, prepared; B200 only with the user's go-ahead): the L216 / L217 arms whose Muon matrices took ghost steps
+# (code review round 2, F10; scripts/ghost_step_audit.py), rerun unchanged except that the DOT optimizer now skips
+# gradient-less matrices (dot_recurrent.muon_skip_none). '_f10' only renames them apart from the confounded L216 runs.
+for _tag in ('tail3', 'head3', 'ldrop50', 'bank_qkv'):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_f10_eqw2'] = dict(
+        SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'])
+
+# L222 (user, 12 Dec: "ok, do what you proposed" - the main comparison at a larger token budget): d2048 at 4x the
+# equal-time budget (~3.2B tokens, ~8 tokens per parameter; 4.3x is the most the pinned E2 + E2X rows allow without
+# repetition). Same specs as the bracketed eqt arms, steps x 4 (equal time is preserved: every arm scales by 4):
+#   looped DOT (1, 6, 1) 2e-3; never-looping DOT (1, 6, 1) 2e-3; tilted Parcae (1, 6, 1) 2e-3 (closest prior);
+#   GPT8 2e-3 (2 seeds) and 2.8e-3 (1 seed) - GPT8's best LR fell with budget (4e-3 lost at 2x, 2.8e-3 spiked once)
+for _a in (f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt',
+           f'{_O7}_mha128_muon_lr2e3_p1q100_p1c6c1_parsched_szinit_d2048_eqt',
+           'parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt', 'parcae_gpt8_lr2e3_d2048_eqt', 'parcae_gpt8_lr28e4_d2048_eqt'):
+    SPECS[_a + '4x'] = dict(SPECS[_a], steps=4 * SPECS[_a]['steps'])
+
 def config_for(arm):
     """The model config of an arm: the default Config unless the spec overrides fields (L45 'config')."""
     from .model import Config

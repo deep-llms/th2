@@ -96,7 +96,7 @@ def main():
             take, unbundled = unbundled[:a.per_part], unbundled[a.per_part:]
             part += 1
             path = a.out/'bundle'/f'part{part:03d}.tar.gz'
-            with tarfile.open(path, 'w:gz') as tar:
+            with tarfile.open(path, 'w:gz', dereference=True) as tar:  # summary.json is a symlink here (a01 bundles: links)
                 for f in take:
                     tar.add(f, arcname=str(f.relative_to(a.out/'run')))
                     summary = f.parent/'summary.json'
