@@ -1,37 +1,47 @@
-#1 +360+a
-#th2-gepj-dot-x5-downstream-launch-20261212-a01
-set -euo pipefail
-export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
-printf 'X5 DOWNSTREAM a01: score 5 more pinned zero-shot tasks on every finished checkpoint (links into a new folder; reads the old runs only; never signals a process)\n'
+#1 +45+a
+#th2-gepj-dot-l216-health-or-wrapup-20261212-a02
+set -uo pipefail
+printf 'READ_ONLY_GEPJ_BATCH_HEALTH_OR_WRAPUP (never signals a process)\n'
 date -u
-hostname
-out=/mnt/local/_outputs/deep-llms_th2/dot_gepj_x5_20261212
-src=$out/src
+out=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l216_20261212
+base=$out/run
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-l216=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l216_20261212
-if [ -e "$out" ]; then echo X5_ALREADY_LAUNCHED; tail -n 20 "$out/queue.log" 2>/dev/null || true; ls -la "$out/bundle" 2>/dev/null || true; exit 0; fi
-test -x "$PY"
-command -v tmux >/dev/null
-mkdir -p "$src"
-cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
-gunzip -c resources/downstream_x5_requests_20261212.json.gz > "$out/requests_x5.json"
-echo "5aa65d693957ca49111ba9b05a245cb6eae525dc88685a79e0535378e6fed740  $out/requests_x5.json" | sha256sum -c -
-(cd "$src" && find efficient_llm scripts eval run_experiments.py -type f -name '*.py' | sort | xargs sha256sum > "$out/src.sha256")
-wc -l "$out/src.sha256"
-nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu --format=csv,noheader
-cmd="$PY -u scripts/x5_downstream_queue.py --out $out --requests $out/requests_x5.json --gpus 0 1 2 3 4 5 6 7 --per-part 60 --stop-when $l216/run/terminal.json > $out/queue.log 2>&1"
-tmux new-session -d -s dotx5_20261212 -c "$src" "$cmd"
-tmux set-option -w -t dotx5_20261212 remain-on-exit on
-echo LAUNCHED_TMUX dotx5_20261212
-sleep 300
-tail -n 30 "$out/queue.log" | cut -c1-220
-python3 - "$out/plan.json" <<'PY' || true
-import json, sys, collections
-p = json.load(open(sys.argv[1]))
-print('PLAN_SCORES', len(p['jobs']), 'TIERS', dict(collections.Counter(j['tier'] for j in p['jobs'])),
-      'UNKNOWN_ARMS', len(p['unknown_arms']))
-print('BATCHES', dict(collections.Counter(j['batch'] for j in p['jobs'])))
-print('UNKNOWN_SAMPLE', p['unknown_arms'][:8])
-PY
-true
+cat "$base/jobs.json" 2>&1 | head -40
+for d in "$base"/s*/*; do
+  case "$d" in *qualification-*) continue;; esac
+  printf '%s ' "${d#$base/}"
+  python3 -c "import json,sys;p=json.load(open(sys.argv[1]));print('step',p.get('step'),'/',p.get('total'),'tok/s',round(p.get('tokens_per_s',0)))" "$d/progress.json" 2>/dev/null || printf 'no progress\n'
+  tail -n 1 "$d/calibration.jsonl" 2>/dev/null | cut -c1-100
+  test -f "$d/summary.json" && python3 -c "import json,sys;v=json.load(open(sys.argv[1]))['nll'];print('  SUMMARY', ' '.join(f'{k}:{v[k]:.4f}' for k in ('native','r1','r2','r4','r8','r16','r32') if k in v))" "$d/summary.json"
+done
+grep -l -E "Traceback|Error" "$base"/logs/*.log 2>/dev/null || printf 'no errors in job logs\n'
+grep -E "START fit|END fit" "$out/supervisor.log" | tail -n 30 | cut -c1-200
+tail -n 4 "$out/supervisor.log" | cut -c1-200
+for f in failure.json handoff-failure.json; do test -e "$base/$f" && { printf '%s: ' "$f"; cat "$base/$f"; }; done
+if test -f "$base/terminal.json"; then
+  printf 'TERMINAL '; cat "$base/terminal.json" | head -c 600; printf '\n'
+  if python3 -c "import json,sys;t=json.load(open(sys.argv[1]));sys.exit(0 if t.get('native_restored') else 1)" "$base/terminal.json"; then
+    test -e "$out/inspection-a01.json" || "$PY" scripts/node_gpu_inspect.py "$out/inspection-a01.json"
+    sha256sum "$out/inspection-a01.json"
+    test -e "$out/gepj_l216_results.tar.gz" || "$PY" scripts/node_bundle_results.py --base "$base" --out "$out/gepj_l216_results"
+    ls -la "$out"/gepj_l216_results.* && sha256sum "$out/gepj_l216_results.tar.gz"
+  else
+    printf 'NATIVE_NOT_RESTORED: no inspection, no next batch\n'
+  fi
+fi
+x5=/mnt/local/_outputs/deep-llms_th2/dot_gepj_x5_20261212
+printf '== X5 downstream: '; grep -c . "$x5/results.jsonl" 2>/dev/null || printf '0\n'
+grep -c '"rc": 0' "$x5/results.jsonl" 2>/dev/null; grep -v '"rc": 0' "$x5/results.jsonl" 2>/dev/null | head -n 8 | cut -c1-200
+grep -E "PLAN|X5_COMPLETE|NO_INTERPRETER" "$x5/queue.log" 2>/dev/null | cut -c1-200; tail -n 3 "$x5/queue.log" 2>/dev/null | cut -c1-200
+cat "$x5/complete.json" 2>/dev/null
+for t in "$x5"/bundle/part*.tar.gz; do test -f "$t" && printf 'X5PART %s %s %s\n' "$t" "$(stat -c %s "$t")" "$(sha256sum "$t" | cut -c1-16)"; done
+tmux ls 2>&1
+ls -la /mnt/local/_gpu_guard/ | tail -n +2
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu,power.draw --format=csv,noheader
+nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader
+sha256sum /tmp/llm_pretrain_burn.py /mnt/local/_gpu_guard/gpu_guard.sh /mnt/local/_gpu_guard/polite_burn.py 2>&1
+ps -eo pid,ppid,lstart,args | grep -E "burn|guard" | grep -v grep | cut -c1-160
+uptime
+
+printf "== leftover read-only find processes (backup search a02)\n"
+ps -eo pid,etime,stat,args | grep -E "find (/code-fsx|/data-fsx|/home|/root)" | grep -v grep | cut -c1-160
