@@ -1,5 +1,5 @@
 #1 +45+a
-#th2-gepj-dot-l216-health-or-wrapup-20261212-a02
+#th2-gepj-dot-l216-health-or-wrapup-20261212-a03
 set -uo pipefail
 printf 'READ_ONLY_GEPJ_BATCH_HEALTH_OR_WRAPUP (never signals a process)\n'
 date -u
@@ -12,7 +12,7 @@ for d in "$base"/s*/*; do
   printf '%s ' "${d#$base/}"
   python3 -c "import json,sys;p=json.load(open(sys.argv[1]));print('step',p.get('step'),'/',p.get('total'),'tok/s',round(p.get('tokens_per_s',0)))" "$d/progress.json" 2>/dev/null || printf 'no progress\n'
   tail -n 1 "$d/calibration.jsonl" 2>/dev/null | cut -c1-100
-  test -f "$d/summary.json" && python3 -c "import json,sys;v=json.load(open(sys.argv[1]))['nll'];print('  SUMMARY', ' '.join(f'{k}:{v[k]:.4f}' for k in ('native','r1','r2','r4','r8','r16','r32') if k in v))" "$d/summary.json"
+  test -f "$d/summary.json" && python3 -c "import json,sys;v=json.load(open(sys.argv[1]))['nll'];j=json.load(open(sys.argv[1]));print('  SUMMARY', ' '.join(f'{k}:{v[k]:.4f}' for k in ('native','r1','r2','r4','r8','r16','r32') if k in v), ' '.join(f'{k}:{x:.4f}' for k,x in sorted(v.items()) if '_' in k and isinstance(x,(int,float))), 'train_s', round(j.get('train_seconds',0)))" "$d/summary.json"
 done
 grep -l -E "Traceback|Error" "$base"/logs/*.log 2>/dev/null || printf 'no errors in job logs\n'
 grep -E "START fit|END fit" "$out/supervisor.log" | tail -n 30 | cut -c1-200
