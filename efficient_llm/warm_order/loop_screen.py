@@ -2423,7 +2423,25 @@ _b = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
 for _tag, _cfg in (('tsmoe8top2s', dict(e=8, top=2, route='s')), ('tsmoe8top1s', dict(e=8, top=1, route='s')),
                    ('tsmoe8top2e', dict(e=8, top=2, route='e'))):
     SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
-        _b, dotrec=dict(_b['dotrec'], t_smoe=_cfg))
+        _b, dotrec=dict(_b['dotrec'], t_smoe=dict(_cfg, router_norm=False)))  # as launched in L231 (raw s; stopped)
+# L232 (user, 13 Dec: "làm và train đúng như MoE chuẩn, mọi thứ theo best practice"; "thử tất"; "4 expert được không"):
+# every expert form, standard training (top-k fp32 router on the normalised state, dropless, balance 0.01 + z 1e-3,
+# Muon, N(0, 0.02)), routed by the state s:
+#   A linear d x d experts, replace W          8 top-2 | 4 top-1
+#   B SwiGLU h256 experts (active = W), replace W (Switch)   8 top-1 | 4 top-1
+#   C SwiGLU h128 experts (active = W), replace W (Mixtral-small)   16 top-2
+#   D W kept as the shared expert + SwiGLU routed experts (DeepSeekMoE)   8 x h64 top-2 | 4 x h128 top-1
+#   E W kept + LoRA experts (MoLoRA)   8 x r32 top-2 | 4 x r64 top-1
+for _tag, _cfg in (('smoeA8', dict(e=8, top=2, kind='linear')), ('smoeA4', dict(e=4, top=1, kind='linear')),
+                   ('smoeB8', dict(e=8, top=1, kind='swiglu', hidden=256)),
+                   ('smoeB4', dict(e=4, top=1, kind='swiglu', hidden=256)),
+                   ('smoeC16', dict(e=16, top=2, kind='swiglu', hidden=128)),
+                   ('smoeD8', dict(e=8, top=2, kind='swiglu', hidden=64, shared=True)),
+                   ('smoeD4', dict(e=4, top=1, kind='swiglu', hidden=128, shared=True)),
+                   ('smoeE8', dict(e=8, top=2, kind='lora', rank=32, shared=True)),
+                   ('smoeE4', dict(e=4, top=1, kind='lora', rank=64, shared=True))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
+        _b, dotrec=dict(_b['dotrec'], t_smoe=dict(_cfg, route='s')))
 
 for _a in (f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt',
            f'{_O7}_mha128_muon_lr2e3_p1q100_p1c6c1_parsched_szinit_d2048_eqt',

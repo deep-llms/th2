@@ -343,8 +343,11 @@ def fit(base, seed, arm, meta, config, rows, ids, cal, measurement):
 
     def calibration(step):
         with (out/'calibration.jsonl').open('a') as f:
-            print(json.dumps(dict(step=step, nll=float(evaluate(cal).mean()),
-                                  block_applications=step*block_applications(arm))), file=f)
+            rec = dict(step=step, nll=float(evaluate(cal).mean()), block_applications=step*block_applications(arm))
+            router = model.router_stats() if hasattr(model, 'router_stats') else None
+            if router is not None:  # L232: sparse MoE-T router load / entropy / aux (running averages)
+                rec['router'] = router
+            print(json.dumps(rec), file=f)
 
     calibration(0)
     started = time.time()
