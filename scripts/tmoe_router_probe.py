@@ -35,7 +35,7 @@ def expert_weights(model):
         for i, row in enumerate(model.tmoe_W):
             ws = [lin.weight.detach().float().flatten() for lin in row]
             if model.tmoe.get('init') == 'random':  # expert 1 is T's own W
-                ws = [model.translators[i].W.weight.detach().float().flatten()] + ws
+                ws = [model.translators[i].mlp.weight.detach().float().flatten()] + ws  # the we translator's W (a Linear)
             out.append(dict(translator=i, norms=[round(float(w.norm()), 2) for w in ws],
                             cos=[[round(float(torch.nn.functional.cosine_similarity(a, b, 0)), 3) for b in ws] for a in ws]))
     elif getattr(model, 'tmoe_A', None) is not None:
