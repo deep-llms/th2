@@ -797,7 +797,8 @@ def full_stats(model, rows, ids, device):
         share = (counts / n).tolist()
         out.update(causal_active_share=share, causal_mean_applications=2 + len(model.middle) * sum(share),
                    topk_applications=model.applications())
-    if isinstance(model, OuroLM):
+    from .ouro_official_lm import OuroOfficialLM  # code review round 2 F14: the official port is not an OuroLM
+    if isinstance(model, (OuroLM, OuroOfficialLM)):
         for q in (.5, .7, .9):
             model.eval_mode = dict(q=q)
             steps = []

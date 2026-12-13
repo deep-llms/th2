@@ -195,7 +195,7 @@ class LoopHeadAttention(nn.Module):
     mode 'add': every existing head stays shared and each loop gets `heads` extra heads (fresh q/k/v, zero o: starts as
     DOT). Parameters + sets x 4 d (heads x head_dim) per block; attention compute x (H + heads) / H."""
 
-    def __init__(self, base, mode, heads, sets, wrap='clamp', shared=None):
+    def __init__(self, base, mode, heads, sets, wrap='clamp', shared=None, init='copy'):
         super().__init__()
         c = base.c
         if c.kv_heads != c.heads or mode not in ('split', 'add', 'partition') or wrap not in ('clamp', 'cycle'):
@@ -224,7 +224,13 @@ class LoopHeadAttention(nn.Module):
         with torch.no_grad():
             s = self.split_at
             for j in range(n_new):
-                if mode == 'split':  # copies of the block's own loop-head slice
+                if mode == 'split' and init == 'fresh':
+                    # L230 (user, 13 Dec: "rerun the directions that were not all-in"): each extra loop set's heads drawn
+                    # independently, at the scale of the block's own slice (no copies, so the sets differ from step 0)
+                    for m, src in ((self.lq[j], base.q_proj.weight[s:]), (self.lk[j], base.k_proj.weight[s:]),
+                                   (self.lv[j], base.v_proj.weight[s:]), (self.lo[j], base.o_proj.weight[:, s:])):
+                        nn.init.normal_(m.weight, std=float(src.std()))
+                elif mode == 'split':  # copies of the block's own loop-head slice
                     self.lq[j].weight.copy_(base.q_proj.weight[s:])
                     self.lk[j].weight.copy_(base.k_proj.weight[s:])
                     self.lv[j].weight.copy_(base.v_proj.weight[s:])
@@ -1095,6 +1101,13 @@ class DotRecurrent(EmbeddingAnchor):
         if str(ROOT) not in sys.path:
             sys.path.insert(0, str(ROOT))
         from recpre_optim.muon_adamw import MuonAdamW, get_muon_param_groups
+        # L225 (13 Dec): the vendored adamw_step / muon_step are torch.compiled once per parameter shape, and dynamo stops
+        # at 8 shapes (fullgraph: a hard error). Arms with a few more distinct shapes (the t_sgate tensors at d1536) hit
+        # it; raise the per-function limit. Compilation only - no numerical change.
+        import torch._dynamo
+        for _k in ('recompile_limit', 'cache_size_limit'):
+            if hasattr(torch._dynamo.config, _k):
+                setattr(torch._dynamo.config, _k, max(int(getattr(torch._dynamo.config, _k)), 64))
         o, total = OPTIM, max(int(self.spec['steps']), 1)
         wd = compute_scaled_muon_wd(o['muon_wd'], self.embed.weight.shape[1])
         # Code review F1 (12 Dec): 2-D *tables* of learned vectors (sand.code, we_codes, pair_codes, ...) are not linear
@@ -1208,9 +1221,12 @@ class DotRecurrent(EmbeddingAnchor):
                                             or self.f.get('masa_loop') or self.eval_mode.get('loop_blocks'))
               else (lambda i: {}))  # L145 / L155 / L164: loop index
         fbk, fb = bool(self.f.get('feedback')), None
+        traj = [] if getattr(self, 'traj_wq', None) is not None else None  # L226: every recurrence's state
         with torch.no_grad(), amp:
             for i in range(n):
                 s = self._recur(s, e, pos, segments, a, *self._depth(i + 1), **lk(i + 1), **({'fb': fb} if fbk else {}))
+                if traj is not None:
+                    traj.append(s)
                 if fbk and i + 1 < n + k:  # L187: the draft readout of this recurrence (no gradient)
                     fb = self._out(s, e, pos, segments, a)
         # full_backprop (A') keeps every recurrence on the gradient path (up to 20 in Huginn's sequence): checkpoint
@@ -1220,16 +1236,31 @@ class DotRecurrent(EmbeddingAnchor):
             dsig = self._depth(n + j + 1)  # L96: the depth signal is an explicit argument (checkpoint recomputes)
             s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
                  else self._recur(s, e, pos, segments, a, *dsig, **lk(n + j + 1), **({'fb': fb} if fbk else {})))
+            if traj is not None:
+                traj.append(s)
             if fbk and j + 1 < k:
                 with torch.no_grad():
                     fb = self._out(s, e, pos, segments, a)
         self._exit_r = int(n + k)  # L186: the exit depth (the lens reads it; _out is never checkpointed)
-        return self._out(s, e, pos, segments, a)
+        self._traj_states = traj
+        try:
+            return self._out(s, e, pos, segments, a)
+        finally:
+            self._traj_states = None
 
     def _out(self, s, e, pos, segments, a=None):
         if segments is not None and self.f.get('t_conv'):
             raise NotImplementedError('the token-mixing translator assumes single-document rows (segments=None)')
         lens, r = getattr(self, 'tout_lens', None), getattr(self, '_exit_r', 1)
+        traj = getattr(self, '_traj_states', None)
+        if traj:  # L226: trajectory readout at T_out
+            h = self._traj_mix(traj, e, a)
+            if not self.coda:
+                return h
+            h = self.blocks[3](h, pos, segments)
+            for block in getattr(self, 'coda_extra', ()):
+                h = block(h, pos, segments)
+            return h
         if lens is not None and r > 1:  # L186: the exit lens (phi(1) = 0: r = 1 takes the plain T_out, 0 extra FLOPs)
             i = len(self.translators) - 1
             phi = 1. - 1. / r
@@ -1244,6 +1275,27 @@ class DotRecurrent(EmbeddingAnchor):
         for block in getattr(self, 'coda_extra', ()):  # L98: a 2-layer coda
             h = block(h, pos, segments)
         return h
+
+    def _traj_mix(self, states, e, a=None):
+        """L226: depth attention of every token and head group over (a_1, s_1, ..., s_r), normalised by T_out's norm."""
+        i = len(self.translators) - 1
+        u = self.translators[i].anchor(e) if a is None else a[i]
+        G, dg = self.traj_wq.shape[0], self.traj_wq.shape[1]
+        B, T, d = u.shape
+        R = len(states)
+        V = torch.stack([u, *states], 2).float().view(B, T, R + 1, G, dg)
+        k = V * torch.rsqrt(V.pow(2).mean(-1, keepdim=True) + 1e-6)
+        ne = self.translators[i].norm_e(e).float().view(B, T, G, dg)
+        q = self.traj_q0.float() + torch.einsum('btgc,gdc->btgd', torch.cat([ne, k[:, :, -1]], -1), self.traj_wq.float())
+        logits = torch.einsum('btgd,btrgd->btrg', q, k) / math.sqrt(dg)
+        delta, gamma = self.traj_bias.float()
+        t = torch.arange(1, R + 1, device=u.device, dtype=torch.float32)
+        prior = gamma.unsqueeze(0) * ((t - R) / R).unsqueeze(-1)  # (R, G), <= 0, 0 at t = r
+        anchor_bias = delta + torch.logsumexp(prior, 0)  # (G,): the anchor's prior weight stays 1/2 at every r
+        bias = torch.cat([anchor_bias.unsqueeze(0), prior], 0)  # (R + 1, G)
+        w = torch.softmax(logits + bias, dim=2)
+        h = (w.unsqueeze(-1) * V).sum(2).reshape(B, T, d)
+        return self.translators[i].norm_out(h.to(u.dtype))
 
     def _tx(self, j, s, e, a=None):
         """Translator for recipient j (0: the core, 1: the head / coda). L56: one shared T plus a recipient code."""
@@ -1260,10 +1312,35 @@ class DotRecurrent(EmbeddingAnchor):
             dt = F.softplus(self.tdecay_dtb.float())
             decay = torch.exp(-dt * torch.exp(self.tdecay_alog.float()))
             return (s.float() * decay + dt * u.float()).to(s.dtype)
+        if getattr(self, 'tmoe', None) is not None:  # L228: mixture of low-rank experts on the injection
+            u = self.translators[i].anchor(e) if a is None else a[i]
+            dA, pi = self._tmoe_terms(i, e) if a is None else a[self._tmoe_pos + i]
+            if pi is None:  # route 's': the token's current state chooses the experts
+                sf = s.float()
+                ns = sf * torch.rsqrt(sf.pow(2).mean(-1, keepdim=True) + 1e-6)
+                pi = torch.softmax(torch.einsum('btd,kd->btk', ns, self.tmoe_R[i].float()), -1)
+            if self.tmoe.get('init') == 'split':  # parameter-neutral: the experts replace W
+                mix = (pi.unsqueeze(-1) * dA).sum(2)
+                return self.translators[i](s, e, anchor=mix.to(u.dtype))
+            if self.tmoe.get('init') == 'random':  # standard MoE: expert 1 = W (u), experts 2..K = dA
+                mix = pi[..., :1] * u.float() + (pi[..., 1:].unsqueeze(-1) * dA).sum(2)
+                return self.translators[i](s, e, anchor=mix.to(u.dtype))
+            extra = (pi.unsqueeze(-1) * dA).sum(2)
+            return self.translators[i](s, e, anchor=u + extra.to(u.dtype))
+        if getattr(self, 'tmoe_after', None) is not None:  # L229: an MoE after the plain T, routed by T's output
+            h = self.translators[i](s, e, anchor=None if a is None else a[i])
+            hf = h.float()
+            z = hf * torch.rsqrt(hf.pow(2).mean(-1, keepdim=True) + 1e-6)
+            pi = torch.softmax(torch.einsum('btd,kd->btk', z, self.tmoa_R[i].float()), -1)
+            low = torch.einsum('btd,krd->btkr', hf, self.tmoa_A[i].float())
+            out = torch.einsum('btkr,kdr->btkd', low, self.tmoa_B[i].float())
+            return (hf + (pi.unsqueeze(-1) * out).sum(2)).to(h.dtype)
         mode = getattr(self, 'sgate_mode', None)
+        if mode == 'lowrank_out' and i == 0:  # L225: the loop T stays plain
+            mode = None
         if mode is not None:  # L122: per-token injection strength g(s)
             u = self.translators[i].anchor(e) if a is None else a[i]
-            sf = s.float()
+            sf = (e if mode == 'lowrank_e' else s).float()  # L225 control: the gate reads the anchor input e
             ns = sf * torch.rsqrt(sf.pow(2).mean(-1, keepdim=True) + 1e-6)
             if mode == 'scalar':
                 g = 2 * torch.sigmoid(ns @ self.sgate_w[i].float() + self.sgate_b[i].float()).unsqueeze(-1)
@@ -1285,6 +1362,13 @@ class DotRecurrent(EmbeddingAnchor):
         at both depths, chunked and checkpointed as token_losses. Full backprop only (every recurrence on the path).
         L102 (user, 30 Nov: train normally, then a short KL phase): teacher = (readout hidden of the scored tokens,
         output weight) of a frozen model; the KL target is then the teacher's prediction and j may equal r."""
+        # code review round 2 F15 (13 Dec): this path starts from s = e, passes no per-loop flags and applies no exit
+        # lens - refuse the configurations it would silently get wrong (none of L97-L104 used them)
+        bad = [k for k in ('loop_mod', 'loop_mod_attn', 'loop_bank', 'loop_heads', 'loop_layers', 'loop_rows',
+                           'loop_slice_attn', 'loop_slice_mlp', 'exit_lens', 'masa_loop', 'qkv_bank', 'loop_blocks',
+                           'layerdrop', 'udrop', 'sand') if self.f.get(k)]
+        if self.f.get('s0') == 'zero' or bad:
+            raise ValueError(f'self-distillation is not implemented with s0=zero / per-loop options {bad}')
         segments = None
         pos = torch.arange(x.shape[1], device=x.device).expand_as(x)
         e = self.blocks[0](self.embed(x) * math.sqrt(self.c.d), pos, segments)
@@ -1670,6 +1754,96 @@ class DotPair(DotRecurrent):
         # Variants (t_sgate): True / 'scalar' (V1) as above; 'cos' (V3): g = 2 sigmoid(alpha (1 - cos(s, u)) + beta), two
         # scalars per translator (geometry: a state already aligned with its injection gets less, a drifted one more);
         # 'lowrank' (V5): a per-channel gate g = 2 sigmoid(B A rms(s)) in R^d, A (64 x d) N(0, 0.02), B (d x 64) zero init.
+        # L226 (user, 13 Dec: idea 2 of docs/DOT_NOVEL_ARCHITECTURE_IDEAS_20261212.md, with the init fix of its review):
+        # trajectory readout at T_out. Sources V_0 = a_1 = W_1 n(e) (T_out's anchor) and V_t = s_t, t = 1..r (every
+        # recurrence's state; the no-grad ones detached). Per head group g (G = heads, d_g = d / G): keys k_t = rms(V_t,g),
+        # query q_g = q0_g + W_g [n_e(e)_g; rms(s_r)_g], logits <q, k_t> / sqrt(d_g) + bias_t with bias_0 = delta_g,
+        # bias_t = gamma_g (t - r) / r for the states and delta_g + logsumexp_t(bias_t) for the anchor (revised 13 Dec, see
+        # below); h = norm_out(sum_t w_t V_t). Read-out only: the core loop is untouched (stationarity kept). Built last.
+        # L228 (user, 13 Dec: "MoE-T, try both the e- and the s-routed version"): a mixture of low-rank experts on the plain
+        # DOT translator, T_j(s, e) = norm_out(s + W_j n_j(e) + sum_k pi_jk dW_jk n_j(e)), dW_jk = B_jk A_jk (rank 64,
+        # B zero init: base-identical at init), K experts per translator (loop T, T_out). The expert terms depend on e
+        # only, so they are computed once per forward; the router pi = softmax(R_j z): z = n_j(e) ('e': once per forward,
+        # token-dependent) or z = rms(s) ('s': at every recurrence, state-dependent). Experts / routers are 3-D tensors
+        # (AdamW). Low rank keeps the cost ~1% (full d x d experts would add ~8% compute per forward at r = 1).
+        # L229 (user, 13 Dec: "keep T as it is, but put an MoE after T, routed by T's output, which carries both e and s"):
+        # h = T_j(s, e); h' = h + sum_k pi_k(h) B_k A_k h, pi = softmax(R_j rms(h)) - a per-token, per-recurrence choice
+        # (as an MoE layer's router reads that layer's hidden state). Low-rank experts (rank r), standard random init
+        # (A, B ~ N(0, 0.02)), 3-D tensors (AdamW); computed at every application (~2% per loop at r = 128, K = 4).
+        self.tmoe_after = None
+        if f.get('t_moe_after'):
+            ca = {**dict(k=4, rank=128), **f['t_moe_after']}
+            if f.get('t_form') != 'we' or f.get('layout') != 'pair' or any(
+                    f.get(k) for k in ('t_moe', 't_sgate', 't_decay', 'traj_out', 'tout_lens', 'pair_shared_we', 'sand',
+                                       'feedback', 'depth_signal', 't_depth', 'we_codes', 'pair_codes')):
+                raise ValueError('t_moe_after is defined on the plain we pair translators')
+            nt, K, rk = len(self.translators), int(ca['k']), int(ca['rank'])
+            self.tmoe_after = ca
+            self.tmoa_A = nn.Parameter(torch.randn(nt, K, rk, config.d) * .02)
+            self.tmoa_B = nn.Parameter(torch.randn(nt, K, config.d, rk) * .02)
+            self.tmoa_R = nn.Parameter(torch.randn(nt, K, config.d) * .02)
+        self.tmoe = None
+        if f.get('t_moe'):
+            cfg = {**dict(k=4, rank=64, route='s'), **f['t_moe']}
+            if f.get('t_form') != 'we' or f.get('layout') != 'pair' or any(
+                    f.get(k) for k in ('t_sgate', 't_decay', 'traj_out', 'tout_lens', 'pair_shared_we', 't_proj', 'sand',
+                                       'feedback', 'depth_signal', 't_depth', 'we_codes', 'pair_codes')):
+                raise ValueError('t_moe is defined on the plain we pair translators')
+            if cfg['route'] not in ('s', 'e'):
+                raise ValueError('t_moe route is s or e')
+            nt, K = len(self.translators), int(cfg['k'])
+            self.tmoe = cfg
+            if cfg.get('init') == 'split':
+                # parameter-neutral split (user, 13 Dec: "split T into experts so no parameters are added"): W is replaced
+                # by K low-rank experts of rank d / (2K) (K = 4: rank 96), so sum_k 2 r d = d^2 = W's size; standard
+                # random init (A ~ N(0, 0.02), B ~ N(0, 1 / r): each expert's output has W n(e)'s scale);
+                # T_j = norm_out(s + sum_k pi_k B_k A_k n_j(e)). W itself is left unused (no gradient; not counted).
+                rk = int(cfg.get('mult', 1)) * config.d // (2 * K)  # mult 2 (user): twice W's parameters, K experts
+                cfg['rank'] = rk
+                self.tmoe_A = nn.Parameter(torch.randn(nt, K, rk, config.d) * .02)
+                self.tmoe_B = nn.Parameter(torch.randn(nt, K, config.d, rk) / math.sqrt(rk))
+            elif cfg.get('init') == 'random':
+                # standard MoE from scratch (user, 13 Dec: "standard MoE does not start as no-MoE - try MoE from the
+                # start"): expert 1 is the translator's own W, experts 2..K new d x d maps drawn like W (N(0, 0.02));
+                # T_j = norm_out(s + sum_k pi_k W_k n_j(e)) - no shared term, not base-identical at init
+                if cfg['rank'] is not None:
+                    raise ValueError("t_moe init 'random' is defined for full d x d experts")
+                self.tmoe_W = nn.ModuleList(nn.ModuleList(nn.Linear(config.d, config.d, bias=False) for _ in range(K - 1))
+                                            for _ in range(nt))
+                for row in self.tmoe_W:
+                    for lin in row:
+                        nn.init.normal_(lin.weight, std=0.02)
+            elif cfg['rank'] is None:
+                # full d x d experts (user, 13 Dec: "try both low-rank and d x d experts"): one zero-init Linear per
+                # (translator, expert), the same shape as W, so they join W's Muon group (no new compiled shapes);
+                # ~+5% compute per forward at r = 1 (equal time: read with the measured train-seconds correction)
+                self.tmoe_W = nn.ModuleList(nn.ModuleList(nn.Linear(config.d, config.d, bias=False) for _ in range(K))
+                                            for _ in range(nt))
+                for row in self.tmoe_W:
+                    for lin in row:
+                        nn.init.zeros_(lin.weight)
+            else:
+                rk = int(cfg['rank'])
+                self.tmoe_A = nn.Parameter(torch.randn(nt, K, rk, config.d) * .02)
+                self.tmoe_B = nn.Parameter(torch.zeros(nt, K, config.d, rk))
+            self.tmoe_R = nn.Parameter(torch.randn(nt, K, config.d) * .02)
+        self.traj_wq = None
+        if f.get('traj_out'):
+            if f.get('t_form') != 'we' or not self.final_t or not self.coda or any(
+                    f.get(k) for k in ('tout_lens', 'feedback', 'highway', 't_sgate', 'multires', 't_decay', 'sand')):
+                raise ValueError('traj_out is defined on the plain we pair (T_out + coda) without other exit options')
+            G = config.heads
+            dg = config.d // G
+            self.traj_wq = nn.Parameter(torch.zeros(G, dg, 2 * dg))
+            self.traj_q0 = nn.Parameter(torch.zeros(G, dg))
+            # L230 'uniform' (user, 13 Dec: all-in): beta = 0 and + ln r on the anchor's logit (w_0 = 1/2, the states share
+            # the other half equally): every recurrence's state is read from step 0 (not base-identical at r >= 2)
+            self.traj_uniform = f['traj_out'] == 'uniform'
+            # L226 revised (13 Dec, ideas doc section 7.3 - the beta = -8 init starved the middle states of gradient and,
+            # once opened, diluted the anchor to 1 / (r + 1)): a recency prior p_t = gamma (t - r) / r <= 0 on the states,
+            # and the anchor's logit + logsumexp_t p_t, so the anchor's prior weight is 1/2 at every r. gamma = 2.5: at
+            # r = 1 w = (1/2, 1/2) = the base T_out exactly; at r = 2 (1/2, 0.11, 0.39). 'uniform': gamma = 0 (states equal).
+            self.traj_bias = nn.Parameter(torch.tensor([[0.] * G, [0. if self.traj_uniform else 2.5] * G]))  # delta, gamma
         self.sgate_w = self.sgate_b = self.sgate_ab = self.sgate_A = self.sgate_B = None
         self.sgate_mode = None
         if f.get('t_sgate'):
@@ -1682,7 +1856,10 @@ class DotPair(DotRecurrent):
                 self.sgate_b = nn.Parameter(torch.zeros(nt))
             elif mode == 'cos':
                 self.sgate_ab = nn.Parameter(torch.zeros(nt, 2))
-            elif mode == 'lowrank':
+            elif mode in ('lowrank', 'lowrank_e', 'lowrank_out'):
+                # L225 controls (13 Dec): 'lowrank_e' computes the gate from n(e) instead of n(s) (token-dependent, not
+                # state-dependent: separates "adaptive injection" from "a small extra nonlinearity"); 'lowrank_out' gates
+                # T_out only (the loop T stays plain). Same parameters and init as 'lowrank'.
                 self.sgate_A = nn.Parameter(torch.randn(nt, 64, config.d) * .02)
                 self.sgate_B = nn.Parameter(torch.zeros(nt, config.d, 64))
             else:
@@ -1793,7 +1970,8 @@ class DotPair(DotRecurrent):
                 for j in range(1, sets):
                     blocks = list(core)
                     for p_ in own:
-                        self.loop_layer_new.append(copy.deepcopy(core[p_]))
+                        # L230: 'fresh' draws each extra set's block independently (as a new block of the base init)
+                        self.loop_layer_new.append(fresh() if ll.get('init') == 'fresh' else copy.deepcopy(core[p_]))
                         blocks[p_] = self.loop_layer_new[-1]
                     layer_sets.append(blocks)
             elif kind == 'add':
@@ -1961,7 +2139,22 @@ class DotPair(DotRecurrent):
             a = a + tuple(t.anchor(e) for t in self._mids())
             if getattr(self, 'sand', None) is not None and self.sand.own_w:  # L208: the sandwich T's anchor, last
                 a = a + (self.sand.anchor(e),)
+            if getattr(self, 'tmoe', None) is not None:  # L228: expert terms (and e-routed weights), once per forward
+                self._tmoe_pos = len(a)
+                a = a + tuple(self._tmoe_terms(i, e) for i in range(len(self.translators)))
         return a
+
+    def _tmoe_terms(self, i, e):
+        """L228: (dA, pi_e) for translator i: dA (B, T, K, d) = B_k A_k n_i(e); pi_e (B, T, K) for route 'e' else None."""
+        ne = self.translators[i].norm_e(e).float()
+        if self.tmoe['rank'] is None:
+            nx = self.translators[i].norm_e(e)
+            dA = torch.stack([lin(nx) for lin in self.tmoe_W[i]], 2).float()
+        else:
+            low = torch.einsum('btd,krd->btkr', ne, self.tmoe_A[i].float())
+            dA = torch.einsum('btkr,kdr->btkd', low, self.tmoe_B[i].float())
+        pi = torch.softmax(torch.einsum('btd,kd->btk', ne, self.tmoe_R[i].float()), -1) if self.tmoe['route'] == 'e' else None
+        return dA, pi
 
     def _recur(self, s, e, pos, segments, a=None, dsig=None, loop=None, fb=None):
         if loop is not None:  # L145: the recurrence index for the loop-modulated core FFNs (set inside: recompute-safe)

@@ -248,7 +248,7 @@ class DotSandwichStop(DotSandwich):
             h = h * math.sqrt(self.c.d)
         active = torch.ones(x.shape, dtype=torch.bool, device=x.device)
         used = torch.zeros(x.shape, dtype=torch.long, device=x.device)
-        entropies = []
+        entropies, ent_targets = [], []
         budget = None
         if self.sw.get('budget'):
             blog = F.rms_norm(h.float(), (self.c.d,), eps=1e-6) @ self.budget_router.float().t()
@@ -258,7 +258,9 @@ class DotSandwichStop(DotSandwich):
             if self.records is not None:
                 self.records.append(('budget', h.detach(), bidx, active.clone(), ball))
             if sample and torch.is_grad_enabled():
-                entropies.append(torch.distributions.Categorical(logits=blog).entropy())
+                bent = torch.distributions.Categorical(logits=blog).entropy()
+                entropies.append(bent)
+                ent_targets.append(torch.full_like(bent.reshape(-1), ENT_TARGET_FRAC * math.log(blog.shape[-1])))
         if self._static_path() and self.fast_fixed:
             # one statically known middle per step and no STOP: no policy, no masks; only that block runs, and the
             # recipient terms broadcast (same values as the generic path below; tests/test_dot_fixed_improve.py)
@@ -297,7 +299,13 @@ class DotSandwichStop(DotSandwich):
             if sample and torch.is_grad_enabled():
                 lp = torch.log_softmax(logits, -1)
                 ent = -(lp.exp() * lp.masked_fill(~allowed, 0.)).sum(-1)
-                entropies.append(ent[decide])
+                # code review round 2 F13 (13 Dec): only decisions with >= 2 legal actions carry an entropy, and each
+                # one's target is ENT_TARGET_FRAC * ln(its legal count) (with fixed_path the old ln(k + 1) target was
+                # unreachable, so alpha ran to its cap)
+                n_act = allowed.expand_as(logits).sum(-1)
+                sel = decide & (n_act >= 2)
+                entropies.append(ent[sel])
+                ent_targets.append(ENT_TARGET_FRAC * n_act[sel].float().log())
             go = active & (a != k)
             if self.trace is not None:
                 self.trace.append(torch.where(go, a, torch.full_like(a, k)).detach())
@@ -316,8 +324,7 @@ class DotSandwichStop(DotSandwich):
             flat = torch.cat([e.reshape(-1) for e in entropies])
             if flat.numel():
                 entropy = flat.mean()
-                n_allowed = float(k + 1)
-                target = ENT_TARGET_FRAC * math.log(n_allowed)
+                target = float(torch.cat([t.reshape(-1) for t in ent_targets]).mean())
                 with torch.no_grad():
                     self.log_alpha.add_(ENT_LR * (target - float(entropy))).clamp_(math.log(1e-4), math.log(1.))
                 self.aux = -self.log_alpha.exp().detach() * entropy

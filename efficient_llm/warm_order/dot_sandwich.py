@@ -233,6 +233,8 @@ class DotSandwich(EmbeddingAnchor):
                     logp = torch.log_softmax(self._router_logits(state, step), -1).gather(-1, choice.unsqueeze(-1)).squeeze(-1)
                     total = total + (logp[:, p0:-1] * adv[g]).mean()
             return MPG_WEIGHT * total / MPG_PATHS
+        # code review round 2 F16 (13 Dec): loop over the steps that actually ran (len(self._logits)); with
+        # loop_phase / rand_depth the forward can run fewer than sw['depth'] steps
         if mode == 'branch' and self._logits:
             # Branch at every step over every middle, let the router continue greedily from the new state, and
             # use the final losses as soft targets for that step (search-improved policy targets, cost depth x K).
@@ -241,7 +243,7 @@ class DotSandwich(EmbeddingAnchor):
             current = [c[:rows] for c in self._choices]
             targets = []
             with torch.no_grad():
-                for step in range(self.sw['depth']):
+                for step in range(len(logits)):
                     alts = []
                     for j in range(len(self.middles)):
                         self.forced = {s: current[s] for s in range(step)}
@@ -254,18 +256,18 @@ class DotSandwich(EmbeddingAnchor):
                     targets.append(torch.softmax(-(q - q.min(-1, keepdim=True).values) / CF_TAU, -1))
             k = len(self.middles)
             return sum(F.cross_entropy(logits[s][:, p0:-1].reshape(-1, k), targets[s].reshape(-1, k))
-                       for s in range(self.sw['depth'])) / self.sw['depth']
+                       for s in range(len(logits))) / len(logits)
         if mode == 'cf' and self._logits:
             rows = min(CF_ROWS, x.shape[0])
             logits = [g[:rows] for g in self._logits]
             current = [c[:rows] for c in self._choices]
             labels = []
             with torch.no_grad():  # counterfactual forwards only; the router loss below keeps its graph
-                for step in range(self.sw['depth']):
+                for step in range(len(logits)):
                     alts = []
                     for j in range(len(self.middles)):
                         self.forced = {s: (torch.full_like(current[s], j) if s == step else current[s])
-                                       for s in range(self.sw['depth'])}
+                                       for s in range(len(logits))}
                         try:
                             alts.append(super().token_losses(x[:rows], (0, 1, 2, 3)))
                         finally:
@@ -278,8 +280,8 @@ class DotSandwich(EmbeddingAnchor):
             k = len(self.middles)
             total = sum(F.cross_entropy(logits[step][:, p0:-1].reshape(-1, k),
                                         labels[step].reshape(-1, k) if self.sw.get('soft') else labels[step].reshape(-1))
-                        for step in range(self.sw['depth']))
-            return total / self.sw['depth']
+                        for step in range(len(logits)))
+            return total / len(logits)
         return None
 
     def _train_depth(self):

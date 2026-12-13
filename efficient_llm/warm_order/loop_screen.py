@@ -2353,6 +2353,67 @@ for _tag in ('tail3', 'head3', 'ldrop50', 'bank_qkv'):
 # repetition). Same specs as the bracketed eqt arms, steps x 4 (equal time is preserved: every arm scales by 4):
 #   looped DOT (1, 6, 1) 2e-3; never-looping DOT (1, 6, 1) 2e-3; tilted Parcae (1, 6, 1) 2e-3 (closest prior);
 #   GPT8 2e-3 (2 seeds) and 2.8e-3 (1 seed) - GPT8's best LR fell with budget (4e-3 lost at 2x, 2.8e-3 spiked once)
+# L224 (user, 13 Dec "ok": recheck the "loop-owned parameters never help" memo, whose arms ran with Muon ghost steps, F10):
+# the two loop-owned designs of L151 / L155 on the current recipe ((1, 6, 1), tilted sampler, 1.4e-3, eqw2) with the fixed
+# DOT optimizer - per-loop attention heads (2 of 6 heads owned per loop set, 3 sets, clamp) and the last core block owned
+# per loop set (3 sets). Equal compute per step (only parameters added), so the base's 72,960 steps.
+for _tag, _key, _val in (('lhsplit_clamp', 'loop_heads', dict(mode='split', heads=2, sets=3, wrap='clamp')),
+                         ('ll_split_last', 'loop_layers', dict(kind='split', own=(5,), sets=3))):
+    _b = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_f10_eqw2'] = dict(_b, dotrec=dict(_b['dotrec'], **{_key: _val}))
+
+# L225 (user, 13 Dec "ok" to A + B): (A) the state-dependent injection gate (t_sgate 'lowrank', +0.39M at d1536) - the only
+# add-on that ever passed (L131, d1536 -0.011 / -0.007, on the pre-Muon recipe) - on the current recipe, with its controls:
+# the gate read from n(e) instead of n(s) ('lowrank_e': token- but not state-dependent) and T_out only ('lowrank_out');
+# d1536 (where it won) and the d768 main-table seeds. (B) the d2048 gap to DOT-in-Parcae: Parcae's injection combination
+# (t_decay) on our DOT at d2048 2x, and DOT-in-Parcae at d2048 4x beside L222.
+for _base in (f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d1536_eqt', f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2'):
+    for _tag, _mode in (('wesgl', 'lowrank'), ('wesgle', 'lowrank_e'), ('wesglo', 'lowrank_out')):
+        _n = _base.replace('_parsched_', f'_parsched_{_tag}_')
+        SPECS[_n] = dict(SPECS[_base], dotrec=dict(SPECS[_base]['dotrec'], t_sgate=_mode))
+_b2x = SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt2x']
+SPECS[f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_tdecay_d2048_eqt2x'] = dict(_b2x, dotrec=dict(_b2x['dotrec'], t_decay=True))
+SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt4x'] = dict(
+    SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt'], steps=4 * SPECS['parcae_dot_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt']['steps'])
+
+# L226 (user, 13 Dec: "and idea 2 of that doc too"): trajectory readout at T_out (docs/DOT_NOVEL_ARCHITECTURE_IDEAS_20261212.md
+# idea 2, with the review's init fix: base-identical at every r) on the main d768 recipe; +0.20M (AdamW), read-out only
+_b = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_traj_eqw2'] = dict(_b, dotrec=dict(_b['dotrec'], traj_out=True))
+
+# L228 (user, 13 Dec: "MoE-T, try both the e- and the s-routed version"): mixture of 4 low-rank (64) experts on the plain
+# DOT translators (loop T and T_out), routed by n(e) (once per forward) or by rms(s) (every recurrence); +0.79M, AdamW
+_b = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _route in ('s', 'e'):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tmoe{_route}_eqw2'] = dict(
+        _b, dotrec=dict(_b['dotrec'], t_moe=dict(k=4, rank=64, route=_route)))
+    # full d x d experts (user, 13 Dec: "try both low-rank and d x d experts"): +4.72M, Muon, same steps (equal tokens);
+    # read at equal time with the measured train-seconds correction
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tmoe{_route}full_eqw2'] = dict(
+        _b, dotrec=dict(_b['dotrec'], t_moe=dict(k=4, rank=None, route=_route)))
+    # standard MoE from scratch (user, 13 Dec): expert 1 = W, experts 2-4 random like W, no shared term; +3.54M, Muon
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tmoe{_route}std_eqw2'] = dict(
+        _b, dotrec=dict(_b['dotrec'], t_moe=dict(k=4, rank=None, route=_route, init='random')))
+    # parameter-neutral split (user, 13 Dec): W replaced by 4 random-init rank-96 experts (4 x 2 x 96 x 768 = 768^2)
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tmoe{_route}split_eqw2'] = dict(
+        _b, dotrec=dict(_b['dotrec'], t_moe=dict(k=4, rank=None, route=_route, init='split')))
+# L229 (user, 13 Dec): parameter-neutral splits into 2 / 3 experts (rank 192 / 128), and twice W's parameters split into 4
+# (rank 192; +1 W per translator, vs +3 W for four d x d experts) - state-routed; and an MoE after the plain T
+for _tag, _cfg in (('tmoessplit2', dict(k=2, init='split')), ('tmoessplit3', dict(k=3, init='split')),
+                   ('tmoessplit4x2', dict(k=4, init='split', mult=2))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
+        _b, dotrec=dict(_b['dotrec'], t_moe=dict(rank=None, route='s', **_cfg)))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tmoeafter_eqw2'] = dict(
+    _b, dotrec=dict(_b['dotrec'], t_moe_after=dict(k=4, rank=128)))
+# L230 (user, 13 Dec: "pick a few earlier directions that were not all-in and rerun them"): independent random init in
+# place of the base-identical one - loop-owned heads / last block per loop set drawn fresh (L224 used copies), and the
+# trajectory readout reading every state from step 0 (L226 starts base-identical with beta = -8)
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_lhsplit_fresh_eqw2'] = dict(
+    _b, dotrec=dict(_b['dotrec'], loop_heads=dict(mode='split', heads=2, sets=3, wrap='clamp', init='fresh')))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_ll_split_last_fresh_eqw2'] = dict(
+    _b, dotrec=dict(_b['dotrec'], loop_layers=dict(kind='split', own=(5,), sets=3, init='fresh')))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_trajuni_eqw2'] = dict(_b, dotrec=dict(_b['dotrec'], traj_out='uniform'))
+
 for _a in (f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt',
            f'{_O7}_mha128_muon_lr2e3_p1q100_p1c6c1_parsched_szinit_d2048_eqt',
            'parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt', 'parcae_gpt8_lr2e3_d2048_eqt', 'parcae_gpt8_lr28e4_d2048_eqt'):

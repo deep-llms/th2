@@ -15,13 +15,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-def muon_names(model):
-    """Names of the parameters the model's own optimizer grouping puts in Muon (with the F1 table tag)."""
+def muon_names(model, pre_f1=False):
+    """Names of the parameters the model's own optimizer grouping puts in Muon (with the F1 table tag; pre_f1: as the
+    runs launched before 12 Dec 08:40, when 2-D tables of learned vectors also went to Muon)."""
     out = []
     for n, p in model.named_parameters():
         if not p.requires_grad or p.ndim != 2:
             continue
-        tagged = (n + '.embed_table') if not n.endswith('.weight') and '.atoms.' not in n else n
+        tagged = (n + '.embed_table') if not pre_f1 and not n.endswith('.weight') and '.atoms.' not in n else n
         ln = tagged.lower()
         if any(x in ln for x in ['wte', 'embedding', 'embed', 'lm_head', 'norm', 'ln_', 'bias', 'a_log', 'dt_bias']):
             continue
@@ -34,12 +35,13 @@ def main():
     p.add_argument('--arms', nargs='+', required=True)
     p.add_argument('--depths', type=int, nargs='+', default=[1, 2, 3])
     p.add_argument('--tokens', type=int, default=128)
+    p.add_argument('--pre-f1', action='store_true', help='the optimizer grouping of runs launched before the F1 fix')
     a = p.parse_args()
     from efficient_llm.warm_order.loop_screen import config_for, make_model, native_path
     for arm in a.arms:
         torch.manual_seed(0)
         m = make_model(config_for(arm), arm).cuda().train()
-        names = muon_names(m)
+        names = muon_names(m, a.pre_f1)
         params = dict(m.named_parameters())
         x = torch.randint(0, 1000, (2, a.tokens + 1), device='cuda')
         res = dict(arm=arm, muon_params=len(names), muon_numel=sum(params[n].numel() for n in names), ghost={})
