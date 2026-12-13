@@ -1,32 +1,36 @@
 #1 +40+a
-#th2-gepj-a2-level1-probe-20261213-a02
+#th2-gepj-a2-level1-probe-20261213-a03
 set -uo pipefail
-printf 'A2_LEVEL1_PROBE_2 (reads the wc69 backup; writes only into a new output dir; never signals a process)\n'
+printf 'A2_LEVEL1_PROBE_3 (reads the wc69 backup; writes only into a2_level1_20261213; never signals a process)\n'
 date -u
 B=/mnt/local/_backup/deep-llms_th2/wc69-bak
 O=/mnt/local/_outputs/deep-llms_th2/a2_level1_20261213
-ls -1 "$B" | head -80
-F=$B/wc69-a2-family-f11-20261111-a01/results/a2_family_20261107/f11
-printf '== calibration dirs: '; ls -1 "$F/calibration" | wc -l
-M=$F/calibration/opensci-dclm-P300
-python3 - "$M" <<'PY'
-import json, sys
-for n in ('result.json', 'final.json', 'tuning.json'):
-    d = json.load(open(sys.argv[1] + '/' + n))
-    def walk(x, pre='', depth=0):
-        if depth > 4: return
-        if isinstance(x, dict):
-            for k, v in list(x.items())[:12]:
-                if isinstance(v, (dict, list)): print(pre + str(k) + ':'); walk(v, pre + '  ', depth + 1)
-                else: print(pre + str(k) + ': ' + json.dumps(v)[:160])
-        elif isinstance(x, list):
-            print(pre + f'[list len {len(x)}] first: ' + json.dumps(x[0])[:160] if x else pre + '[]')
-            if x and isinstance(x[0], (dict, list)): walk(x[0], pre + '  ', depth + 1)
-    print('=====', n); walk(d)
-PY
-printf '== large data files in the backup (> 50 MB, not weights)\n'
-timeout 900 find "$B" -type f -size +50M \( -name '*.bin' -o -name '*.npy' -o -name '*.starts' -o -name '*.idx' -o -name '*.u16' -o -name '*.u32' -o -name '*.arrow' -o -name '*.parquet' \) -printf '%s %p\n' 2>/dev/null | grep -v -E 'safetensors|\.pt$' | head -60
-printf '== manifests mentioning final / culturax\n'
-timeout 600 find "$B" -maxdepth 8 -type d \( -iname '*inputs*' -o -iname '*culturax*' -o -iname 'packed' -o -iname 'shuffle2030' \) -printf '%p\n' 2>/dev/null | head -30
-mkdir -p "$O" && test ! -e "$O/f11_calibration.tar.gz" && (cd "$F" && tar -czf "$O/f11_calibration.tar.gz" calibration calibration.json report_complete.json) && ls -la "$O" && sha256sum "$O/f11_calibration.tar.gz"
-printf 'PROBE2_DONE\n'
+DATA=$B/6y3o-a2-inputs-20261028-a01/run/inputs/data
+ls -la "$DATA" | head -40
+head -c 4000 "$DATA/manifest.json"; printf '\n'
+for f in $B/6y3o-a2-stage1-heals-20261029-a01/supervised/run/results/a2_stage1/manifests/heal.json \
+         $B/6y3o-a2-stage1b-fwe-part2-20261030-a01/supervised/run/results/a2_stage1_fwe/manifests/heal.json; do
+  printf '== %s\n' "$f"; head -c 2200 "$f"; printf '\n'
+done
+for d in a2_dclm_shuffle2030_rebuild_20261103 a2_why_fwe_shuffle2030_20261104; do
+  printf '== %s\n' "$d"; head -c 2200 "$B/wc69-preservation-20261111-a01/data_metadata/$d/manifest.json"; printf '\n'
+done
+cd "$O" || exit 3
+L=$O/inputs_list.txt
+: > "$L"
+find "$DATA" -maxdepth 1 -type f -size -300M ! -name 'heal.*' -printf '%p\n' >> "$L"
+for f in $B/6y3o-a2-stage1-heals-20261029-a01/supervised/run/results/a2_stage1/manifests/heal.json \
+         $B/6y3o-a2-stage1-heals-20261029-a01/supervised/run/results/a2_stage1/manifests/source_plan.json \
+         $B/6y3o-a2-stage1b-fwe-part2-20261030-a01/supervised/run/results/a2_stage1_fwe/manifests/heal.json \
+         $B/6y3o-a2-stage1b-fwe-part2-20261030-a01/supervised/run/results/a2_stage1_fwe/manifests/source_plan.json \
+         $B/6y3o-a2-mech-20261031-a01/results/a2_mech_20261031/config/plan.json; do echo "$f" >> "$L"; done
+for d in a2_dclm_shuffle2030_rebuild_20261103 a2_why_fwe_shuffle2030_20261104; do
+  find "$B/wc69-preservation-20261111-a01/data_metadata/$d" -maxdepth 1 -type f -name '*.json' -printf '%p\n' >> "$L"
+done
+cat "$L"
+test -e a2_level1_inputs.tar.gz || tar -czf a2_level1_inputs.tar.gz -T "$L" 2>&1 | tail -3
+for t in f11_calibration.tar.gz a2_level1_inputs.tar.gz; do
+  test -e "$t.part000" || split -b 15000000 -d -a 3 "$t" "$t.part"
+done
+ls -la "$O"; sha256sum "$O"/*.tar.gz "$O"/*.part*
+printf 'PROBE3_DONE\n'
