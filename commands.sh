@@ -1,39 +1,19 @@
-#1 +45+a
-#th2-gepj-dot-l232-health-or-wrapup-20261214-a02
+#1 +30+a
+#th2-gepj-dot-l232-cancel-nonstandard-20261214-a01
 set -uo pipefail
-printf 'READ_ONLY_GEPJ_BATCH_HEALTH_OR_WRAPUP (never signals a process)\n'
+printf 'L232 CANCEL NOT-YET-STARTED NON-STANDARD FITS (user 14 Dec: standard MoE only): pre-create their qualification dirs with CANCELLED.txt so each fails at once; no process is signalled\n'
 date -u
-out=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l232_20261214
-base=$out/run
-PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-cat "$base/jobs.json" 2>&1 | head -40
-for d in "$base"/s*/*; do
-  case "$d" in *qualification-*) continue;; esac
-  printf '%s ' "${d#$base/}"
-  python3 -c "import json,sys;p=json.load(open(sys.argv[1]));print('step',p.get('step'),'/',p.get('total'),'tok/s',round(p.get('tokens_per_s',0)))" "$d/progress.json" 2>/dev/null || printf 'no progress\n'
-  tail -n 1 "$d/calibration.jsonl" 2>/dev/null | cut -c1-100
-  test -f "$d/summary.json" && python3 -c "import json,sys;v=json.load(open(sys.argv[1]))['nll'];j=json.load(open(sys.argv[1]));print('  SUMMARY', ' '.join(f'{k}:{v[k]:.4f}' for k in ('native','r1','r2','r4','r8','r16','r32') if k in v), ' '.join(f'{k}:{x:.4f}' for k,x in sorted(v.items()) if '_' in k and isinstance(x,(int,float))), 'train_s', round(j.get('train_seconds',0)))" "$d/summary.json"
-done
-grep -l -E "Traceback|Error" "$base"/logs/*.log 2>/dev/null || printf 'no errors in job logs\n'
-grep -E "START fit|END fit" "$out/supervisor.log" | tail -n 30 | cut -c1-200
-tail -n 4 "$out/supervisor.log" | cut -c1-200
-for f in failure.json handoff-failure.json; do test -e "$base/$f" && { printf '%s: ' "$f"; cat "$base/$f"; }; done
-if test -f "$base/terminal.json"; then
-  printf 'TERMINAL '; cat "$base/terminal.json" | head -c 600; printf '\n'
-  if python3 -c "import json,sys;t=json.load(open(sys.argv[1]));sys.exit(0 if t.get('native_restored') else 1)" "$base/terminal.json"; then
-    test -e "$out/inspection-a01.json" || "$PY" scripts/node_gpu_inspect.py "$out/inspection-a01.json"
-    sha256sum "$out/inspection-a01.json"
-    test -e "$out/gepj_l232_results.tar.gz" || "$PY" scripts/node_bundle_results.py --base "$base" --out "$out/gepj_l232_results"
-    ls -la "$out"/gepj_l232_results.* && sha256sum "$out/gepj_l232_results.tar.gz"
+base=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l232_20261214/run
+P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
+cat "$base/jobs.json" | python3 -c "import json,sys;j=json.load(sys.stdin);print('RUNNING', j['running']);print('PENDING', j['pending'])" | sed "s/$P//g" | cut -c1-900
+for sa in 5:smoeB8 6:smoeB8 4:smoeE8 5:smoeE8 6:smoeE8 4:smoeC16 5:smoeC16 6:smoeC16; do
+  s=${sa%%:*}; a=${P}${sa#*:}_eqw2
+  q="$base/s$s/qualification-$a"; r="$base/s$s/$a"
+  if [ -e "$q" ] || [ -e "$r" ]; then echo "ALREADY_STARTED s$s ${sa#*:} (left alone)"; continue; fi
+  if python3 -c "import json,sys;j=json.load(open(sys.argv[1]));sys.exit(0 if sys.argv[2] in j['pending'] else 1)" "$base/jobs.json" "s$s/$a"; then
+    mkdir -p "$q" && printf 'cancelled before start (user 14 Dec: standard MoE only)\n' > "$q/CANCELLED.txt" && echo "CANCELLED s$s ${sa#*:}"
   else
-    printf 'NATIVE_NOT_RESTORED: no inspection, no next batch\n'
+    echo "NOT_PENDING s$s ${sa#*:} (left alone)"
   fi
-fi
-tmux ls 2>&1
-ls -la /mnt/local/_gpu_guard/ | tail -n +2
-nvidia-smi --query-gpu=index,memory.used,utilization.gpu,power.draw --format=csv,noheader
-nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader
-sha256sum /tmp/llm_pretrain_burn.py /mnt/local/_gpu_guard/gpu_guard.sh /mnt/local/_gpu_guard/polite_burn.py 2>&1
-ps -eo pid,ppid,lstart,args | grep -E "burn|guard" | grep -v grep | cut -c1-160
-uptime
-
+done
+printf 'DONE\n'
