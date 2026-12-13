@@ -1,41 +1,16 @@
-#1 +45+a
-#th2-gepj-dot-l221-health-or-wrapup-20261212-a11
+#1 +20+a
+#th2-gepj-a2-level1-probe-20261213-a01
 set -uo pipefail
-printf 'READ_ONLY_GEPJ_BATCH_HEALTH_OR_WRAPUP (never signals a process)\n'
-date -u
-out=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l221_20261212
-base=$out/run
-PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-cat "$base/jobs.json" 2>&1 | head -40
-for d in "$base"/s*/*; do
-  case "$d" in *qualification-*) continue;; esac
-  printf '%s ' "${d#$base/}"
-  python3 -c "import json,sys;p=json.load(open(sys.argv[1]));print('step',p.get('step'),'/',p.get('total'),'tok/s',round(p.get('tokens_per_s',0)))" "$d/progress.json" 2>/dev/null || printf 'no progress\n'
-  tail -n 1 "$d/calibration.jsonl" 2>/dev/null | cut -c1-100
-  test -f "$d/summary.json" && python3 -c "import json,sys;v=json.load(open(sys.argv[1]))['nll'];j=json.load(open(sys.argv[1]));print('  SUMMARY', ' '.join(f'{k}:{v[k]:.4f}' for k in ('native','r1','r2','r4','r8','r16','r32') if k in v), ' '.join(f'{k}:{x:.4f}' for k,x in sorted(v.items()) if '_' in k and isinstance(x,(int,float))), 'train_s', round(j.get('train_seconds',0)))" "$d/summary.json"
+printf 'READ_ONLY_A2_INPUT_PROBE (lists files only; never signals a process, writes nothing)\n'
+date -u; hostname
+for r in /mnt/local/_outputs/deep-llms_th2 /mnt/local/_backup/deep-llms_th2 /mnt/local/_backup; do
+  printf '== %s\n' "$r"; ls -1 "$r" 2>&1 | grep -i -E "a2|6y3o|wc69|backup|inputs" | head -60
 done
-grep -l -E "Traceback|Error" "$base"/logs/*.log 2>/dev/null || printf 'no errors in job logs\n'
-grep -E "START fit|END fit" "$out/supervisor.log" | tail -n 30 | cut -c1-200
-tail -n 4 "$out/supervisor.log" | cut -c1-200
-for f in failure.json handoff-failure.json; do test -e "$base/$f" && { printf '%s: ' "$f"; cat "$base/$f"; }; done
-if test -f "$base/terminal.json"; then
-  printf 'TERMINAL '; cat "$base/terminal.json" | head -c 600; printf '\n'
-  if python3 -c "import json,sys;t=json.load(open(sys.argv[1]));sys.exit(0 if t.get('native_restored') else 1)" "$base/terminal.json"; then
-    test -e "$out/inspection-a01.json" || "$PY" scripts/node_gpu_inspect.py "$out/inspection-a01.json"
-    sha256sum "$out/inspection-a01.json"
-    test -e "$out/gepj_l221_results.tar.gz" || "$PY" scripts/node_bundle_results.py --base "$base" --out "$out/gepj_l221_results"
-    ls -la "$out"/gepj_l221_results.* && sha256sum "$out/gepj_l221_results.tar.gz"
-  else
-    printf 'NATIVE_NOT_RESTORED: no inspection, no next batch\n'
-  fi
-fi
-tmux ls 2>&1
-ls -la /mnt/local/_gpu_guard/ | tail -n +2
-nvidia-smi --query-gpu=index,memory.used,utilization.gpu,power.draw --format=csv,noheader
-nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader
-sha256sum /tmp/llm_pretrain_burn.py /mnt/local/_gpu_guard/gpu_guard.sh /mnt/local/_gpu_guard/polite_burn.py 2>&1
-ps -eo pid,ppid,lstart,args | grep -E "burn|guard" | grep -v grep | cut -c1-160
-uptime
-
-printf "== leftover read-only find processes (backup search a02)\n"
-ps -eo pid,etime,stat,args | grep -E "find (/code-fsx|/data-fsx|/home|/root)" | grep -v grep | cut -c1-160
+df -h /mnt/local 2>&1 | tail -n 2
+for r in /mnt/local/_outputs/deep-llms_th2 /mnt/local/_backup; do
+  printf '== find %s\n' "$r"
+  timeout 600 find "$r" -maxdepth 9 \( -path '*shuffle2030*' -o -path '*a2_stage1*manifests*' -o -path '*a2_family_20261107*f11*' -o -path '*a2_mech_20261031/config*' \) \
+    \( -name 'heal.bin' -o -name 'heal.starts' -o -name 'manifest.json' -o -name '*calib*' -o -name '*temperature*' -o -name '*.json' \) -printf '%s %p\n' 2>/dev/null | head -80
+  timeout 600 find "$r" -maxdepth 9 \( -iname '*final*token*' -o -iname 'final.bin' -o -iname 'final*.npy' -o -iname '*culturax*final*' \) -printf '%s %p\n' 2>/dev/null | head -20
+done
+printf 'PROBE_DONE\n'
