@@ -206,6 +206,8 @@ class SparseTMoE(nn.Module):
     def __init__(self, d, n_experts=8, top=2, balance=.01, zloss=1e-3, kind='linear', hidden=None, rank=None):
         super().__init__()
         self.E, self.top, self.balance, self.zloss, self.kind = int(n_experts), int(top), float(balance), float(zloss), kind
+        self.dispatch = 'loop'  # 'sorted': the same mixture with one host sync per call (speed only; set by the arm)
+        self.lb_norm = False  # review M4 (set by std2): balance loss with f_e normalised by top
         if not 1 <= self.top <= self.E:
             raise ValueError('top must be in 1..E')
         self.router = nn.Linear(d, self.E, bias=False)
@@ -238,19 +240,25 @@ class SparseTMoE(nn.Module):
         if self.top > 1:
             gate = gate / gate.sum(-1, keepdim=True)
         xf = x.reshape(-1, d)
-        out = None
-        for k in range(self.E):  # dropless dispatch, as MixtralSparseMoeBlock (variable tokens per expert)
-            hit = idx == k
-            rows = hit.any(-1).nonzero(as_tuple=True)[0]
-            if rows.numel():
-                g = (gate[rows] * hit[rows]).sum(-1, keepdim=True)
-                y = self.experts[k](xf[rows])
-                if out is None:
-                    out = torch.zeros(xf.shape[0], d, dtype=y.dtype, device=y.device)
-                out.index_add_(0, rows, g.to(y.dtype) * y)
+        if self.dispatch == 'sorted':
+            out = self._dispatch_sorted(xf, gate, idx)
+        else:
+            out = None
+            for k in range(self.E):  # dropless dispatch, as MixtralSparseMoeBlock (variable tokens per expert)
+                hit = idx == k
+                rows = hit.any(-1).nonzero(as_tuple=True)[0]
+                if rows.numel():
+                    g = (gate[rows] * hit[rows]).sum(-1, keepdim=True)
+                    y = self.experts[k](xf[rows])
+                    if out is None:
+                        out = torch.zeros(xf.shape[0], d, dtype=y.dtype, device=y.device)
+                    out.index_add_(0, rows, g.to(y.dtype) * y)
         if self.training and torch.is_grad_enabled():
             assign = F.one_hot(idx, self.E).float().mean(0)  # (top, E): share of tokens per slot and expert
-            lb = self.balance * self.E * (assign * probs.mean(0).unsqueeze(0)).sum()
+            if self.lb_norm:  # MoE-T review M4: f_e = share of the top-k assignments (sum_e f_e = 1; Megatron / Switch)
+                lb = self.balance * self.E * (assign.sum(0) / self.top * probs.mean(0)).sum()
+            else:  # the HF Mixtral form (not divided by top; L231 / L232)
+                lb = self.balance * self.E * (assign * probs.mean(0).unsqueeze(0)).sum()
             zl = self.zloss * torch.logsumexp(logits, -1).pow(2).mean()
             self.aux.append(lb + zl)
             with torch.no_grad():
@@ -259,6 +267,19 @@ class SparseTMoE(nn.Module):
                 self.entropy_ema.mul_(.99).add_(.01 * ent)
                 self.aux_ema.mul_(.99).add_(.01 * (lb + zl).detach())
         return out.view(B, T, d)
+
+    def _dispatch_sorted(self, xf, gate, idx):
+        """The same dropless top-k mixture with one host sync per call: the (token, slot) pairs are sorted by expert
+        once (stable), each expert reads a contiguous slice, and the outputs are scattered back with one index_add."""
+        N, d = xf.shape
+        flat = idx.reshape(-1)
+        order = torch.argsort(flat, stable=True)
+        tok = order // self.top
+        counts = torch.bincount(flat, minlength=self.E).tolist()  # the only host sync
+        xs = xf.index_select(0, tok)
+        ys = torch.cat([self.experts[k](part) for k, part in enumerate(torch.split(xs, counts)) if counts[k]], 0)
+        ys = ys * gate.reshape(-1)[order].unsqueeze(-1).to(ys.dtype)
+        return torch.zeros(N, d, dtype=ys.dtype, device=ys.device).index_add_(0, tok, ys)
 
     def pop_aux(self):
         aux, self.aux = self.aux, []
@@ -1216,8 +1237,13 @@ class DotRecurrent(EmbeddingAnchor):
         # maps, but the vendored grouping sends every 2-D tensor whose name lacks an exempt word to Muon. Route a 2-D
         # parameter that is not a module '.weight' (and not a MASA atom) to AdamW by tagging its name; the state dict is
         # unchanged (only the names handed to the grouping are). Runs launched before 12 Dec 08:40 had these in Muon.
-        named = [((n + '.embed_table') if p.ndim == 2 and not n.endswith('.weight') and '.atoms.' not in n else n, p)
-                 for n, p in self.named_parameters()]
+        # MoE-T review M1 (std2): the sparse MoE routers are classifier heads; train them with AdamW, no weight decay (the
+        # common MoE + Muon practice; Muon's orthogonalised steps destabilise routing), as the embeddings
+        cs = getattr(self, 'smoe_cfg', None)
+        router_adamw = bool(cs is not None and cs.get('std2'))
+        named = [((n + '.embed_table') if p.ndim == 2 and ((not n.endswith('.weight') and '.atoms.' not in n)
+                                                          or (router_adamw and n.startswith('smoe.') and '.router.' in n))
+                  else n, p) for n, p in self.named_parameters()]
         groups = get_muon_param_groups(named, adamw_lr=peak, adamw_betas=o['betas'],
                                        adamw_eps=o['eps'], adamw_wd=o['weight_decay'], muon_lr=peak,
                                        muon_momentum=o['muon_momentum'], muon_wd=wd, muon_ns_steps=o['muon_ns_steps'])
@@ -1288,7 +1314,25 @@ class DotRecurrent(EmbeddingAnchor):
         through the one shared product). no_anchor_cache keeps the per-recurrence recomputation (tests)."""
         if self.f.get('t_form') not in ('we', 'weraw') or self.f.get('no_anchor_cache'):
             return None
-        return tuple(t.anchor(e) for t in self.translators)
+        cs = getattr(self, 'smoe_cfg', None)
+        if cs is None or not cs.get('std2'):
+            return tuple(t.anchor(e) for t in self.translators)
+        # MoE-T review M2 / M3 (std2): a translator whose W is replaced by the MoE computes no dead W n(e); with route
+        # 'e' the MoE output depends on e only, so it is computed once per forward here (gradient and the one aux loss
+        # included, as W n(e)); with route 's' it runs per recurrence in _tx (a[i] = W n(e) only if W is shared)
+        out = []
+        for i, t in enumerate(self.translators):
+            if i not in self.smoe_idx:
+                out.append(t.anchor(e))
+                continue
+            w = t.anchor(e) if cs['shared'] else None
+            if cs['route'] == 'e':
+                ne = t.norm_e(e)
+                u = self.smoe[self.smoe_idx[i]](ne, ne)
+                out.append(u if w is None else w + u.to(w.dtype))
+            else:
+                out.append(w)
+        return tuple(out)
 
     def _recur(self, s, e, pos, segments, a=None):
         s = self.blocks[1](self.translators[0](s, e, anchor=None if a is None else a[0]), pos, segments)
@@ -1415,7 +1459,9 @@ class DotRecurrent(EmbeddingAnchor):
             decay = torch.exp(-dt * torch.exp(self.tdecay_alog.float()))
             return (s.float() * decay + dt * u.float()).to(s.dtype)
         smoe = getattr(self, 'smoe', None)
-        if smoe is not None:  # L231 / L232: standard sparse MoE (in place of W, or W kept as the shared expert)
+        if smoe is not None and i in self.smoe_idx:  # L231 / L232: standard sparse MoE (in place of W, or W shared)
+            if self.smoe_cfg.get('std2') and self.smoe_route == 'e' and a is not None:  # review M3: cached once
+                return self.translators[i](s, e, anchor=a[i].to(s.dtype))
             ne = self.translators[i].norm_e(e)
             if self.smoe_route == 'e':
                 z = ne
@@ -1423,9 +1469,9 @@ class DotRecurrent(EmbeddingAnchor):
                 z = F.rms_norm(s.float(), (s.shape[-1],), eps=1e-6)
             else:  # L231 as launched (stopped): the raw state
                 z = s
-            u = smoe[i](ne, z)
+            u = smoe[self.smoe_idx[i]](ne, z)
             if self.smoe_cfg['shared']:  # DeepSeekMoE: the translator's W is the always-on shared expert
-                w = self.translators[i].anchor(e) if a is None else a[i]
+                w = self.translators[i].anchor(e) if a is None or a[i] is None else a[i]
                 u = w + u.to(w.dtype)
             return self.translators[i](s, e, anchor=u.to(s.dtype))
         if getattr(self, 'tmoe', None) is not None:  # L228: mixture of low-rank experts on the injection
@@ -1900,10 +1946,10 @@ class DotPair(DotRecurrent):
             self.tmoa_B = nn.Parameter(torch.randn(nt, K, config.d, rk) * .02)
             self.tmoa_R = nn.Parameter(torch.randn(nt, K, config.d) * .02)
         self.tmoe = None
-        self.smoe, self.smoe_route, self.smoe_cfg = None, None, None
+        self.smoe, self.smoe_route, self.smoe_cfg, self.smoe_idx = None, None, None, {}
         if f.get('t_smoe'):  # L231 / L232: the standard sparse MoE (SparseTMoE) on each translator's injection
             cs = {**dict(e=8, top=2, route='s', balance=.01, zloss=1e-3, kind='linear', hidden=None, rank=None,
-                         shared=False, router_norm=True), **f['t_smoe']}
+                         shared=False, router_norm=True, where='both', dispatch='loop', std2=False), **f['t_smoe']}
             if f.get('t_form') != 'we' or f.get('layout') != 'pair' or f.get('t_moe') or f.get('t_moe_after') or any(
                     f.get(k) for k in ('t_sgate', 't_decay', 'traj_out', 'tout_lens', 'pair_shared_we', 't_proj', 'sand',
                                        'feedback', 'depth_signal', 't_depth', 'we_codes', 'pair_codes', 'anorm')):
@@ -1911,8 +1957,19 @@ class DotPair(DotRecurrent):
             if cs['route'] not in ('s', 'e'):
                 raise ValueError('t_smoe route is s or e')
             self.smoe_route, self.smoe_cfg = cs['route'], cs
+            # where (L233, user 14 Dec: "MoE at T input seems unnecessary - too early"): 'both' T's, or only T_out (the
+            # last translator; the loop T keeps its plain W) or only the loop T
+            last = len(self.translators) - 1
+            sel = {'both': range(len(self.translators)), 'out': [last], 'in': [0]}[cs['where']]
+            self.smoe_idx = {i: k for k, i in enumerate(sel)}
             self.smoe = nn.ModuleList(SparseTMoE(config.d, cs['e'], cs['top'], cs['balance'], cs['zloss'], cs['kind'],
-                                                 cs['hidden'], cs['rank']) for _ in self.translators)
+                                                 cs['hidden'], cs['rank']) for _ in sel)
+            for m in self.smoe:
+                m.dispatch = cs['dispatch']
+                m.lb_norm = bool(cs['std2'])
+            if cs['std2'] and not cs['shared']:  # review M2: the replaced W is removed (honest parameter count)
+                for i in self.smoe_idx:
+                    del self.translators[i].mlp
         if f.get('t_moe'):
             cfg = {**dict(k=4, rank=64, route='s'), **f['t_moe']}
             if f.get('t_form') != 'we' or f.get('layout') != 'pair' or any(
@@ -2278,7 +2335,7 @@ class DotPair(DotRecurrent):
         """L232: the sparse MoE-T routers' running load / entropy / aux (None without t_smoe), for the training log."""
         if getattr(self, 'smoe', None) is None:
             return None
-        return {f't{i}': m.stats() for i, m in enumerate(self.smoe)}
+        return {f't{i}': self.smoe[k].stats() for i, k in self.smoe_idx.items()}
 
     def _tmoe_terms(self, i, e):
         """L228: (dA, pi_e) for translator i: dA (B, T, K, d) = B_k A_k n_i(e); pi_e (B, T, K) for route 'e' else None."""

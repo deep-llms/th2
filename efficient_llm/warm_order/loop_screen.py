@@ -2443,6 +2443,42 @@ for _tag, _cfg in (('smoeA8', dict(e=8, top=2, kind='linear')), ('smoeA4', dict(
     SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
         _b, dotrec=dict(_b['dotrec'], t_smoe=dict(_cfg, route='s')))
 
+# L233 (user, 14 Dec: "MoE at T input seems unnecessary - it is too early"): the standard MoE-T at T_out only (the loop T
+# keeps its plain W; at loop 1 s_0 = e, so a T_in router sees no state), plus the FLOP-matched dense controls (best
+# practice: MoE vs dense of equal active compute) - the same SparseTMoE code with E = 1 (gate 1: a dense expert).
+for _tag, _cfg in (('smoeB4o', dict(e=4, top=1, kind='swiglu', hidden=256)),
+                   ('smoeD8o', dict(e=8, top=2, kind='swiglu', hidden=64, shared=True)),
+                   ('smoeD4o', dict(e=4, top=1, kind='swiglu', hidden=128, shared=True)),
+                   ('smoeA8o', dict(e=8, top=2, kind='linear')),
+                   ('smoeA4o', dict(e=4, top=1, kind='linear')),  # Switch: 4 linear experts, top-1 (user: 4 experts)
+                   ('denseBo', dict(e=1, top=1, kind='swiglu', hidden=256)),
+                   ('denseDo', dict(e=1, top=1, kind='swiglu', hidden=128, shared=True))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
+        _b, dotrec=dict(_b['dotrec'], t_smoe=dict(_cfg, route='s', where='out', dispatch='sorted')))  # same maths
+
+# L233b (user, 14 Dec: "chạy lại tất cả theo dạng MoE chuẩn"): the standard grid only - experts of the same type as the
+# replaced layer (linear d x d maps, as W), Mixtral (8, top-2) / Switch (top-1, 8 or 4), router on RMSNorm(s) or on n(e)
+# (the experts' own input), at both translators or at T_out only; balance 0.01 + z 1e-3, dropless, N(0, 0.02), Muon.
+for _tag, _cfg in (('smoeA8t1', dict(e=8, top=1, route='s', where='both')),
+                   ('smoeA4e', dict(e=4, top=1, route='e', where='both')),
+                   ('smoeA8oe', dict(e=8, top=2, route='e', where='out')),
+                   ('smoeA4oe', dict(e=4, top=1, route='e', where='out'))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
+        _b, dotrec=dict(_b['dotrec'], t_smoe=dict(_cfg, kind='linear', dispatch='sorted')))
+
+# L234 (docs/DOT_MOET_CODE_REVIEW_20261213.md, M1-M4 fixed via std2; user 14 Dec: "chạy lại tất cả theo dạng MoE chuẩn"):
+# the standard MoE-T grid - linear d x d experts (the replaced layer's own type), N(0, 0.02), Muon; fp32 router on AdamW
+# with no weight decay (M1); the replaced W removed and not computed (M2); route 'e' cached once per forward (M3);
+# balance 0.01 with f_e normalised by top (M4) + z-loss 1e-3; dropless, sorted dispatch. Columns: Mixtral 8 top-2,
+# Mixtral 4 top-2, Switch 4 top-1; rows: router on n(e) (the textbook: the experts' own input) or on RMSNorm(s), at both
+# translators or at T_out only. Arm msm{E}k{top}{route}_{b|o}.
+for _E, _k in ((8, 2), (4, 2), (4, 1)):
+    for _route in ('e', 's'):
+        for _where, _w in (('both', 'b'), ('out', 'o')):
+            SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_msm{_E}k{_k}{_route}_{_w}_eqw2'] = dict(
+                _b, dotrec=dict(_b['dotrec'], t_smoe=dict(e=_E, top=_k, route=_route, where=_where, kind='linear',
+                                                          dispatch='sorted', std2=True)))
+
 for _a in (f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt',
            f'{_O7}_mha128_muon_lr2e3_p1q100_p1c6c1_parsched_szinit_d2048_eqt',
            'parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt', 'parcae_gpt8_lr2e3_d2048_eqt', 'parcae_gpt8_lr28e4_d2048_eqt'):
