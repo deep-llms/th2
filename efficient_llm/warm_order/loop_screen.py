@@ -2414,6 +2414,17 @@ SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_ll_split_last_fresh_eqw2'
     _b, dotrec=dict(_b['dotrec'], loop_layers=dict(kind='split', own=(5,), sets=3, init='fresh')))
 SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_trajuni_eqw2'] = dict(_b, dotrec=dict(_b['dotrec'], traj_out='uniform'))
 
+# L231 (user, 13 Dec: "sao lại tự chế ra MoE mềm? ... phải theo MoE chuẩn"): the standard sparse MoE (Mixtral / Switch /
+# ST-MoE recipe, dot_recurrent.SparseTMoE) in place of each DOT translator's W: 8 d x d experts N(0, 0.02), fp32 router,
+# top-2 renormalised (Mixtral) or top-1 (Switch), dropless, load-balance loss 0.01 (HF form) + z-loss 1e-3, all on Muon;
+# routed by the state s (the user's choice) or by n(e) (the experts' own input, the textbook placement). +8.3M effective
+# parameters (8 W per translator, W itself unused), active per token 2 W (top-2) or 1 W (top-1).
+_b = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+for _tag, _cfg in (('tsmoe8top2s', dict(e=8, top=2, route='s')), ('tsmoe8top1s', dict(e=8, top=1, route='s')),
+                   ('tsmoe8top2e', dict(e=8, top=2, route='e'))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
+        _b, dotrec=dict(_b['dotrec'], t_smoe=_cfg))
+
 for _a in (f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt',
            f'{_O7}_mha128_muon_lr2e3_p1q100_p1c6c1_parsched_szinit_d2048_eqt',
            'parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt', 'parcae_gpt8_lr2e3_d2048_eqt', 'parcae_gpt8_lr28e4_d2048_eqt'):
@@ -2767,3 +2778,4 @@ class LoopScreen(EmbeddingAnchor):
 # every spec must be in STEPS / LOOP_ARMS (L148 lesson, 5 Dec: specs appended after these tables crashed every fit)
 if set(STEPS) != set(SPECS):
     raise RuntimeError(f'specs defined after STEPS: {sorted(set(SPECS) - set(STEPS))[:5]}')
+

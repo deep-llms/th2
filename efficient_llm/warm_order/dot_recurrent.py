@@ -167,6 +167,66 @@ class LoopModMLP(nn.Module):
         return aux
 
 
+class SparseTMoE(nn.Module):
+    """L231 (user, 13 Dec: "phải theo MoE chuẩn"): a standard sparse top-k MoE replacing a DOT translator's W.
+
+    Follows the published recipe, ported from transformers' MixtralSparseMoeBlock / load_balancing_loss_func
+    (4.57.3) plus the ST-MoE router z-loss (Zoph et al. 2022):
+      router logits = Linear(d, E)(x) in float32; probs = softmax over all E; top-k experts per token;
+      top-2: gates renormalised over the chosen experts (Mixtral); top-1: gate = its probability (Switch);
+      dropless dispatch (every token reaches its experts; no capacity factor), out = sum_chosen gate * expert(input);
+      load-balance loss = alpha * E * sum_e (share of top-k assignments to e) * (mean probability of e)  [HF form];
+      z-loss = beta * mean(logsumexp(logits)^2).
+    Experts are d x d linear maps (the translator's W is one), drawn N(0, 0.02) like W; all are 2-D .weight, so the
+    vendored grouping trains them (and the router) with Muon, like W. Aux losses are collected only on recurrences with
+    gradient (pop_aux, as the loop_mods routers). Running load / entropy are kept as buffers for monitoring."""
+
+    def __init__(self, d, n_experts=8, top=2, balance=.01, zloss=1e-3):
+        super().__init__()
+        self.E, self.top, self.balance, self.zloss = int(n_experts), int(top), float(balance), float(zloss)
+        if not 1 <= self.top <= self.E:
+            raise ValueError('top must be in 1..E')
+        self.router = nn.Linear(d, self.E, bias=False)
+        self.experts = nn.ModuleList(nn.Linear(d, d, bias=False) for _ in range(self.E))
+        for lin in (self.router, *self.experts):
+            nn.init.normal_(lin.weight, std=.02)
+        self.register_buffer('load_ema', torch.full((self.E,), 1. / self.E))
+        self.register_buffer('entropy_ema', torch.ones(()))
+        self.aux = []
+
+    def forward(self, x, z):
+        """x: the experts' input (B, T, d); z: the router's input (B, T, d). Returns (B, T, d)."""
+        B, T, d = x.shape
+        with torch.autocast(x.device.type, enabled=False):  # router in float32 (also under bf16 autocast)
+            logits = z.reshape(-1, d).float() @ self.router.weight.float().t()
+        probs = torch.softmax(logits, -1)
+        gate, idx = probs.topk(self.top, -1)
+        if self.top > 1:
+            gate = gate / gate.sum(-1, keepdim=True)
+        xf = x.reshape(-1, d)
+        out = torch.zeros_like(xf)
+        for k in range(self.E):  # dropless dispatch, as MixtralSparseMoeBlock (variable tokens per expert)
+            hit = idx == k
+            rows = hit.any(-1).nonzero(as_tuple=True)[0]
+            if rows.numel():
+                g = (gate[rows] * hit[rows]).sum(-1, keepdim=True)
+                out.index_add_(0, rows, (g.to(xf.dtype) * self.experts[k](xf[rows])).to(out.dtype))
+        if self.training and torch.is_grad_enabled():
+            assign = F.one_hot(idx, self.E).float().mean(0)  # (top, E): share of tokens per slot and expert
+            lb = self.balance * self.E * (assign * probs.mean(0).unsqueeze(0)).sum()
+            zl = self.zloss * torch.logsumexp(logits, -1).pow(2).mean()
+            self.aux.append(lb + zl)
+            with torch.no_grad():
+                ent = -(probs * probs.clamp_min(1e-12).log()).sum(-1).mean() / math.log(self.E)
+                self.load_ema.mul_(.99).add_(.01 * assign.sum(0) / self.top)
+                self.entropy_ema.mul_(.99).add_(.01 * ent)
+        return out.view(B, T, d)
+
+    def pop_aux(self):
+        aux, self.aux = self.aux, []
+        return aux
+
+
 def _attend_heads(base, x, q, k, v, pos, segments):
     """Our Attention.forward after the projections (per-head q/k norms, RoPE, causal attention), for any head count."""
     from efficient_llm.dot_pool.model import attend
@@ -1312,6 +1372,11 @@ class DotRecurrent(EmbeddingAnchor):
             dt = F.softplus(self.tdecay_dtb.float())
             decay = torch.exp(-dt * torch.exp(self.tdecay_alog.float()))
             return (s.float() * decay + dt * u.float()).to(s.dtype)
+        smoe = getattr(self, 'smoe', None)
+        if smoe is not None:  # L231: standard sparse MoE in place of W; router input = the state s (or n(e))
+            ne = self.translators[i].norm_e(e)
+            u = smoe[i](ne, s if self.smoe_route == 's' else ne)
+            return self.translators[i](s, e, anchor=u.to(s.dtype))
         if getattr(self, 'tmoe', None) is not None:  # L228: mixture of low-rank experts on the injection
             u = self.translators[i].anchor(e) if a is None else a[i]
             dA, pi = self._tmoe_terms(i, e) if a is None else a[self._tmoe_pos + i]
@@ -1449,7 +1514,8 @@ class DotRecurrent(EmbeddingAnchor):
             self.train_steps = (0, self.mean_recurrence)
         try:
             loss = self.token_losses(x, path).mean()
-            for m in getattr(self, 'loop_mods', ()):  # L145: router load balancing (gradient recurrences only)
+            # L145: router load balancing (gradient recurrences only); L231: the sparse MoE-T routers too
+            for m in (*getattr(self, 'loop_mods', ()), *(getattr(self, 'smoe', None) or ())):
                 for t in m.pop_aux():
                     loss = loss + t
             w1 = self.f.get('depth_aux_r1')
@@ -1458,7 +1524,7 @@ class DotRecurrent(EmbeddingAnchor):
                 # loss = (1 - w) L(sampled depth) + w L(r = 1). No teacher (not distillation).
                 self.train_steps = (0, 1)
                 loss = (1 - float(w1)) * loss + float(w1) * self.token_losses(x, path).mean()
-                for m in getattr(self, 'loop_mods', ()):
+                for m in (*getattr(self, 'loop_mods', ()), *(getattr(self, 'smoe', None) or ())):
                     for t in m.pop_aux():
                         loss = loss + t
             return loss
@@ -1783,6 +1849,18 @@ class DotPair(DotRecurrent):
             self.tmoa_B = nn.Parameter(torch.randn(nt, K, config.d, rk) * .02)
             self.tmoa_R = nn.Parameter(torch.randn(nt, K, config.d) * .02)
         self.tmoe = None
+        self.smoe, self.smoe_route = None, None
+        if f.get('t_smoe'):  # L231: the standard sparse MoE (SparseTMoE) in place of each translator's W
+            cs = {**dict(e=8, top=2, route='s', balance=.01, zloss=1e-3), **f['t_smoe']}
+            if f.get('t_form') != 'we' or f.get('layout') != 'pair' or f.get('t_moe') or f.get('t_moe_after') or any(
+                    f.get(k) for k in ('t_sgate', 't_decay', 'traj_out', 'tout_lens', 'pair_shared_we', 't_proj', 'sand',
+                                       'feedback', 'depth_signal', 't_depth', 'we_codes', 'pair_codes', 'anorm')):
+                raise ValueError('t_smoe is defined on the plain we pair translators')
+            if cs['route'] not in ('s', 'e'):
+                raise ValueError('t_smoe route is s or e')
+            self.smoe_route = cs['route']
+            self.smoe = nn.ModuleList(SparseTMoE(config.d, cs['e'], cs['top'], cs['balance'], cs['zloss'])
+                                      for _ in self.translators)
         if f.get('t_moe'):
             cfg = {**dict(k=4, rank=64, route='s'), **f['t_moe']}
             if f.get('t_form') != 'we' or f.get('layout') != 'pair' or any(
