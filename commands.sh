@@ -1,36 +1,21 @@
-#1 +300+a
-#th2-gepj-dot-l235-launch-20261214-a01
-set -euo pipefail
-export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
+#1 +240+a
+#th2-gepj-dot-l235-stop-20261214-a01
+set -uo pipefail
+printf 'L235 STOP (user 14 Dec: split the GPUs between 4x and 1x runs; relaunch as L235b with a mixed order): Ctrl-C to the L231 supervisor tmux only; its finally block stops its own children and restores the native burn\n'
 date -u
-hostname
-prev=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l234_20261214
 out=/mnt/local/_outputs/deep-llms_th2/dot_gepj_l235_20261214
-src=$out/src
-base=$out/run
-data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-receipt=$prev/inspection-a01.json
-rsha=578f7ab32d87e46f4bda089a045fbada1d0e7ad616e82e51d1186258cf199e72
-if [ -e "$out" ]; then echo BATCH_ALREADY_LAUNCHED; cat "$base/jobs.json" 2>/dev/null || true; exit 0; fi
-python3 -c "import json,sys;t=json.load(open(sys.argv[1]));sys.exit(0 if t.get('native_restored') else 1)" "$prev/run/terminal.json"
-echo "$rsha  $receipt" | sha256sum -c -
-test -x "$PY"
-command -v tmux >/dev/null
-mkdir -p "$src/docs/results/local_rows_20261126"
-cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
-cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
-(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
-wc -l "$out/src.sha256"
-jobs="4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe64x384k8_eqw24x 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe64x384k8_eqw24x 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe64x384k8_eqw24x 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_msm8k2s_b_eqw24x 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_msm8k2s_b_eqw24x 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_msm8k2s_b_eqw24x 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw24x 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw24x 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw24x 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn3072_eqw24x 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn3072_eqw24x 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn3072_eqw24x 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe64x384k8_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe64x384k8_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe64x384k8_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe32x256k8_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe32x256k8_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe32x256k8_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe16x256k8_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe16x256k8_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe16x256k8_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe16x384k4s_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe16x384k4s_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe16x384k4s_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe16x384k4_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe16x384k4_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe16x384k4_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe16x384k4noren_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe16x384k4noren_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe16x384k4noren_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe8x384k2_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe8x384k2_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe8x384k2_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn3072_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn3072_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn3072_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn2048_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn2048_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn2048_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn1536_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn1536_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn1536_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn768_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn768_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn768_eqw2"
-cmd="DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 $PY -u scripts/node_dot_queue.py --base $base --rows $data/norm/local_rows_e2x --requests $data/downstream/requests.json --inspection $receipt --inspection-sha256 $rsha --downstream-r1 --jobs $jobs > $out/supervisor.log 2>&1"
-tmux new-session -d -s dotl235_20261214 -c "$src" "$cmd"
-tmux set-option -w -t dotl235_20261214 remain-on-exit on
-echo LAUNCHED_TMUX dotl235_20261214
-sleep 200
-tmux ls 2>/dev/null || true
-tail -n 30 "$out/supervisor.log" | cut -c1-300
-cat "$base/jobs.json" 2>/dev/null | head -c 1500 || echo NO_JOBS_YET
-ls -la /mnt/local/_gpu_guard/
-nvidia-smi --query-gpu=index,memory.used,utilization.gpu,power.draw --format=csv,noheader
-nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader
+tmux has-session -t dotl235_20261214 2>/dev/null || { echo NO_L235_SESSION; tmux ls; exit 0; }
+test -f "$out/run/terminal.json" && { echo ALREADY_TERMINAL; cat "$out/run/terminal.json" | head -c 400; exit 0; }
+tmux send-keys -t dotl235_20261214 C-c
+for i in $(seq 1 36); do test -f "$out/run/terminal.json" && break; sleep 5; done
+printf 'TERMINAL '; cat "$out/run/terminal.json" 2>/dev/null | head -c 300; printf '\n'
+tail -n 12 "$out/supervisor.log" | cut -c1-200
+if python3 -c "import json,sys;t=json.load(open(sys.argv[1]));sys.exit(0 if t.get('native_restored') else 1)" "$out/run/terminal.json"; then
+  test -e "$out/inspection-a01.json" || "$PY" scripts/node_gpu_inspect.py "$out/inspection-a01.json"
+  sha256sum "$out/inspection-a01.json"
+else
+  printf 'NATIVE_NOT_RESTORED\n'
+fi
+nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
+ls -la /mnt/local/_gpu_guard/ | tail -n +2
