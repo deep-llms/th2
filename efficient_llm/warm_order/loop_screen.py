@@ -2479,6 +2479,60 @@ for _E, _k in ((8, 2), (4, 2), (4, 1)):
                 _b, dotrec=dict(_b['dotrec'], t_smoe=dict(e=_E, top=_k, route=_route, where=_where, kind='linear',
                                                           dispatch='sorted', std2=True)))
 
+# L235 (user, 14 Dec: "thử lại FFN 1 lớp ẩn với activation func"): the L78 anchor FFN on the current recipe - each
+# translator's W replaced by a SwiGLU FFN d -> 2048 -> d of n(e) (TMLP; computed once per forward, as W n(e)); dense,
+# not MoE. L78 (old recipe, d768): -0.011 / -0.012; L82 (d1536): +0.009 / +0.018. +8.26M parameters, ~+3% time.
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn2048_eqw2'] = dict(
+    _b, dotrec=dict(_b['dotrec'], t='mlp', t_ff=2048, t_hidden=1))
+
+# L236 (user, 14 Dec: fine-grained MoE on the FFN T): the OLMoE recipe (Muennighoff et al. 2024: SwiGLU experts, softmax
+# router on the FFN's own input n(e), top-k with no renormalisation (norm_topk_prob False), balance 0.01 + z-loss 1e-3,
+# dropless, no shared expert) in place of each translator's FFN; std2 (router AdamW wd 0, f_e / top, cached once per
+# forward since n(e) is loop-invariant, the replaced W removed). Sizes: fine-grained x2 / x4 = 16 / 32 experts of
+# hidden 256, top-8 (active hidden 2048 = the L235 dense FFN); OLMoE expert size d/2 = 384 with top-4 (16 experts,
+# active 1536) or top-2 (8 experts, active 768), total = 4x active. FLOP-matched dense controls: L235 (2048) and dense
+# SwiGLU FFN T of hidden 1536 / 768.
+for _tag, _cfg in (('fgmoe16x256k8', dict(e=16, top=8, hidden=256)), ('fgmoe32x256k8', dict(e=32, top=8, hidden=256)),
+                   ('fgmoe16x384k4', dict(e=16, top=4, hidden=384)), ('fgmoe8x384k2', dict(e=8, top=2, hidden=384))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
+        _b, dotrec=dict(_b['dotrec'], t_smoe=dict(_cfg, kind='swiglu', route='e', where='both', renorm=True,
+                                                  dispatch='sorted', std2=True)))  # FG1: sum of top-k gates = 1
+for _h in (1536, 768):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn{_h}_eqw2'] = dict(
+        _b, dotrec=dict(_b['dotrec'], t='mlp', t_ff=_h, t_hidden=1))
+
+# L237 (user, 14 Dec: "nên thử 4x"): the standard MoE-T form whose gap to the base kept falling to the end of L234
+# (Mixtral 8 top-2, router on RMSNorm(s), both translators; calibration gap +0.0073 / +0.0005 / +0.0001 / -0.0009 at
+# 25 / 50 / 75 / 100%) and the base, both at 4x the tokens (same recipe, steps x4)
+for _a in (f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2',
+           f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_msm8k2s_b_eqw2'):
+    SPECS[_a + '4x'] = dict(SPECS[_a], steps=4 * SPECS[_a]['steps'])
+
+# L238 (user, 14 Dec: "choose the theoretically strongest form, heavy is fine, to see if it beats the non-MoE model,
+# then cut the weight"): the full OLMoE-1B-7B configuration on each translator's FFN (64 SwiGLU experts of hidden d/2,
+# top-8, active hidden 4d = 3072, total = 8x active; router on n(e), no renormalisation, balance 0.01 + z 1e-3, dropless,
+# std2), at 1x and 4x tokens
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe64x384k8_eqw2'] = dict(
+    _b, dotrec=dict(_b['dotrec'], t_smoe=dict(e=64, top=8, hidden=384, kind='swiglu', route='e', where='both',
+                                              renorm=True, dispatch='sorted', std2=True)))  # FG1
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe64x384k8_eqw24x'] = dict(
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe64x384k8_eqw2'],
+    steps=4 * SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe64x384k8_eqw2']['steps'])
+
+# docs/DOT_FGMOET_AND_4X_REVIEW_20261214.md (FG1-FG4): the fine-grained arms above now renormalise the top-k gates (FG1:
+# with OLMoE's raw gates the anchor shrinks to k/E under Muon's weight decay - Mixtral / Qwen3-MoE / DeepSeek-V3 renormalise);
+# FG2: the dense FFN-T control of active hidden 3072 = 4d for the OLMoE-size arm (1x and 4x); FG3: a state-routed
+# fine-grained arm (router on RMSNorm(s), renormalised); FG1 ablation: the OLMoE raw-gate form at 1x only
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn3072_eqw2'] = dict(
+    _b, dotrec=dict(_b['dotrec'], t='mlp', t_ff=3072, t_hidden=1))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn3072_eqw24x'] = dict(
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn3072_eqw2'],
+    steps=4 * SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn3072_eqw2']['steps'])
+for _tag, _cfg in (('fgmoe16x384k4s', dict(e=16, top=4, hidden=384, route='s', renorm=True)),
+                   ('fgmoe16x384k4noren', dict(e=16, top=4, hidden=384, route='e', renorm=False))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
+        _b, dotrec=dict(_b['dotrec'], t_smoe=dict(_cfg, kind='swiglu', where='both', dispatch='sorted', std2=True)))
+
 for _a in (f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt',
            f'{_O7}_mha128_muon_lr2e3_p1q100_p1c6c1_parsched_szinit_d2048_eqt',
            'parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt', 'parcae_gpt8_lr2e3_d2048_eqt', 'parcae_gpt8_lr28e4_d2048_eqt'):

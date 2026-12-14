@@ -208,6 +208,7 @@ class SparseTMoE(nn.Module):
         self.E, self.top, self.balance, self.zloss, self.kind = int(n_experts), int(top), float(balance), float(zloss), kind
         self.dispatch = 'loop'  # 'sorted': the same mixture with one host sync per call (speed only; set by the arm)
         self.lb_norm = False  # review M4 (set by std2): balance loss with f_e normalised by top
+        self.renorm = True  # top-k gates renormalised to sum 1 (Mixtral); False: raw softmax gates (OLMoE)
         if not 1 <= self.top <= self.E:
             raise ValueError('top must be in 1..E')
         self.router = nn.Linear(d, self.E, bias=False)
@@ -237,7 +238,7 @@ class SparseTMoE(nn.Module):
             logits = z.reshape(-1, d).float() @ self.router.weight.float().t()
         probs = torch.softmax(logits, -1)
         gate, idx = probs.topk(self.top, -1)
-        if self.top > 1:
+        if self.top > 1 and self.renorm:  # Mixtral renormalises the top-k gates; OLMoE does not (norm_topk_prob False)
             gate = gate / gate.sum(-1, keepdim=True)
         xf = x.reshape(-1, d)
         if self.dispatch == 'sorted':
@@ -1949,7 +1950,8 @@ class DotPair(DotRecurrent):
         self.smoe, self.smoe_route, self.smoe_cfg, self.smoe_idx = None, None, None, {}
         if f.get('t_smoe'):  # L231 / L232: the standard sparse MoE (SparseTMoE) on each translator's injection
             cs = {**dict(e=8, top=2, route='s', balance=.01, zloss=1e-3, kind='linear', hidden=None, rank=None,
-                         shared=False, router_norm=True, where='both', dispatch='loop', std2=False), **f['t_smoe']}
+                         shared=False, router_norm=True, where='both', dispatch='loop', std2=False, renorm=True),
+                  **f['t_smoe']}
             if f.get('t_form') != 'we' or f.get('layout') != 'pair' or f.get('t_moe') or f.get('t_moe_after') or any(
                     f.get(k) for k in ('t_sgate', 't_decay', 'traj_out', 'tout_lens', 'pair_shared_we', 't_proj', 'sand',
                                        'feedback', 'depth_signal', 't_depth', 'we_codes', 'pair_codes', 'anorm')):
@@ -1967,6 +1969,7 @@ class DotPair(DotRecurrent):
             for m in self.smoe:
                 m.dispatch = cs['dispatch']
                 m.lb_norm = bool(cs['std2'])
+                m.renorm = bool(cs['renorm'])
             if cs['std2'] and not cs['shared']:  # review M2: the replaced W is removed (honest parameter count)
                 for i in self.smoe_idx:
                     del self.translators[i].mlp
