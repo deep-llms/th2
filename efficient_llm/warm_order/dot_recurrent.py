@@ -219,7 +219,7 @@ class _MoEFFN(nn.Module):
 
 class _RouteInfo:
     """The per-expert token counts of one MoE call, and whether any expert got none - copied to the host
-    asynchronously at the forward (pinned memory + an event), so the backward reads it without stalling."""
+    asynchronously at the forward (pinned memory + an event); read only after the backward (release_empty_experts)."""
 
     def __init__(self, counts):
         self.counts = counts
@@ -231,24 +231,24 @@ class _RouteInfo:
         else:
             self.flag, self.event = counts.eq(0).any(), None
 
-    def active(self):
-        """None if every expert got tokens (the usual case), else the per-expert list (a host read, rare)."""
+    def empty(self):
         if self.event is not None:
-            self.event.synchronize()  # recorded at the forward: long done by the backward
-        return self.counts.gt(0).tolist() if bool(self.flag) else None
+            self.event.synchronize()
+        return bool(self.flag)
 
 
 class _StackExperts(torch.autograd.Function):
     """torch.stack of E same-shape expert matrices (optionally transposed). Backward: the stacked gradient goes into
     one fp32 buffer per projection whose slices are assigned as the experts' .grad (later calls in the same step
     find it as w.grad._base and add into it); autograd gets None for the experts, so no per-expert AccumulateGrad copy
-    runs. Review OPT-2 (15 Dec): an expert that received no token keeps .grad None (as with the sorted dispatch, so
-    muon_skip_none / F10 leaves it untouched instead of a momentum-only step); the buffer is held only by the experts'
-    .grad (zero_grad(set_to_none=True) frees it); one cast-and-copy, no second clone."""
+    runs. The buffer is held only by the experts' .grad (zero_grad(set_to_none=True) frees it); one cast-and-copy.
+    Review OPT-2: an expert that received no token in the whole step gets its zero .grad set back to None by
+    SparseTMoE.release_empty_experts() after the backward (the fit calls it before clipping, where the step syncs
+    anyway), so muon_skip_none / F10 leaves it untouched as with the sorted dispatch - no host read in the backward."""
 
     @staticmethod
-    def forward(ctx, route, transpose, *ws):
-        ctx.route, ctx.transpose, ctx.ws = route, transpose, ws
+    def forward(ctx, transpose, *ws):
+        ctx.transpose, ctx.ws = transpose, ws
         return torch.stack([w.t() if transpose else w for w in ws])
 
     @staticmethod
@@ -256,29 +256,20 @@ class _StackExperts(torch.autograd.Function):
         ws = ctx.ws
         dt = ws[0].dtype
         gt = g.transpose(1, 2) if ctx.transpose else g  # (E, out, in): the parameters' layout
-        active = ctx.route.active() if ctx.route is not None else None
         buf = next((w.grad._base for w in ws if w.grad is not None and w.grad._base is not None), None)
         linked = buf is not None and buf.shape == gt.shape and buf.device == gt.device and buf.dtype == dt and all(
-            w.grad is None or (w.grad._base is buf and w.grad.data_ptr() == buf[e].data_ptr())
+            w.grad is not None and w.grad._base is buf and w.grad.data_ptr() == buf[e].data_ptr()
             for e, w in enumerate(ws))
         if linked:  # a later call in the same step (route s, a core-block MoE at r >= 2, ...)
-            for e, w in enumerate(ws):
-                if w.grad is None:
-                    buf[e].zero_()
             buf.add_(gt)
-            for e, w in enumerate(ws):
-                if w.grad is None and (active is None or active[e]):
-                    w.grad = buf[e]
         else:
             old = [w.grad for w in ws]
             buf = gt.to(dtype=dt, memory_format=torch.contiguous_format, copy=True)
             for e, w in enumerate(ws):
                 if old[e] is not None:
                     buf[e].add_(old[e])
-                    w.grad = buf[e]
-                elif active is None or active[e]:
-                    w.grad = buf[e]
-        return (None, None) + (None,) * len(ws)
+                w.grad = buf[e]
+        return (None,) + (None,) * len(ws)
 
 
 class _PairExpand(torch.autograd.Function):
@@ -400,6 +391,32 @@ class SparseTMoE(nn.Module):
         ys = ys * gate.reshape(-1)[order].unsqueeze(-1).to(ys.dtype)
         return torch.zeros(N, d, dtype=ys.dtype, device=ys.device).index_add_(0, tok, ys)
 
+    def _note_route(self, counts):
+        """Remember this call's expert counts for release_empty_experts (training with gradient only)."""
+        if not (torch.is_grad_enabled() and self.training):
+            return None
+        routes = self.__dict__.setdefault('_routes', [])
+        routes.append(_RouteInfo(counts))
+        if len(routes) > 64:  # nobody released (bench / smoke loops): keep the list bounded
+            del routes[0]
+        return routes[-1]
+
+    def release_empty_experts(self):
+        """Review OPT-2 (call after the backward, before the optimizer): experts that received no token in any call
+        since the last release get .grad None (their stacked-buffer gradient is exactly zero), as with the sorted
+        dispatch. Reads the async flags (no stall at that point); returns the number released."""
+        routes = self.__dict__.pop('_routes', [])
+        if not routes or not any(r.empty() for r in routes):
+            return 0
+        total = routes[0].counts.clone()
+        for r in routes[1:]:
+            total += r.counts
+        dead = total.eq(0).nonzero().flatten().tolist()
+        for e in dead:
+            for p in self.experts[e].parameters():
+                p.grad = None
+        return len(dead)
+
     def _stacked(self, proj, transpose, route=None):
         """The experts' weights of one projection stacked as (E, out, in) (transpose: (E, in, out)), through
         _StackExperts: the backward writes the (E, ...) gradient into one shared fp32 buffer whose slices ARE the
@@ -409,7 +426,7 @@ class SparseTMoE(nn.Module):
         ws = [ex.weight if proj is None else getattr(ex, proj).weight for ex in self.experts]
         if not torch.is_grad_enabled() or not ws[0].requires_grad:
             return torch.stack([w.t() if transpose else w for w in ws])
-        return _StackExperts.apply(route, transpose, *ws)
+        return _StackExperts.apply(transpose, *ws)
 
     def _dispatch_grouped(self, xf, gate, idx):
         """User, 15 Dec ("optimise all MoE first"): the same dropless top-k mixture with F.grouped_mm (torch >= 2.8,
@@ -427,7 +444,7 @@ class SparseTMoE(nn.Module):
         inv[order] = torch.arange(flat.numel(), device=xf.device)
         counts = torch.bincount(flat, minlength=self.E)
         offs = counts.cumsum(0, dtype=torch.int32)
-        route = _RouteInfo(counts) if torch.is_grad_enabled() else None
+        route = self._note_route(counts)
         dt = torch.get_autocast_dtype(xf.device.type) if torch.is_autocast_enabled(xf.device.type) else xf.dtype
         xs = _PairExpand.apply(xf.to(dt), order, inv, self.top)  # (N * top, d), expert-sorted
         gs = gate.reshape(-1).index_select(0, order).to(dt).unsqueeze(-1)
@@ -468,7 +485,7 @@ class SparseTMoE(nn.Module):
         C = int(counts.max())  # the only host sync
         if self.E * C > 4 * flat.numel():  # review OPT-3a: a degenerate load would pad the buffer far past N * top
             return self._dispatch_sorted(xf, gate, idx)
-        route = _RouteInfo(counts) if torch.is_grad_enabled() else None
+        route = self._note_route(counts)
         e_sorted = flat[order]
         starts = torch.cumsum(counts, 0) - counts
         dest = torch.empty_like(order)

@@ -343,6 +343,7 @@ def fit(base, seed, arm, meta, config, rows, ids, cal, measurement):
 
     # L243 (docs/DOT_TRANSLATORS_AND_CAPACITY_20261215.md, Idea 3): the prelude block's gradient norm by training depth
     # (r = 1 steps vs deeper ones), summed on the device and read at each calibration (no extra host sync per step)
+    moes = [m_ for m_ in model.modules() if hasattr(m_, 'release_empty_experts')]
     log_pgrad = bool(getattr(model, 'f', {}).get('log_pgrad'))
     pgrad = {key: torch.zeros(3, device=DEVICE) for key in ('r1', 'deep')} if log_pgrad else None
 
@@ -379,6 +380,8 @@ def fit(base, seed, arm, meta, config, rows, ids, cal, measurement):
                 loss = train_objective(model, x, path, step, total)
             model.token_passes = None
             loss.backward()
+            for moe_ in moes:  # MoE review OPT-2: experts without tokens this step keep .grad None (F10)
+                moe_.release_empty_experts()
             if pgrad is not None:  # L243: before clipping
                 gs = [p_.grad.float().pow(2).sum() for p_ in model.blocks[0].parameters() if p_.grad is not None]
                 gn = torch.stack(gs).sum().sqrt() if gs else torch.zeros((), device=DEVICE)
