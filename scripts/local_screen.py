@@ -106,6 +106,10 @@ def run(rows_dir, base, seed, arm):
     rows, ids, manifest = load(rows_dir)
     base.mkdir(parents=True, exist_ok=True)
     own, full, pin = seed_rows_ext(ids, manifest['files'], seed)
+    from efficient_llm.warm_order.loop_screen import STEPS
+    need = STEPS[arm] * loop.BATCH  # follow-up review 2: check the data budget before qualification
+    if need > max(len(own), len(full)):
+        raise ValueError(f'{arm} seed {seed}: needs {need} training rows, {max(len(own), len(full))} available')
     pins = {0: manifest['files']['train_s0'], 1: manifest['files']['train_s1'], seed: pin}
     extended = lambda s: full
     with mock.patch.object(loop, 'DEVICE', 'cuda'), mock.patch.object(loop, 'ROW_PINS', pins), \

@@ -68,7 +68,9 @@ def main():
         res = dict(arm=arm, seed=int(seed))
         # stationarity of the core input across loops (r = 4)
         outs = []
-        hook = m.translators[0].register_forward_hook(lambda mod, args, out: outs.append(out.detach()))
+        # the first core block's input (follow-up review: the entrance translator is an identity in the L243 tin_off
+        # arms and is not called there; the core input is the same quantity in every arm)
+        hook = m.blocks[1].register_forward_pre_hook(lambda mod, args: outs.append(args[0].detach()))
         m.eval()
         m.eval_mode = dict(steps=4)
         per_loop = [[] for _ in range(4)]
@@ -76,7 +78,7 @@ def main():
             for i in range(0, len(x_ids), a.batch):
                 outs.clear()
                 m.hidden(rows.batch(x_ids[i:i + a.batch], 'cuda'))
-                loops = outs[:4]  # translators[0] runs once per loop (T_out is translators[1])
+                loops = outs[:4]  # the first core block runs once per loop
                 for t, o in enumerate(loops):
                     per_loop[t].append(o.reshape(-1, o.shape[-1]))
         hook.remove()

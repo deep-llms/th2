@@ -321,15 +321,21 @@ class SparseTMoE(nn.Module):
         if self.top > 1 and self.renorm:  # Mixtral renormalises the top-k gates; OLMoE does not (norm_topk_prob False)
             gate = gate / gate.sum(-1, keepdim=True)
         xf = x.reshape(-1, d)
+        # per-expert token counts, once per call (follow-up review 4: recorded for the step before any dispatch or
+        # fallback; reused by the balance loss and the dispatch)
+        counts = torch.bincount(idx.reshape(-1), minlength=self.E)
+        if self.training and torch.is_grad_enabled():
+            prev = self.__dict__.get('_step_counts')
+            self.__dict__['_step_counts'] = counts.clone() if prev is None else prev + counts
         cdt = torch.get_autocast_dtype(xf.device.type) if torch.is_autocast_enabled(xf.device.type) else xf.dtype
         if self.dispatch == 'grouped' and xf.is_cuda and cdt == torch.bfloat16 and hasattr(F, 'grouped_mm'):
-            out = self._dispatch_grouped(xf, gate, idx)
+            out = self._dispatch_grouped(xf, gate, idx, counts)
         elif self.dispatch in ('bmm', 'grouped'):
             # grouped falls back to bmm without F.grouped_mm (torch < 2.8, CPU) and - review OPT-1 - whenever the compute
             # is not bf16 (qualify / calibration / evaluation / downstream run fp32 without autocast; bmm is exact there)
-            out = self._dispatch_bmm(xf, gate, idx)
+            out = self._dispatch_bmm(xf, gate, idx, counts)
         elif self.dispatch == 'sorted':
-            out = self._dispatch_sorted(xf, gate, idx)
+            out = self._dispatch_sorted(xf, gate, idx, counts)
         else:
             out = None
             for k in range(self.E):  # dropless dispatch, as MixtralSparseMoeBlock (variable tokens per expert)
@@ -343,7 +349,7 @@ class SparseTMoE(nn.Module):
                     out.index_add_(0, rows, g.to(y.dtype) * y)
         if self.training and torch.is_grad_enabled():
             # share of the top-k assignments per expert, from one bincount (15 Dec; was one_hot(idx).mean(0): equal)
-            share = torch.bincount(idx.reshape(-1), minlength=self.E).float() / idx.numel()
+            share = counts.float() / idx.numel()
             if self.lb_norm:  # MoE-T review M4: f_e = share of the top-k assignments (sum_e f_e = 1; Megatron / Switch)
                 lb = self.balance * self.E * (share * probs.mean(0)).sum()
             else:  # the HF Mixtral form (not divided by top; L231 / L232): f_e = share * top
@@ -359,40 +365,36 @@ class SparseTMoE(nn.Module):
                     self.aux_ema.lerp_((lb + zl).detach().to(self.aux_ema.dtype), .077)
         return out.view(B, T, d)
 
-    def _dispatch_sorted(self, xf, gate, idx):
+    def _dispatch_sorted(self, xf, gate, idx, counts=None):
         """The same dropless top-k mixture with one host sync per call: the (token, slot) pairs are sorted by expert
         once (stable), each expert reads a contiguous slice, and the outputs are scattered back with one index_add."""
         N, d = xf.shape
         flat = idx.reshape(-1)
         order = torch.argsort(flat, stable=True)
         tok = order // self.top
-        counts = torch.bincount(flat, minlength=self.E).tolist()  # the only host sync
+        counts = (torch.bincount(flat, minlength=self.E) if counts is None else counts).tolist()  # the only host sync
         xs = xf.index_select(0, tok)
         ys = torch.cat([self.experts[k](part) for k, part in enumerate(torch.split(xs, counts)) if counts[k]], 0)
         ys = ys * gate.reshape(-1)[order].unsqueeze(-1).to(ys.dtype)
         return torch.zeros(N, d, dtype=ys.dtype, device=ys.device).index_add_(0, tok, ys)
 
-    def _note_route(self, counts):
-        """Remember this call's expert counts (on the device) for release_empty_experts (training with gradient)."""
-        if not (torch.is_grad_enabled() and self.training):
-            return None
-        routes = self.__dict__.setdefault('_routes', [])
-        routes.append(counts)
-        if len(routes) > 64:  # nobody released (bench / smoke loops): keep the list bounded
-            del routes[0]
-        return counts
-
     def release_empty_experts(self):
-        """Review OPT-2 (call after the backward, before the optimizer): experts that received no token in any call
-        since the last release get .grad None (their stacked-buffer gradient is exactly zero), as with the sorted
-        dispatch. One host read per module and step, where the step syncs for clipping anyway; returns the number."""
-        routes = self.__dict__.pop('_routes', [])
-        if not routes:
+        """Review OPT-2 / follow-up 4 (call after the backward, before the optimizer): experts that received no token
+        in any gradient call since the last release - counts summed on the device over every call, whatever the
+        dispatch or fallback - get .grad None (their stacked-buffer gradient is exactly zero), as with the sorted
+        dispatch. One host read per module and step, where the step syncs for clipping anyway. Also updates the
+        empty-expert / minimum-load log (stats). Returns the number released."""
+        total = self.__dict__.pop('_step_counts', None)
+        if total is None:
             return 0
-        total = routes[0].clone()
-        for c in routes[1:]:
-            total += c
-        dead = total.eq(0).nonzero().flatten().tolist()
+        tot = total.tolist()
+        n = sum(tot)
+        dead = [e for e, c in enumerate(tot) if c == 0]
+        log = self.__dict__.setdefault('_empty_log', dict(steps=0, empty_steps=0, empty_experts=0, min_share=1.))
+        log['steps'] += 1
+        log['empty_steps'] += bool(dead)
+        log['empty_experts'] += len(dead)
+        log['min_share'] = min(log['min_share'], min(tot) / max(n, 1))
         for e in dead:
             for p in self.experts[e].parameters():
                 p.grad = None
@@ -401,15 +403,18 @@ class SparseTMoE(nn.Module):
     def _stacked(self, proj, transpose, route=None):
         """The experts' weights of one projection stacked as (E, out, in) (transpose: (E, in, out)), through
         _StackExperts: the backward writes the (E, ...) gradient into one shared fp32 buffer whose slices ARE the
-        experts' .grad (one add per projection instead of E AccumulateGrad copies); route (_RouteInfo) keeps an expert
-        without tokens at .grad None. The parameters stay separate 2-D matrices (Muon per expert, checkpoints
-        unchanged)."""
+        experts' .grad (one add per projection instead of E AccumulateGrad copies); experts without tokens are set
+        back to .grad None by release_empty_experts. The parameters stay separate 2-D matrices (Muon per expert,
+        checkpoints unchanged). route: unused (kept for the call sites)."""
         ws = [ex.weight if proj is None else getattr(ex, proj).weight for ex in self.experts]
-        if not torch.is_grad_enabled() or not ws[0].requires_grad:
+        # follow-up review (smaller): ordinary autograd when any expert is frozen or for diagnostics using
+        # torch.autograd.grad (set plain_stack = True) - _StackExperts writes .grad directly
+        if (not torch.is_grad_enabled() or getattr(self, 'plain_stack', False)
+                or not all(w.requires_grad for w in ws)):
             return torch.stack([w.t() if transpose else w for w in ws])
         return _StackExperts.apply(transpose, *ws)
 
-    def _dispatch_grouped(self, xf, gate, idx):
+    def _dispatch_grouped(self, xf, gate, idx, counts=None):
         """User, 15 Dec ("optimise all MoE first"): the same dropless top-k mixture with F.grouped_mm (torch >= 2.8,
         as dot_pool.Experts on the B200): the (token, slot) pairs sorted by expert are multiplied group by group with
         offsets computed on the device - no padding, no padded buffer and no host sync. The token rows are expanded
@@ -423,9 +428,9 @@ class SparseTMoE(nn.Module):
         order = torch.argsort(flat, stable=True)
         inv = torch.empty_like(order)
         inv[order] = torch.arange(flat.numel(), device=xf.device)
-        counts = torch.bincount(flat, minlength=self.E)
+        counts = torch.bincount(flat, minlength=self.E) if counts is None else counts
         offs = counts.cumsum(0, dtype=torch.int32)
-        route = self._note_route(counts)
+        route = None
         dt = torch.get_autocast_dtype(xf.device.type) if torch.is_autocast_enabled(xf.device.type) else xf.dtype
         xs = _PairExpand.apply(xf.to(dt), order, inv, self.top)  # (N * top, d), expert-sorted
         gs = gate.reshape(-1).index_select(0, order).to(dt).unsqueeze(-1)
@@ -443,7 +448,7 @@ class SparseTMoE(nn.Module):
                 raise ValueError('grouped dispatch: linear or swiglu experts')
         return _RowGather.apply(ys, inv).view(N, self.top, -1).sum(1)
 
-    def _dispatch_bmm(self, xf, gate, idx):
+    def _dispatch_bmm(self, xf, gate, idx, counts=None):
         """User, 15 Dec ("is equal-time only the code? optimise the MoE code"): the same dropless top-k mixture as
         _dispatch_sorted, with batched matmuls and no atomic scatter-adds. Each (token, slot) pair p = token * top + k
         gets a row dest[p] of an (E, C, d) buffer (expert-major, C = the largest expert load this call; padding rows
@@ -462,11 +467,11 @@ class SparseTMoE(nn.Module):
         N, d = xf.shape
         flat = idx.reshape(-1)  # pair p = token * top + k -> its expert
         order = torch.argsort(flat, stable=True)
-        counts = torch.bincount(flat, minlength=self.E)
+        counts = torch.bincount(flat, minlength=self.E) if counts is None else counts
         C = int(counts.max())  # the only host sync
         if self.E * C > 4 * flat.numel():  # review OPT-3a: a degenerate load would pad the buffer far past N * top
-            return self._dispatch_sorted(xf, gate, idx)
-        route = self._note_route(counts)
+            return self._dispatch_sorted(xf, gate, idx, counts)
+        route = None
         e_sorted = flat[order]
         starts = torch.cumsum(counts, 0) - counts
         dest = torch.empty_like(order)
@@ -494,8 +499,13 @@ class SparseTMoE(nn.Module):
         return aux
 
     def stats(self):
-        return dict(load=[round(float(v), 4) for v in self.load_ema], entropy=round(float(self.entropy_ema), 4),
-                    aux=round(float(self.aux_ema), 5))
+        out = dict(load=[round(float(v), 4) for v in self.load_ema], entropy=round(float(self.entropy_ema), 4),
+                   aux=round(float(self.aux_ema), 5))
+        log = self.__dict__.pop('_empty_log', None)  # since the last stats(): steps with an empty expert, min share
+        if log is not None:
+            out.update(steps=log['steps'], empty_steps=log['empty_steps'], empty_experts=log['empty_experts'],
+                       min_share=round(log['min_share'], 5))
+        return out
 
 
 def _attend_heads(base, x, q, k, v, pos, segments):
@@ -2640,11 +2650,17 @@ class DotPair(DotRecurrent):
                 a_in = a_in + m['priv_in'](self.translators[0].norm_e(e))
                 a_out = a_out + m['priv_out'](self.translators[1].norm_e(e))
             return (a_in, a_out)
-        if self.f.get('detach_in') or self.f.get('detach_out'):  # L243: stop_gradient(e) before the anchor's norm
+        if self.f.get('detach_in') or self.f.get('detach_out') or (
+                self.f.get('tin_off') and self.f.get('t_form') == 'we' and self.t_mid is None
+                and getattr(self, 'smoe', None) is None and getattr(self, 'tmoe', None) is None
+                and getattr(self, 'sand', None) is None):
+            # L243: stop_gradient(e) before the anchor's norm; tin_off: the entrance anchor is never used - not
+            # computed (follow-up review: its projection ran for nothing)
             last = len(self.translators) - 1
             if self.t_mid is not None or self.f.get('t_form') != 'we':
                 raise ValueError('detach: plain we translators only')
-            return tuple(t.anchor(e.detach() if (i == 0 and self.f.get('detach_in')) or
+            return tuple(None if (i == 0 and self.f.get('tin_off')) else
+                         t.anchor(e.detach() if (i == 0 and self.f.get('detach_in')) or
                                   (i == last and self.f.get('detach_out')) else e)
                          for i, t in enumerate(self.translators))
         a = super()._anchors(e)  # the mid translators' anchors too, once per forward (we / weraw)

@@ -2605,7 +2605,14 @@ for _tag, _extra in (('plA', dict(_TD)), ('plB', dict(t_smoe=dict(_TM, route='e'
         _b43, dotrec=dict(_b43['dotrec'], **_WIDE, **_extra))
 for _tag, _sh in (('tshfull', dict(shared=4608)), ('tshpart', dict(shared=2304, private=1536))):
     SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
-        _b43, dotrec=dict(_b43['dotrec'], t_share=_sh))
+        _b43, dotrec=dict(_b43['dotrec'], t_share=_sh),
+        match_init=f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tffn3072_eqw2')
+# follow-up review 3 (15 Dec): the placement arms start from the same backbone - every tensor shared with plA (same name
+# and shape: attention, the dense FFNs, norms, embeddings) is copied from plA built with the same seed, so B..E differ
+# from A and from each other only in the swapped modules (plB vs plC had 28 differing core-block tensors before)
+for _tag in ('plB', 'plC', 'plD', 'plE'):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2']['match_init'] = \
+        f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_plA_eqw2'
 
 for _a in (f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt',
            f'{_O7}_mha128_muon_lr2e3_p1q100_p1c6c1_parsched_szinit_d2048_eqt',

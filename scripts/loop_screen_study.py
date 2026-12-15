@@ -76,7 +76,10 @@ def extended_ids(seed):
 
 
 def rows_for(seed, ids, need):
-    return ids if need <= len(ids) else extended_ids(seed)
+    out = ids if need <= len(ids) else extended_ids(seed)
+    if need > len(out):  # follow-up review 2: never start a fit that would run out of rows
+        raise ValueError(f'seed {seed}: the fit needs {need} training rows, {len(out)} available')
+    return out
 
 
 @torch.no_grad()
@@ -124,8 +127,18 @@ def make_prepare(jobs):
 
 def build(config, arm, device, seed):
     torch.manual_seed(seed)  # identical base initialization in every arm of a seed
-    from efficient_llm.warm_order.loop_screen import make_model
-    model = make_model(config, arm).to(device)
+    from efficient_llm.warm_order.loop_screen import config_for, make_model
+    model = make_model(config, arm)
+    ref_arm = SPECS[arm].get('match_init')
+    if ref_arm:  # follow-up review 3: every tensor shared with the reference arm (same name and shape) starts equal
+        torch.manual_seed(seed)
+        ref = make_model(config_for(ref_arm), ref_arm).state_dict()
+        with torch.no_grad():
+            for name, t in model.state_dict().items():
+                if name in ref and ref[name].shape == t.shape:
+                    t.copy_(ref[name])
+        del ref
+    model = model.to(device)
     if SPECS[arm].get('fast_attn'):  # f10: torch's fused SDPA kernels (documents still isolated when segments are given)
         import dataclasses
         from efficient_llm.dot_pool.model import Attention

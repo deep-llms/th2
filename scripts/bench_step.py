@@ -31,20 +31,32 @@ def setup(arm, seed=0):
     return model, opt, x, native_path(arm)
 
 
-def step(model, opt, x, path, n, k, sampled=None):
+def step(model, opt, x, path, n, k, sampled=None, total=None):
+    """One training update as the fit does it (follow-up review 1, 15 Dec): the objective (the sampled training depth,
+    or a fixed (n, k)) with every router auxiliary loss added once, backward, the MoE empty-expert release, clipping,
+    the optimizer step; the auxiliary queues are empty afterwards."""
     model.train()
     opt.zero_grad(set_to_none=True)
     with torch.autocast('cuda', dtype=torch.bfloat16):
         if sampled is not None:  # the trainer's own objective at training step `sampled` (its sampled depth)
             import scripts.loop_screen_study as loop
-            loss = loop.train_objective(model, x, path, sampled, 49152)
+            loss = loop.train_objective(model, x, path, sampled, total)
         else:
             model.train_steps = (n, k)
             loss = model.token_losses(x, path).mean()
+            for m in (model._aux_mods() if hasattr(model, '_aux_mods') else ()):
+                for t in m.pop_aux():
+                    loss = loss + t
     loss.backward()
-    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
+    for m in model.modules():
+        if hasattr(m, 'release_empty_experts'):
+            m.release_empty_experts()
+    torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
     opt.step()
     model.train_steps = None
+    left = [m for m in (model._aux_mods() if hasattr(model, '_aux_mods') else ()) if getattr(m, 'aux', None)]
+    if left:
+        raise RuntimeError('router auxiliary losses left after the update')
 
 
 def main():
@@ -60,18 +72,19 @@ def main():
     from efficient_llm.warm_order.adaptation_runtime import training_runtime
     from efficient_llm.warm_order.embedding_anchor_runtime import anchor_runtime
     n, k = a.steps
+    from efficient_llm.warm_order.loop_screen import STEPS
     with training_runtime('cuda', fast_attention=True), anchor_runtime('cuda'):
         built = {arm: setup(arm) for arm in a.arms}
         for arm, b in built.items():
-            for _ in range(a.warmup):
-                step(*b, n, k)
+            for w in range(a.warmup):  # the selected mode (sampled: the steps before the measured ones)
+                step(*b, n, k, None if a.sampled is None else max(a.sampled - a.warmup + w, 0), STEPS[arm])
         torch.cuda.synchronize()
         if a.profile:
             from torch.profiler import ProfilerActivity, profile
             for arm, b in built.items():
                 with profile(activities=[ProfilerActivity.CUDA]) as prof:
-                    for _ in range(3):
-                        step(*b, n, k)
+                    for i in range(3):
+                        step(*b, n, k, None if a.sampled is None else a.sampled + i, STEPS[arm])
                     torch.cuda.synchronize()
                 print(f'== {arm} (3 steps, n={n} k={k})')
                 print(prof.key_averages().table(sort_by='cuda_time_total', row_limit=25, max_name_column_width=60))
@@ -81,7 +94,7 @@ def main():
             for arm, b in built.items():
                 torch.cuda.synchronize()
                 t = time.perf_counter()
-                step(*b, n, k, None if a.sampled is None else a.sampled + i)
+                step(*b, n, k, None if a.sampled is None else a.sampled + i, STEPS[arm])
                 torch.cuda.synchronize()
                 times[arm].append(time.perf_counter() - t)
         ref = statistics.median(times[a.arms[-1]]), sum(times[a.arms[-1]])
