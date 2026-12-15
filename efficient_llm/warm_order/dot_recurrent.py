@@ -217,26 +217,6 @@ class _MoEFFN(nn.Module):
         return self.moe(x, x)
 
 
-class _RouteInfo:
-    """The per-expert token counts of one MoE call, and whether any expert got none - copied to the host
-    asynchronously at the forward (pinned memory + an event); read only after the backward (release_empty_experts)."""
-
-    def __init__(self, counts):
-        self.counts = counts
-        if counts.is_cuda:
-            self.flag = torch.empty((), dtype=torch.bool, pin_memory=True)
-            self.flag.copy_(counts.eq(0).any(), non_blocking=True)
-            self.event = torch.cuda.Event()
-            self.event.record()
-        else:
-            self.flag, self.event = counts.eq(0).any(), None
-
-    def empty(self):
-        if self.event is not None:
-            self.event.synchronize()
-        return bool(self.flag)
-
-
 class _StackExperts(torch.autograd.Function):
     """torch.stack of E same-shape expert matrices (optionally transposed). Backward: the stacked gradient goes into
     one fp32 buffer per projection whose slices are assigned as the experts' .grad (later calls in the same step
@@ -244,7 +224,8 @@ class _StackExperts(torch.autograd.Function):
     runs. The buffer is held only by the experts' .grad (zero_grad(set_to_none=True) frees it); one cast-and-copy.
     Review OPT-2: an expert that received no token in the whole step gets its zero .grad set back to None by
     SparseTMoE.release_empty_experts() after the backward (the fit calls it before clipping, where the step syncs
-    anyway), so muon_skip_none / F10 leaves it untouched as with the sorted dispatch - no host read in the backward."""
+    anyway), so muon_skip_none / F10 leaves it untouched as with the sorted dispatch - no host read in the forward
+    or the backward (a per-call pinned flag cost ~1.6 ms per OLMoE-T call on the B200: dropped)."""
 
     @staticmethod
     def forward(ctx, transpose, *ws):
@@ -392,25 +373,25 @@ class SparseTMoE(nn.Module):
         return torch.zeros(N, d, dtype=ys.dtype, device=ys.device).index_add_(0, tok, ys)
 
     def _note_route(self, counts):
-        """Remember this call's expert counts for release_empty_experts (training with gradient only)."""
+        """Remember this call's expert counts (on the device) for release_empty_experts (training with gradient)."""
         if not (torch.is_grad_enabled() and self.training):
             return None
         routes = self.__dict__.setdefault('_routes', [])
-        routes.append(_RouteInfo(counts))
+        routes.append(counts)
         if len(routes) > 64:  # nobody released (bench / smoke loops): keep the list bounded
             del routes[0]
-        return routes[-1]
+        return counts
 
     def release_empty_experts(self):
         """Review OPT-2 (call after the backward, before the optimizer): experts that received no token in any call
         since the last release get .grad None (their stacked-buffer gradient is exactly zero), as with the sorted
-        dispatch. Reads the async flags (no stall at that point); returns the number released."""
+        dispatch. One host read per module and step, where the step syncs for clipping anyway; returns the number."""
         routes = self.__dict__.pop('_routes', [])
-        if not routes or not any(r.empty() for r in routes):
+        if not routes:
             return 0
-        total = routes[0].counts.clone()
-        for r in routes[1:]:
-            total += r.counts
+        total = routes[0].clone()
+        for c in routes[1:]:
+            total += c
         dead = total.eq(0).nonzero().flatten().tolist()
         for e in dead:
             for p in self.experts[e].parameters():
