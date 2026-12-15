@@ -46,7 +46,10 @@ def grad_at(m, x, r, truncated=False):
         loss = m.token_losses(x, None).mean()
     loss.backward()
     m.train_steps = None
-    return torch.cat([p.grad.float().flatten() for p in core_params(m)]), float(loss)
+    for mod in getattr(m, '_aux_mods', lambda: ())():  # review OPT-3b: MoE checkpoints keep their router aux losses
+        mod.pop_aux()
+    return torch.cat([p.grad.float().flatten() if p.grad is not None else torch.zeros(p.numel(), device=p.device)
+                      for p in core_params(m)]), float(loss)
 
 
 def main():

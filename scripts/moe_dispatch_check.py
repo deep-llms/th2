@@ -59,6 +59,16 @@ def main():
     for name, m, dense in cases:
         m, dense = m.cuda().train(), dense.cuda()
         m.lb_norm = True
+        # review OPT-1: fp32 without autocast (qualify / calibration / evaluation) - grouped must fall back, exact
+        with torch.no_grad():
+            m.eval()
+            outs = {}
+            for disp in ('sorted', 'bmm', 'grouped'):
+                m.dispatch = disp
+                outs[disp] = m(x.detach()[:, :2048], x.detach()[:, :2048]).float()
+            m.train()
+        print(f'{name:20s} fp32 eval max |grouped - sorted| {float((outs["grouped"] - outs["sorted"]).abs().max()):.2e} '
+              f'|bmm - sorted| {float((outs["bmm"] - outs["sorted"]).abs().max()):.2e}', flush=True)
         ref = run(m, x, 'sorted')
         for disp in ('bmm', 'grouped'):
             out = run(m, x, disp)
