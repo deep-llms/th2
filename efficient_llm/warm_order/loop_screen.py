@@ -2510,8 +2510,9 @@ for _a in (f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2',
 
 # L238 (user, 14 Dec: "choose the theoretically strongest form, heavy is fine, to see if it beats the non-MoE model,
 # then cut the weight"): the full OLMoE-1B-7B configuration on each translator's FFN (64 SwiGLU experts of hidden d/2,
-# top-8, active hidden 4d = 3072, total = 8x active; router on n(e), no renormalisation, balance 0.01 + z 1e-3, dropless,
-# std2), at 1x and 4x tokens
+# top-8, active hidden 4d = 3072, total = 8x active; router on n(e), balance 0.01 + z 1e-3, dropless, std2), at 1x and
+# 4x tokens. Gates: renormalised over the top-8 (review FG1, 14 Dec; OLMoE's raw gates shrink the anchor to k/E here -
+# the raw form survives only as the fgmoe16x384k4noren ablation)
 SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_fgmoe64x384k8_eqw2'] = dict(
     _b, dotrec=dict(_b['dotrec'], t_smoe=dict(e=64, top=8, hidden=384, kind='swiglu', route='e', where='both',
                                               renorm=True, dispatch='sorted', std2=True)))  # FG1
@@ -2532,6 +2533,44 @@ for _tag, _cfg in (('fgmoe16x384k4s', dict(e=16, top=4, hidden=384, route='s', r
                    ('fgmoe16x384k4noren', dict(e=16, top=4, hidden=384, route='e', renorm=False))):
     SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
         _b, dotrec=dict(_b['dotrec'], t_smoe=dict(_cfg, kind='swiglu', where='both', dispatch='sorted', std2=True)))
+
+# L239 (user, 14 Dec: "try MoE for the DOT sandwich"): sand_fixed (one shared sandwich T before core blocks 2..6, receiver
+# codes, canonical order) with the standard sparse MoE in place of the sandwich T's linear W: 8 linear d x d experts,
+# top-2 renormalised (Mixtral), router on the normalised state entering each boundary (route s), LB 0.01 + z-loss 1e-3,
+# router AdamW wd 0, experts Muon. The control is sand_fixed itself, rerun with the current code (F1: codes on AdamW)
+_sf = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_sand_fixed_eqw2']
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_sand_fixed_smoe8k2s_eqw2'] = dict(
+    _sf, dotrec=dict(_sf['dotrec'], sand_smoe=dict(e=8, top=2, route='s')))
+# L240 (user, 14 Dec: "DOT sandwich (1, 6, 1) but a T only every 2 blocks, MoE or plain"): the sandwich T before core
+# blocks 3 and 5 only (2 boundaries per loop instead of 5), plain W or the L239 standard MoE
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_sand_fixed_ev2_eqw2'] = dict(
+    _sf, dotrec=dict(_sf['dotrec'], sand_every=2))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_sand_fixed_ev2_smoe8k2s_eqw2'] = dict(
+    _sf, dotrec=dict(_sf['dotrec'], sand_every=2, sand_smoe=dict(e=8, top=2, route='s')))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_sand_fixed_ev2_smoe8k2sbmm_eqw2'] = dict(  # bmm dispatch
+    _sf, dotrec=dict(_sf['dotrec'], sand_every=2, sand_smoe=dict(e=8, top=2, route='s', dispatch='bmm')))
+
+# User, 15 Dec ("equal time is only the code? optimise and see if the OLMoE-size MoE-T runs as fast"): the same MoE-T
+# arms with the batched-matmul dispatch (SparseTMoE._dispatch_bmm: one bmm per projection for all experts; same
+# function as 'sorted' up to matmul rounding) - speed measurement first (bench_step), no new training implied
+for _t in ('fgmoe64x384k8', 'fgmoe16x384k4', 'fgmoe16x384k4s'):
+    _src = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_t}_eqw2']
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_t}bmm_eqw2'] = dict(
+        _src, dotrec=dict(_src['dotrec'], t_smoe=dict(_src['dotrec']['t_smoe'], dispatch='bmm')))
+SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_msm8k2s_bbmm_eqw2'] = dict(
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_msm8k2s_b_eqw2'],
+    dotrec=dict(SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_msm8k2s_b_eqw2']['dotrec'],
+                t_smoe=dict(SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_msm8k2s_b_eqw2']['dotrec']['t_smoe'],
+                            dispatch='bmm')))
+
+# L242 (user, 15 Dec: "the failed jobs can be rerun"): the L235b 4x arms crashed at step ~215k of 291,840 - a seed has
+# 786,432 + 786,432 + 5,307,397 = 6,880,261 training rows (E2 own + other + E2X), i.e. at most 215,008 steps of 32 rows
+# without repeating data. Rerun at 2.9x eqw2 = 211,584 steps (6,770,688 rows, no repetition): base, the dense FFN T,
+# the linear Mixtral MoE-T and the OLMoE-size MoE-T (bmm dispatch: the same function as sorted, faster)
+for _src, _tag in (('eqw2', 'eqw2_29x'), ('tffn3072_eqw2', 'tffn3072_eqw2_29x'), ('msm8k2s_b_eqw2', 'msm8k2s_b_eqw2_29x'),
+                   ('fgmoe64x384k8bmm_eqw2', 'fgmoe64x384k8bmm_eqw2_29x')):
+    _s = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_src}']
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}'] = dict(_s, steps=_s['steps'] * 29 // 10)
 
 for _a in (f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt',
            f'{_O7}_mha128_muon_lr2e3_p1q100_p1c6c1_parsched_szinit_d2048_eqt',

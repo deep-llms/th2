@@ -190,6 +190,22 @@ class _LoRAExpert(nn.Module):
         return self.lora_b(self.lora_a(x))
 
 
+class _RowGather(torch.autograd.Function):
+    """rows = src[idx] for an injective idx (no repeated row): the backward writes each gradient row back with
+    index_copy (no atomic add, unlike index_select's generic backward)."""
+
+    @staticmethod
+    def forward(ctx, src, idx):
+        ctx.save_for_backward(idx)
+        ctx.n = src.shape[0]
+        return src.index_select(0, idx)
+
+    @staticmethod
+    def backward(ctx, g):
+        idx, = ctx.saved_tensors
+        return g.new_zeros(ctx.n, g.shape[-1]).index_copy_(0, idx, g), None
+
+
 class SparseTMoE(nn.Module):
     """L231 / L232 (user, 13 Dec: "phải theo MoE chuẩn ... mọi thứ theo best practice"): a standard sparse top-k MoE on
     a DOT translator's injection (in place of W, or next to W kept as a shared expert, DeepSeekMoE style).
@@ -241,7 +257,9 @@ class SparseTMoE(nn.Module):
         if self.top > 1 and self.renorm:  # Mixtral renormalises the top-k gates; OLMoE does not (norm_topk_prob False)
             gate = gate / gate.sum(-1, keepdim=True)
         xf = x.reshape(-1, d)
-        if self.dispatch == 'sorted':
+        if self.dispatch == 'bmm':
+            out = self._dispatch_bmm(xf, gate, idx)
+        elif self.dispatch == 'sorted':
             out = self._dispatch_sorted(xf, gate, idx)
         else:
             out = None
@@ -281,6 +299,49 @@ class SparseTMoE(nn.Module):
         ys = torch.cat([self.experts[k](part) for k, part in enumerate(torch.split(xs, counts)) if counts[k]], 0)
         ys = ys * gate.reshape(-1)[order].unsqueeze(-1).to(ys.dtype)
         return torch.zeros(N, d, dtype=ys.dtype, device=ys.device).index_add_(0, tok, ys)
+
+    def _dispatch_bmm(self, xf, gate, idx):
+        """User, 15 Dec ("is equal-time only the code? optimise the MoE code"): the same dropless top-k mixture as
+        _dispatch_sorted, with batched matmuls and no atomic scatter-adds. Each (token, slot) pair p = token * top + k
+        gets a row dest[p] of an (E, C, d) buffer (expert-major, C = the largest expert load this call; padding rows
+        are never read back, so nothing is dropped).
+          dispatch: the token rows expanded to the N * top pairs and copied into the buffer (index_copy: injective).
+          experts:  SwiGLU as one bmm per projection (linear experts: one bmm); weights stacked per call, the
+                    parameters stay the separate per-expert matrices (optimizer: Muon per expert; checkpoints
+                    unchanged).
+          gates:    each buffer row's gate multiplies the SwiGLU activation before the down projection
+                    (g * (a @ Wd^T) = (g * a) @ Wd^T; linear experts: the output rows), so no pass over the outputs.
+          combine:  the pair rows read back with an injective gather (backward: index_copy, not index_add) and the
+                    top-k rows of a token summed by a reshape.
+        Timed alternatives that were slower on A100 (15 Dec): embedding / embedding_bag gathers (sort-based
+        backward), one bmm for gate + up (concatenated weights), per-expert casts. One host sync (C), as sorted;
+        equal to sorted up to rounding (tests/test_smoe_bmm.py)."""
+        N, d = xf.shape
+        flat = idx.reshape(-1)  # pair p = token * top + k -> its expert
+        order = torch.argsort(flat, stable=True)
+        counts = torch.bincount(flat, minlength=self.E)
+        C = int(counts.max())  # the only host sync
+        e_sorted = flat[order]
+        starts = torch.cumsum(counts, 0) - counts
+        dest = torch.empty_like(order)
+        dest[order] = e_sorted * C + (torch.arange(flat.numel(), device=xf.device) - starts[e_sorted])
+        dt = torch.get_autocast_dtype(xf.device.type) if torch.is_autocast_enabled(xf.device.type) else xf.dtype
+        xrep = xf.to(dt).unsqueeze(1).expand(N, self.top, d).reshape(N * self.top, d)
+        xs = xrep.new_zeros(self.E * C, d).index_copy(0, dest, xrep).view(self.E, C, d)
+        gb = gate.new_zeros(self.E * C).index_copy(0, dest, gate.reshape(-1)).to(dt).view(self.E, C, 1)
+        if self.kind == 'swiglu':
+            wg = torch.stack([ex.gate_proj.weight for ex in self.experts]).to(dt)  # (E, h, d): one copy, one cast
+            wu = torch.stack([ex.up_proj.weight for ex in self.experts]).to(dt)
+            wd = torch.stack([ex.down_proj.weight for ex in self.experts]).to(dt)  # (E, d, h)
+            act = F.silu(torch.bmm(xs, wg.transpose(1, 2))) * torch.bmm(xs, wu.transpose(1, 2)) * gb
+            ys = torch.bmm(act, wd.transpose(1, 2))
+        elif self.kind == 'linear':
+            w = torch.stack([ex.weight for ex in self.experts]).to(dt)  # (E, d_out, d)
+            ys = torch.bmm(xs, w.transpose(1, 2)) * gb
+        else:
+            raise ValueError('bmm dispatch: linear or swiglu experts')
+        yp = _RowGather.apply(ys.reshape(self.E * C, -1), dest)  # (N * top, d_out), pair order, gated
+        return yp.view(N, self.top, -1).sum(1)
 
     def pop_aux(self):
         aux, self.aux = self.aux, []
@@ -1242,8 +1303,10 @@ class DotRecurrent(EmbeddingAnchor):
         # common MoE + Muon practice; Muon's orthogonalised steps destabilise routing), as the embeddings
         cs = getattr(self, 'smoe_cfg', None)
         router_adamw = bool(cs is not None and cs.get('std2'))
+        sand_router = getattr(self, 'sand_moe', None) is not None  # L239: the sandwich MoE router, as M1
         named = [((n + '.embed_table') if p.ndim == 2 and ((not n.endswith('.weight') and '.atoms.' not in n)
-                                                          or (router_adamw and n.startswith('smoe.') and '.router.' in n))
+                                                          or (router_adamw and n.startswith('smoe.') and '.router.' in n)
+                                                          or (sand_router and n.startswith('sand_moe.router.')))
                   else n, p) for n, p in self.named_parameters()]
         groups = get_muon_param_groups(named, adamw_lr=peak, adamw_betas=o['betas'],
                                        adamw_eps=o['eps'], adamw_wd=o['weight_decay'], muon_lr=peak,
@@ -1574,6 +1637,11 @@ class DotRecurrent(EmbeddingAnchor):
         self.last_distill = dict(r=r, j=j)
         return torch.cat(ces).mean() + float(self.f['distill']) * torch.cat(kls).mean()
 
+    def _aux_mods(self):
+        """Modules holding auxiliary router losses: L145 loop routers, L231 sparse MoE-T, L239 the sandwich MoE."""
+        sand = getattr(self, 'sand_moe', None)
+        return (*getattr(self, 'loop_mods', ()), *(getattr(self, 'smoe', None) or ()), *(() if sand is None else (sand,)))
+
     def train_loss(self, x, path, step, total):
         n, k = self.sample_steps(step)
         p1 = self.f.get('depth_p1')
@@ -1613,7 +1681,7 @@ class DotRecurrent(EmbeddingAnchor):
         try:
             loss = self.token_losses(x, path).mean()
             # L145: router load balancing (gradient recurrences only); L231: the sparse MoE-T routers too
-            for m in (*getattr(self, 'loop_mods', ()), *(getattr(self, 'smoe', None) or ())):
+            for m in self._aux_mods():
                 for t in m.pop_aux():
                     loss = loss + t
             w1 = self.f.get('depth_aux_r1')
@@ -1622,7 +1690,7 @@ class DotRecurrent(EmbeddingAnchor):
                 # loss = (1 - w) L(sampled depth) + w L(r = 1). No teacher (not distillation).
                 self.train_steps = (0, 1)
                 loss = (1 - float(w1)) * loss + float(w1) * self.token_losses(x, path).mean()
-                for m in (*getattr(self, 'loop_mods', ()), *(getattr(self, 'smoe', None) or ())):
+                for m in self._aux_mods():
                     for t in m.pop_aux():
                         loss = loss + t
             return loss
@@ -2245,6 +2313,11 @@ class DotPair(DotRecurrent):
                 raise ValueError('sand_share reuses the we loop T anchor')
             if (f.get('sand_share') or f.get('sand_share_norm')) and f.get('sand_anchor') is False:
                 raise ValueError('sand_anchor=False has no anchor to share')
+            # L240 (user, 14 Dec: "a T only every 2 blocks"): sand_every k puts the sandwich T before core blocks k+1,
+            # 2k+1, ... of the canonical order (k = 2 on (1, 6, 1): before blocks 3 and 5; the loop T stays before block 1)
+            if int(f.get('sand_every', 1)) < 1 or (int(f.get('sand_every', 1)) > 1 and (
+                    f.get('sand_order', 'fixed') != 'fixed' or f.get('sand_pos'))):
+                raise ValueError('sand_every k >= 1; k > 1 on the fixed-order shared sandwich T only')
             self.sand = SandT(config.d, 2 + len(self.core_extra), norm=f.get('sand_norm', True),
                               own_w=not (f.get('sand_share') or f.get('sand_anchor') is False), code=f.get('sand_code', True))
             # L215 (user, 12 Dec: "a different T for each block within a loop?"): one sandwich T per position (unshared,
@@ -2264,6 +2337,22 @@ class DotPair(DotRecurrent):
                 pn = PartialRMSNorm(config.d, f['sand_prms'], True)
                 pn.weight.data.copy_(self.sand.norm_out.weight.data)
                 self.sand.norm_out = pn
+        # L239 (user, 14 Dec: "try MoE for the DOT sandwich"): the standard sparse MoE (SparseTMoE, as the L234 std2 MoE-T)
+        # in place of the sandwich T's linear W: E linear d x d experts (the replaced layer is linear), top-k with
+        # renormalised gates (Mixtral), fp32 router on AdamW without weight decay, load balance (f_e over the top-k
+        # assignments) 0.01 + router z-loss 1e-3 per application, dropless dispatch, experts N(0, 0.02) on Muon. Route 's':
+        # the router reads the normalised state entering each boundary (the experts may differ per block); route 'e':
+        # it reads n(e), so the one mixture is computed once per forward and added at every boundary
+        self.sand_moe, self.sand_moe_cfg = None, None
+        if f.get('sand_smoe'):
+            cs = {**dict(e=8, top=2, route='s', balance=.01, zloss=1e-3, renorm=True, dispatch='sorted'), **f['sand_smoe']}
+            if self.sand is None or getattr(self, 'sand_pos', None) is not None or not self.sand.own_w \
+                    or f.get('sand_prms') is not None or cs['route'] not in ('s', 'e'):
+                raise ValueError('sand_smoe replaces the shared sandwich T\'s own W (route s or e)')
+            self.sand_moe = SparseTMoE(config.d, cs['e'], cs['top'], cs['balance'], cs['zloss'], 'linear')
+            self.sand_moe.dispatch, self.sand_moe.lb_norm, self.sand_moe.renorm = cs['dispatch'], True, bool(cs['renorm'])
+            self.sand_moe_cfg = cs
+            del self.sand.W  # the replaced W is removed (honest parameter count); norm_e stays as the experts' input norm
         # L219: MASA on the loop (the core's own matrices as atoms, per-loop coefficients) or MASA as published (S shared
         # atoms replacing the core's projections); built last, so every other tensor keeps the base arm's init
         self.masa_embed = self.masa_core = None
@@ -2328,17 +2417,25 @@ class DotPair(DotRecurrent):
         if a is not None:
             a = a + tuple(t.anchor(e) for t in self._mids())
             if getattr(self, 'sand', None) is not None and self.sand.own_w:  # L208: the sandwich T's anchor, last
-                a = a + (self.sand.anchor(e),)
+                if getattr(self, 'sand_moe', None) is None:
+                    a = a + (self.sand.anchor(e),)
+                elif self.sand_moe_cfg['route'] == 'e':  # L239: the e-routed mixture, once per forward (as review M3)
+                    ne = self.sand.norm_e(e)
+                    a = a + (self.sand_moe(ne, ne),)
             if getattr(self, 'tmoe', None) is not None:  # L228: expert terms (and e-routed weights), once per forward
                 self._tmoe_pos = len(a)
                 a = a + tuple(self._tmoe_terms(i, e) for i in range(len(self.translators)))
         return a
 
     def router_stats(self):
-        """L232: the sparse MoE-T routers' running load / entropy / aux (None without t_smoe), for the training log."""
-        if getattr(self, 'smoe', None) is None:
-            return None
-        return {f't{i}': self.smoe[k].stats() for i, k in self.smoe_idx.items()}
+        """L232: the sparse MoE-T routers' running load / entropy / aux (None without t_smoe / sand_smoe), for the
+        training log. L239: the sandwich MoE under the key 'sand'."""
+        out = {}
+        if getattr(self, 'smoe', None) is not None:
+            out.update({f't{i}': self.smoe[k].stats() for i, k in self.smoe_idx.items()})
+        if getattr(self, 'sand_moe', None) is not None:
+            out['sand'] = self.sand_moe.stats()
+        return out or None
 
     def _tmoe_terms(self, i, e):
         """L228: (dA, pi_e) for translator i: dA (B, T, K, d) = B_k A_k n_i(e); pi_e (B, T, K) for route 'e' else None."""
@@ -2452,18 +2549,33 @@ class DotPair(DotRecurrent):
                 u = a[0] if a is not None else self.translators[0].anchor(e)
             elif self.f.get('sand_anchor') is False:  # L214: renormalise + receiver code only, no input anchor
                 u = torch.zeros((), dtype=h.dtype, device=h.device)
+            elif getattr(self, 'sand_moe', None) is not None:  # L239: the standard sparse MoE in place of W
+                if self.sand_moe_cfg['route'] == 'e':
+                    if a is not None:
+                        u = a[-1]
+                    else:
+                        ne_ = self.sand.norm_e(e)
+                        u = self.sand_moe(ne_, ne_)
+                    u = u.to(h.dtype)
+                else:  # route 's': mixed per boundary below, from the state entering it
+                    u, ne_ = None, self.sand.norm_e(e)
             else:
                 u = a[-1] if a is not None else self.sand.anchor(e)
+            smoe_s = getattr(self, 'sand_moe', None) is not None and self.sand_moe_cfg['route'] == 's'
             order = self._sand_order(loop, len(core_blocks))
             if keep is not None:
                 order = [j for j in order if j in keep]
             if self.f.get('sand_prms') is not None:  # L212: the sandwich T's output norm as a loop-rotating partial norm
                 self.sand.norm_out.loop = loop
+            ev = int(self.f.get('sand_every', 1))  # L240: the sandwich T only after every ev-th block (1: every boundary)
             for p_, j in enumerate(order):
-                if p_ > 0 or (keep is not None and j != 0):  # L216: a subset entering at block j gets its T too
+                if (p_ > 0 and p_ % ev == 0) or (keep is not None and j != 0):  # L216: a subset entering at j gets T too
                     if getattr(self, 'sand_pos', None) is not None:  # L215: the T of the boundary before block j
                         pt = self.sand_pos[j - 1]  # (code review F4: indexed by the receiving block, not the list position)
                         h = pt(h, pt.anchor(e), 0)
+                    elif smoe_s:  # L239: the router reads the normalised state entering this boundary
+                        z_ = F.rms_norm(h.float(), (h.shape[-1],), eps=1e-6)
+                        h = self.sand(h, self.sand_moe(ne_, z_).to(h.dtype), j)
                     else:
                         h = self.sand(h, u, j)
                 # L212: the core arrangement (pre / post-norm, sub-layer order) applies inside the sandwich core too
