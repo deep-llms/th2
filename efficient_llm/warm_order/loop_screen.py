@@ -2572,6 +2572,41 @@ for _src, _tag in (('eqw2', 'eqw2_29x'), ('tffn3072_eqw2', 'tffn3072_eqw2_29x'),
     _s = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_src}']
     SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}'] = dict(_s, steps=_s['steps'] * 29 // 10)
 
+# L243 (docs/DOT_TRANSLATORS_AND_CAPACITY_20261215.md; user, 15 Dec: "read it and try running it"; d768, seeds 4-6):
+# Contribution 1 - why paired translators work: the four-way T_in x T_out comparison on one backbone (A identity /
+# identity, B T_in only, C T_out only, D both = DOT), with the usual tilted random depth and with training fixed at
+# r = 1 (depth_p1 = 1); the scalar exit skip control (T_out -> s + lambda e); Idea 3 - stop_gradient(e) into the
+# exit / entrance / both anchors. All log the prelude gradient norm by depth (log_pgrad).
+# Contribution 2 - placement of sparse capacity on a common wide backbone (six candidate sites dense SwiGLU 3072:
+# T_in, T_out, the prelude / coda FFNs, the FFNs of core blocks 3 and 5; the other four core FFNs 2048): A all dense,
+# B the two translators as 64 x 384 top-8 MoE routed from n(e) (cached once per forward), C the prelude and coda FFNs
+# as that MoE, D the FFNs of core blocks 3 and 5 as that MoE (routed every pass), E the translators routed from the
+# state; and Idea 4 - shared SwiGLU features for both translators (full 4608, or 2304 shared + 1536 private each;
+# the independent control is tffn3072, all 14.16M projection parameters).
+_b43 = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+_PG = dict(log_pgrad=True)
+for _tag, _extra in (('xA', dict(tin_off=True, final_t=False)), ('xB', dict(final_t=False)), ('xC', dict(tin_off=True)),
+                     ('xD', {}), ('xskip', dict(final_t=False, tout_skip=True)),
+                     ('xA1', dict(tin_off=True, final_t=False, depth_p1=1.)), ('xB1', dict(final_t=False, depth_p1=1.)),
+                     ('xC1', dict(tin_off=True, depth_p1=1.)), ('xD1', dict(depth_p1=1.)),
+                     ('detout', dict(detach_out=True)), ('detin', dict(detach_in=True)),
+                     ('detboth', dict(detach_in=True, detach_out=True))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
+        _b43, dotrec=dict(_b43['dotrec'], **_PG, **_extra))
+_WIDE = dict(ffn_wide=dict(width=3072, sites=('prelude', 'coda', 'core2', 'core4')))
+_TD = dict(t='mlp', t_ff=3072, t_hidden=1)
+_TM = dict(e=64, top=8, hidden=384, kind='swiglu', where='both', renorm=True, dispatch='grouped', std2=True)
+_BM = dict(e=64, top=8, hidden=384, dispatch='grouped')
+for _tag, _extra in (('plA', dict(_TD)), ('plB', dict(t_smoe=dict(_TM, route='e'))),
+                     ('plC', dict(_TD, block_moe=dict(_BM, sites=('prelude', 'coda')))),
+                     ('plD', dict(_TD, block_moe=dict(_BM, sites=('core2', 'core4')))),
+                     ('plE', dict(t_smoe=dict(_TM, route='s')))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
+        _b43, dotrec=dict(_b43['dotrec'], **_WIDE, **_extra))
+for _tag, _sh in (('tshfull', dict(shared=4608)), ('tshpart', dict(shared=2304, private=1536))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
+        _b43, dotrec=dict(_b43['dotrec'], t_share=_sh))
+
 for _a in (f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt',
            f'{_O7}_mha128_muon_lr2e3_p1q100_p1c6c1_parsched_szinit_d2048_eqt',
            'parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt', 'parcae_gpt8_lr2e3_d2048_eqt', 'parcae_gpt8_lr28e4_d2048_eqt'):

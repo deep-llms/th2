@@ -206,6 +206,66 @@ class _RowGather(torch.autograd.Function):
         return g.new_zeros(ctx.n, g.shape[-1]).index_copy_(0, idx, g), None
 
 
+class _MoEFFN(nn.Module):
+    """L243: a block's FFN as the standard sparse MoE - experts and router read the block's normalised FFN input."""
+
+    def __init__(self, moe):
+        super().__init__()
+        self.moe = moe
+
+    def forward(self, x):
+        return self.moe(x, x)
+
+
+class _StackExperts(torch.autograd.Function):
+    """torch.stack of E same-shape expert matrices (optionally transposed). Backward: the stacked gradient goes into
+    one fp32 buffer per projection whose slices are assigned as the experts' .grad (later calls in the same step add
+    into it); the per-expert gradient returned to autograd is None, so no per-expert AccumulateGrad copy runs. A
+    parameter whose .grad is not (yet) a slice of the buffer - the first call after zero_grad(set_to_none=True), a
+    device move, or a gradient written elsewhere - is (re)linked with its existing gradient kept."""
+
+    @staticmethod
+    def forward(ctx, bufs, key, transpose, *ws):
+        ctx.bufs, ctx.key, ctx.transpose, ctx.ws = bufs, key, transpose, ws
+        return torch.stack([w.t() if transpose else w for w in ws])
+
+    @staticmethod
+    def backward(ctx, g):
+        ws = ctx.ws
+        g = (g.transpose(1, 2) if ctx.transpose else g).to(ws[0].dtype)  # (E, out, in): the parameters' layout
+        buf = ctx.bufs.get(ctx.key)
+        linked = buf is not None and buf.shape == g.shape and buf.device == g.device and all(
+            w.grad is not None and w.grad.data_ptr() == buf[e].data_ptr() for e, w in enumerate(ws))
+        if linked:
+            buf.add_(g)
+        else:
+            old = [w.grad for w in ws]
+            buf = g.clone(memory_format=torch.contiguous_format)
+            ctx.bufs[ctx.key] = buf
+            for e, w in enumerate(ws):
+                if old[e] is not None:
+                    buf[e].add_(old[e])
+                w.grad = buf[e]
+        return (None, None, None) + (None,) * len(ws)
+
+
+class _PairExpand(torch.autograd.Function):
+    """rows = x[order // top]: each token row copied to its top-k (token, slot) pairs in expert-sorted order. The
+    backward puts the pair gradients back in pair order (a permutation gather with inv = order^-1) and sums the top-k
+    rows of each token - no atomic add (index_select's generic backward would use index_add)."""
+
+    @staticmethod
+    def forward(ctx, x, order, inv, top):
+        ctx.save_for_backward(inv)
+        ctx.top = top
+        return x.index_select(0, torch.div(order, top, rounding_mode='floor'))
+
+    @staticmethod
+    def backward(ctx, g):
+        inv, = ctx.saved_tensors
+        return g.index_select(0, inv).view(-1, ctx.top, g.shape[-1]).sum(1), None, None, None
+
+
 class SparseTMoE(nn.Module):
     """L231 / L232 (user, 13 Dec: "phải theo MoE chuẩn ... mọi thứ theo best practice"): a standard sparse top-k MoE on
     a DOT translator's injection (in place of W, or next to W kept as a shared expert, DeepSeekMoE style).
@@ -257,7 +317,9 @@ class SparseTMoE(nn.Module):
         if self.top > 1 and self.renorm:  # Mixtral renormalises the top-k gates; OLMoE does not (norm_topk_prob False)
             gate = gate / gate.sum(-1, keepdim=True)
         xf = x.reshape(-1, d)
-        if self.dispatch == 'bmm':
+        if self.dispatch == 'grouped' and xf.is_cuda and hasattr(F, 'grouped_mm'):
+            out = self._dispatch_grouped(xf, gate, idx)
+        elif self.dispatch in ('bmm', 'grouped'):  # grouped falls back to bmm without F.grouped_mm (torch < 2.8, CPU)
             out = self._dispatch_bmm(xf, gate, idx)
         elif self.dispatch == 'sorted':
             out = self._dispatch_sorted(xf, gate, idx)
@@ -273,18 +335,21 @@ class SparseTMoE(nn.Module):
                         out = torch.zeros(xf.shape[0], d, dtype=y.dtype, device=y.device)
                     out.index_add_(0, rows, g.to(y.dtype) * y)
         if self.training and torch.is_grad_enabled():
-            assign = F.one_hot(idx, self.E).float().mean(0)  # (top, E): share of tokens per slot and expert
+            # share of the top-k assignments per expert, from one bincount (15 Dec; was one_hot(idx).mean(0): equal)
+            share = torch.bincount(idx.reshape(-1), minlength=self.E).float() / idx.numel()
             if self.lb_norm:  # MoE-T review M4: f_e = share of the top-k assignments (sum_e f_e = 1; Megatron / Switch)
-                lb = self.balance * self.E * (assign.sum(0) / self.top * probs.mean(0)).sum()
-            else:  # the HF Mixtral form (not divided by top; L231 / L232)
-                lb = self.balance * self.E * (assign * probs.mean(0).unsqueeze(0)).sum()
+                lb = self.balance * self.E * (share * probs.mean(0)).sum()
+            else:  # the HF Mixtral form (not divided by top; L231 / L232): f_e = share * top
+                lb = self.balance * self.E * self.top * (share * probs.mean(0)).sum()
             zl = self.zloss * torch.logsumexp(logits, -1).pow(2).mean()
             self.aux.append(lb + zl)
-            with torch.no_grad():
-                ent = -(probs * probs.clamp_min(1e-12).log()).sum(-1).mean() / math.log(self.E)
-                self.load_ema.mul_(.99).add_(.01 * assign.sum(0) / self.top)
-                self.entropy_ema.mul_(.99).add_(.01 * ent)
-                self.aux_ema.mul_(.99).add_(.01 * (lb + zl).detach())
+            self._calls = getattr(self, '_calls', 0) + 1
+            if self._calls % 8 == 1:  # logging only: running stats every 8th call (decay 0.99^8 per update)
+                with torch.no_grad():
+                    ent = -(probs * probs.clamp_min(1e-12).log()).sum(-1).mean() / math.log(self.E)
+                    self.load_ema.lerp_(share.to(self.load_ema.dtype), .077)
+                    self.entropy_ema.lerp_(ent.to(self.entropy_ema.dtype), .077)
+                    self.aux_ema.lerp_((lb + zl).detach().to(self.aux_ema.dtype), .077)
         return out.view(B, T, d)
 
     def _dispatch_sorted(self, xf, gate, idx):
@@ -299,6 +364,50 @@ class SparseTMoE(nn.Module):
         ys = torch.cat([self.experts[k](part) for k, part in enumerate(torch.split(xs, counts)) if counts[k]], 0)
         ys = ys * gate.reshape(-1)[order].unsqueeze(-1).to(ys.dtype)
         return torch.zeros(N, d, dtype=ys.dtype, device=ys.device).index_add_(0, tok, ys)
+
+    def _stacked(self, proj, transpose):
+        """The experts' weights of one projection stacked as (E, out, in) (transpose: (E, in, out)), through
+        _StackExperts: the backward writes the (E, ...) gradient into one shared fp32 buffer whose slices ARE the
+        experts' .grad (one add per projection instead of E AccumulateGrad copies). The parameters stay separate 2-D
+        matrices (Muon per expert, checkpoints unchanged)."""
+        ws = [ex.weight if proj is None else getattr(ex, proj).weight for ex in self.experts]
+        if not torch.is_grad_enabled() or not ws[0].requires_grad:
+            return torch.stack([w.t() if transpose else w for w in ws])
+        if not hasattr(self, '_gbufs'):
+            self._gbufs = {}
+        return _StackExperts.apply(self._gbufs, proj, transpose, *ws)
+
+    def _dispatch_grouped(self, xf, gate, idx):
+        """User, 15 Dec ("optimise all MoE first"): the same dropless top-k mixture with F.grouped_mm (torch >= 2.8,
+        as dot_pool.Experts on the B200): the (token, slot) pairs sorted by expert are multiplied group by group with
+        offsets computed on the device - no padding, no padded buffer and no host sync. The token rows are expanded
+        to the sorted pairs with a gather whose backward is a permutation gather + a top-k sum (_PairExpand, no
+        atomic add); the gates multiply the SwiGLU activation (linear experts: the output rows); the pair outputs are
+        put back in token order with an injective gather (_RowGather) and summed over the top-k. Expert weights are
+        stacked per call as contiguous (E, in, out) bf16 tensors; the parameters stay the separate per-expert
+        matrices (Muon per expert, checkpoints unchanged). Equal to sorted / bmm up to rounding."""
+        N, d = xf.shape
+        flat = idx.reshape(-1)  # pair p = token * top + k -> its expert
+        order = torch.argsort(flat, stable=True)
+        inv = torch.empty_like(order)
+        inv[order] = torch.arange(flat.numel(), device=xf.device)
+        offs = torch.bincount(flat, minlength=self.E).cumsum(0, dtype=torch.int32)
+        dt = torch.get_autocast_dtype(xf.device.type) if torch.is_autocast_enabled(xf.device.type) else xf.dtype
+        xs = _PairExpand.apply(xf.to(dt), order, inv, self.top)  # (N * top, d), expert-sorted
+        gs = gate.reshape(-1).index_select(0, order).to(dt).unsqueeze(-1)
+        with torch.autocast(xf.device.type, enabled=False):
+            if self.kind == 'swiglu':
+                wg = self._stacked('gate_proj', True).to(dt)  # (E, d, h) contiguous
+                wu = self._stacked('up_proj', True).to(dt)
+                wd = self._stacked('down_proj', True).to(dt)  # (E, h, d)
+                act = F.silu(F.grouped_mm(xs, wg, offs=offs)) * F.grouped_mm(xs, wu, offs=offs) * gs
+                ys = F.grouped_mm(act, wd, offs=offs)
+            elif self.kind == 'linear':
+                w = self._stacked(None, True).to(dt)  # (E, d, d_out)
+                ys = F.grouped_mm(xs, w, offs=offs) * gs
+            else:
+                raise ValueError('grouped dispatch: linear or swiglu experts')
+        return _RowGather.apply(ys, inv).view(N, self.top, -1).sum(1)
 
     def _dispatch_bmm(self, xf, gate, idx):
         """User, 15 Dec ("is equal-time only the code? optimise the MoE code"): the same dropless top-k mixture as
@@ -330,13 +439,13 @@ class SparseTMoE(nn.Module):
         xs = xrep.new_zeros(self.E * C, d).index_copy(0, dest, xrep).view(self.E, C, d)
         gb = gate.new_zeros(self.E * C).index_copy(0, dest, gate.reshape(-1)).to(dt).view(self.E, C, 1)
         if self.kind == 'swiglu':
-            wg = torch.stack([ex.gate_proj.weight for ex in self.experts]).to(dt)  # (E, h, d): one copy, one cast
-            wu = torch.stack([ex.up_proj.weight for ex in self.experts]).to(dt)
-            wd = torch.stack([ex.down_proj.weight for ex in self.experts]).to(dt)  # (E, d, h)
+            wg = self._stacked('gate_proj', False).to(dt)  # (E, h, d): one copy, one cast
+            wu = self._stacked('up_proj', False).to(dt)
+            wd = self._stacked('down_proj', False).to(dt)  # (E, d, h)
             act = F.silu(torch.bmm(xs, wg.transpose(1, 2))) * torch.bmm(xs, wu.transpose(1, 2)) * gb
             ys = torch.bmm(act, wd.transpose(1, 2))
         elif self.kind == 'linear':
-            w = torch.stack([ex.weight for ex in self.experts]).to(dt)  # (E, d_out, d)
+            w = self._stacked(None, False).to(dt)  # (E, d_out, d)
             ys = torch.bmm(xs, w.transpose(1, 2)) * gb
         else:
             raise ValueError('bmm dispatch: linear or swiglu experts')
@@ -1304,9 +1413,11 @@ class DotRecurrent(EmbeddingAnchor):
         cs = getattr(self, 'smoe_cfg', None)
         router_adamw = bool(cs is not None and cs.get('std2'))
         sand_router = getattr(self, 'sand_moe', None) is not None  # L239: the sandwich MoE router, as M1
+        block_routers = {id(m.router.weight) for _, m in getattr(self, '_block_moes', ())}  # L243: as M1
         named = [((n + '.embed_table') if p.ndim == 2 and ((not n.endswith('.weight') and '.atoms.' not in n)
                                                           or (router_adamw and n.startswith('smoe.') and '.router.' in n)
-                                                          or (sand_router and n.startswith('sand_moe.router.')))
+                                                          or (sand_router and n.startswith('sand_moe.router.'))
+                                                          or id(p) in block_routers)
                   else n, p) for n, p in self.named_parameters()]
         groups = get_muon_param_groups(named, adamw_lr=peak, adamw_betas=o['betas'],
                                        adamw_eps=o['eps'], adamw_wd=o['weight_decay'], muon_lr=peak,
@@ -1479,6 +1590,8 @@ class DotRecurrent(EmbeddingAnchor):
             h = h * (1 + phi * lens.dgamma).to(h.dtype)
         else:
             h = self._tx(1, s, e, a) if self.final_t else s  # the head's translator (L35: optionally none)
+            if getattr(self, 'tout_lambda', None) is not None:  # L243: the scalar exit skip s + lambda * e
+                h = h + self.tout_lambda.to(h.dtype) * e.to(h.dtype)
         if not self.coda:
             return h
         h = self.blocks[3](h, pos, segments)
@@ -1640,7 +1753,8 @@ class DotRecurrent(EmbeddingAnchor):
     def _aux_mods(self):
         """Modules holding auxiliary router losses: L145 loop routers, L231 sparse MoE-T, L239 the sandwich MoE."""
         sand = getattr(self, 'sand_moe', None)
-        return (*getattr(self, 'loop_mods', ()), *(getattr(self, 'smoe', None) or ()), *(() if sand is None else (sand,)))
+        return (*getattr(self, 'loop_mods', ()), *(getattr(self, 'smoe', None) or ()), *(() if sand is None else (sand,)),
+                *(m for _, m in getattr(self, '_block_moes', ())))
 
     def train_loss(self, x, path, step, total):
         n, k = self.sample_steps(step)
@@ -1678,6 +1792,7 @@ class DotRecurrent(EmbeddingAnchor):
         self.train_steps = (0, n + k) if self.f.get('full_backprop') else (n, k)
         if self.f.get('fixed_r'):  # L25 diagnostic (as Huginn's f22 'fixed_r'): r = mean_recurrence, full backprop
             self.train_steps = (0, self.mean_recurrence)
+        self._last_r = int((self.train_steps or (n, k))[0] + (self.train_steps or (n, k))[1])  # L243 log_pgrad
         try:
             loss = self.token_losses(x, path).mean()
             # L145: router load balancing (gradient recurrences only); L231: the sparse MoE-T routers too
@@ -2353,6 +2468,72 @@ class DotPair(DotRecurrent):
             self.sand_moe.dispatch, self.sand_moe.lb_norm, self.sand_moe.renorm = cs['dispatch'], True, bool(cs['renorm'])
             self.sand_moe_cfg = cs
             del self.sand.W  # the replaced W is removed (honest parameter count); norm_e stays as the experts' input norm
+        # L243 (docs/DOT_TRANSLATORS_AND_CAPACITY_20261215.md, user 15 Dec): translator mechanism and capacity placement
+        #   tin_off / final_t=False: the translator is an identity (the incoming state passes unchanged);
+        #   tout_skip (with final_t=False): the coda input is s + lambda * e, a learned scalar (L201's exit skip control);
+        #   detach_in / detach_out: the translator's anchor reads stop_gradient(e) (before its input norm; its own
+        #   weights still learn); log_pgrad: the fit logs the prelude gradient norm by training depth;
+        #   ffn_wide: the FFNs of the named blocks (prelude, coda, core0..core5 in core order) widened (dense SwiGLU, the
+        #   blocks' init: N(0, 0.02), down projection scaled as the base blocks); block_moe: the FFNs of the named blocks
+        #   replaced by the standard sparse MoE (SwiGLU experts, the router reads the block's normalised FFN input as
+        #   Mixtral; experts' down projections scaled as the dense FFN they replace; built last);
+        #   t_share: the two translators' anchors from SwiGLU features shared by both (and optional private branches)
+        for k_ in ('tin_off', 'tout_skip', 'detach_in', 'detach_out', 'ffn_wide', 'block_moe', 't_share'):
+            if f.get(k_) and (f.get('layout') != 'pair' or f.get('full_backprop')):
+                raise ValueError(f'{k_} is defined for the pair layout with truncated backprop')
+        if f.get('tout_skip') and self.final_t:
+            raise ValueError('tout_skip replaces T_out: needs final_t=False')
+        if (f.get('detach_in') or f.get('detach_out') or f.get('t_share')) and (
+                f.get('t_form') != 'we' or f.get('no_anchor_cache') or f.get('t_smoe') or self.sand is not None):
+            raise ValueError('detach / t_share are defined on the plain we translators with the anchor cache')
+        self.tout_lambda = nn.Parameter(torch.ones(())) if f.get('tout_skip') else None
+        sites = {'prelude': self.blocks[0], 'coda': self.blocks[3] if self.coda else None,
+                 **{f'core{j}': b for j, b in enumerate((self.blocks[1], self.blocks[2], *self.core_extra))}}
+        apps = f.get('prelude_layers', 1) + n_core * self.mean_recurrence + self.coda * f.get('coda_layers', 1)
+        down_scale = 1 / math.sqrt(2 * apps) if f.get('scaled_init') else 1.
+        if f.get('ffn_wide'):
+            from efficient_llm.dot_pool.model import MLP as _BlockMLP
+            cw = f['ffn_wide']
+            for site in cw['sites']:
+                if sites.get(site) is None:
+                    raise ValueError(f'ffn_wide: no block {site}')
+                mlp = _BlockMLP(config.d, int(cw['width']))
+                for m_ in mlp.modules():
+                    if isinstance(m_, nn.Linear):
+                        nn.init.normal_(m_.weight, std=.02)
+                with torch.no_grad():
+                    mlp.down_proj.weight.mul_(down_scale)
+                sites[site].mlp = mlp
+        self._block_moes = []
+        if f.get('block_moe'):
+            cm = {**dict(e=64, top=8, hidden=384, balance=.01, zloss=1e-3, renorm=True, dispatch='grouped'), **f['block_moe']}
+            for site in cm['sites']:
+                if sites.get(site) is None:
+                    raise ValueError(f'block_moe: no block {site}')
+                moe = SparseTMoE(config.d, cm['e'], cm['top'], cm['balance'], cm['zloss'], 'swiglu', cm['hidden'])
+                moe.dispatch, moe.lb_norm, moe.renorm = cm['dispatch'], True, bool(cm['renorm'])
+                with torch.no_grad():
+                    for ex in moe.experts:
+                        ex.down_proj.weight.mul_(down_scale)
+                sites[site].mlp = _MoEFFN(moe)
+                self._block_moes.append((site, moe))
+        self.tsh = None
+        if f.get('t_share'):
+            cs_ = {**dict(shared=0, private=0), **f['t_share']}
+            S, Pw = int(cs_['shared']), int(cs_['private'])
+            if f.get('t') != 'linear' or len(self.translators) != 2 or S <= 0:
+                raise ValueError('t_share: two linear we translators and a shared width > 0')
+            self.tsh = nn.ModuleDict(dict(norm=RMSNorm(config.d), gate=nn.Linear(config.d, S, bias=False),
+                                          up=nn.Linear(config.d, S, bias=False),
+                                          out_in=nn.Linear(S, config.d, bias=False), out_out=nn.Linear(S, config.d, bias=False)))
+            if Pw:
+                self.tsh['priv_in'] = TMLP(config.d, config.d, Pw)
+                self.tsh['priv_out'] = TMLP(config.d, config.d, Pw)
+            for m_ in self.tsh.modules():
+                if isinstance(m_, nn.Linear):
+                    nn.init.normal_(m_.weight, std=.02)
+            for t_ in self.translators:  # the linear W is replaced (honest parameter count)
+                del t_.mlp
         # L219: MASA on the loop (the core's own matrices as atoms, per-loop coefficients) or MASA as published (S shared
         # atoms replacing the core's projections); built last, so every other tensor keeps the base arm's init
         self.masa_embed = self.masa_core = None
@@ -2413,6 +2594,22 @@ class DotPair(DotRecurrent):
         return () if self.t_mid is None else (self.t_mid, *self.t_mid_more)
 
     def _anchors(self, e):
+        if getattr(self, 'tsh', None) is not None:  # L243 t_share: shared SwiGLU features, once per forward
+            m = self.tsh
+            u = m['norm'](e)
+            z = F.silu(m['gate'](u)) * m['up'](u)
+            a_in, a_out = m['out_in'](z), m['out_out'](z)
+            if 'priv_in' in m:
+                a_in = a_in + m['priv_in'](self.translators[0].norm_e(e))
+                a_out = a_out + m['priv_out'](self.translators[1].norm_e(e))
+            return (a_in, a_out)
+        if self.f.get('detach_in') or self.f.get('detach_out'):  # L243: stop_gradient(e) before the anchor's norm
+            last = len(self.translators) - 1
+            if self.t_mid is not None or self.f.get('t_form') != 'we':
+                raise ValueError('detach: plain we translators only')
+            return tuple(t.anchor(e.detach() if (i == 0 and self.f.get('detach_in')) or
+                                  (i == last and self.f.get('detach_out')) else e)
+                         for i, t in enumerate(self.translators))
         a = super()._anchors(e)  # the mid translators' anchors too, once per forward (we / weraw)
         if a is not None:
             a = a + tuple(t.anchor(e) for t in self._mids())
@@ -2435,6 +2632,8 @@ class DotPair(DotRecurrent):
             out.update({f't{i}': self.smoe[k].stats() for i, k in self.smoe_idx.items()})
         if getattr(self, 'sand_moe', None) is not None:
             out['sand'] = self.sand_moe.stats()
+        for site, m in getattr(self, '_block_moes', ()):  # L243: block FFN MoEs
+            out[f'b_{site}'] = m.stats()
         return out or None
 
     def _tmoe_terms(self, i, e):
@@ -2476,7 +2675,7 @@ class DotPair(DotRecurrent):
             base = self.translators[0].anchor(e) if a is None else a[0]
             h = self.translators[0](s, e, anchor=base + self.fb_V(self.fb_norm(fb)).to(base.dtype))
         elif dsig is None:
-            h = s if (loop == 1 and self.f.get('t_first') == 'skip') else self._tx(0, s, e, a)
+            h = s if (self.f.get('tin_off') or (loop == 1 and self.f.get('t_first') == 'skip')) else self._tx(0, s, e, a)
         elif self.f['t_depth_pos'] == 'add':  # L96: norm_out(s + W n(e) + c(i)), c added to the loop T's anchor
             h = self.translators[0](s, e, anchor=(self.translators[0].anchor(e) if a is None else a[0]) + dsig.to(s.dtype))
         else:  # 'film': T(s, e) * (1 + gamma(i)) + beta(i)

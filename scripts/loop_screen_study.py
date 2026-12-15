@@ -341,12 +341,22 @@ def fit(base, seed, arm, meta, config, rows, ids, cal, measurement):
         model.passes = passes or SPECS[arm].get('passes', 3)
         return score(model, rows, data, {'v': dict(path=order, skip=None)}, DEVICE)['v']
 
+    # L243 (docs/DOT_TRANSLATORS_AND_CAPACITY_20261215.md, Idea 3): the prelude block's gradient norm by training depth
+    # (r = 1 steps vs deeper ones), summed on the device and read at each calibration (no extra host sync per step)
+    log_pgrad = bool(getattr(model, 'f', {}).get('log_pgrad'))
+    pgrad = {key: torch.zeros(3, device=DEVICE) for key in ('r1', 'deep')} if log_pgrad else None
+
     def calibration(step):
         with (out/'calibration.jsonl').open('a') as f:
             rec = dict(step=step, nll=float(evaluate(cal).mean()), block_applications=step*block_applications(arm))
             router = model.router_stats() if hasattr(model, 'router_stats') else None
             if router is not None:  # L232: sparse MoE-T router load / entropy / aux (running averages)
                 rec['router'] = router
+            if pgrad is not None:  # L243: steps, mean prelude grad norm, share of steps with a nonzero prelude grad
+                rec['pgrad'] = {key: dict(steps=int(v[0]), mean=float(v[1] / v[0].clamp_min(1)),
+                                          nonzero=float(v[2] / v[0].clamp_min(1))) for key, v in pgrad.items()}
+                for v in pgrad.values():
+                    v.zero_()
             print(json.dumps(rec), file=f)
 
     calibration(0)
@@ -369,6 +379,11 @@ def fit(base, seed, arm, meta, config, rows, ids, cal, measurement):
                 loss = train_objective(model, x, path, step, total)
             model.token_passes = None
             loss.backward()
+            if pgrad is not None:  # L243: before clipping
+                gs = [p_.grad.float().pow(2).sum() for p_ in model.blocks[0].parameters() if p_.grad is not None]
+                gn = torch.stack(gs).sum().sqrt() if gs else torch.zeros((), device=DEVICE)
+                pgrad['r1' if getattr(model, '_last_r', 1) == 1 else 'deep'] += torch.stack(
+                    [torch.ones((), device=DEVICE), gn, (gn > 0).float()])
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
             opt.step()
             if rand is not None:
