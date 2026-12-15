@@ -1,5 +1,6 @@
 #1 +20+a
-#th2-gepj-probe-ls-20261215-a07
+#th2-gepj-probe-ls-20261215-a08
 date -u
 hostname
-ls /mnt/local/_outputs/deep-llms_th2 | tail -3
+uptime
+tmux ls 2>&1 | wc -l
