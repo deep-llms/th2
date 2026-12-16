@@ -1,0 +1,264 @@
+{
+ "schema_version": 1,
+ "lm_eval": "0.4.13",
+ "protocol": "zero-shot math, seed 42, context 512; lm-eval 0.4.13 templates (arithmetic, asdiv, mathqa) + GSM8K gold-solution likelihood",
+ "repositories": [
+  {
+   "repo": "EleutherAI/arithmetic",
+   "revision": "cf5ec4512aaa47cdebf02ca032b7af870528c272",
+   "path": "EleutherAI--arithmetic",
+   "tasks": [
+    "arithmetic_1dc",
+    "arithmetic_2da",
+    "arithmetic_2dm",
+    "arithmetic_2ds",
+    "arithmetic_3da",
+    "arithmetic_3ds",
+    "arithmetic_4da",
+    "arithmetic_4ds",
+    "arithmetic_5da",
+    "arithmetic_5ds"
+   ],
+   "load_configs": {
+    "arithmetic_1dc": {
+     "loader": "json",
+     "data_files": {
+      "validation": [
+       "EleutherAI--arithmetic/data/single_digit_three_ops.jsonl"
+      ]
+     }
+    },
+    "arithmetic_2da": {
+     "loader": "json",
+     "data_files": {
+      "validation": [
+       "EleutherAI--arithmetic/data/two_digit_addition.jsonl"
+      ]
+     }
+    },
+    "arithmetic_2dm": {
+     "loader": "json",
+     "data_files": {
+      "validation": [
+       "EleutherAI--arithmetic/data/two_digit_multiplication.jsonl"
+      ]
+     }
+    },
+    "arithmetic_2ds": {
+     "loader": "json",
+     "data_files": {
+      "validation": [
+       "EleutherAI--arithmetic/data/two_digit_subtraction.jsonl"
+      ]
+     }
+    },
+    "arithmetic_3da": {
+     "loader": "json",
+     "data_files": {
+      "validation": [
+       "EleutherAI--arithmetic/data/three_digit_addition.jsonl"
+      ]
+     }
+    },
+    "arithmetic_3ds": {
+     "loader": "json",
+     "data_files": {
+      "validation": [
+       "EleutherAI--arithmetic/data/three_digit_subtraction.jsonl"
+      ]
+     }
+    },
+    "arithmetic_4da": {
+     "loader": "json",
+     "data_files": {
+      "validation": [
+       "EleutherAI--arithmetic/data/four_digit_addition.jsonl"
+      ]
+     }
+    },
+    "arithmetic_4ds": {
+     "loader": "json",
+     "data_files": {
+      "validation": [
+       "EleutherAI--arithmetic/data/four_digit_subtraction.jsonl"
+      ]
+     }
+    },
+    "arithmetic_5da": {
+     "loader": "json",
+     "data_files": {
+      "validation": [
+       "EleutherAI--arithmetic/data/five_digit_addition.jsonl"
+      ]
+     }
+    },
+    "arithmetic_5ds": {
+     "loader": "json",
+     "data_files": {
+      "validation": [
+       "EleutherAI--arithmetic/data/five_digit_subtraction.jsonl"
+      ]
+     }
+    }
+   },
+   "files": [
+    {
+     "path": "EleutherAI--arithmetic/data/single_digit_three_ops.jsonl",
+     "sha256": "08b34e3272a8ff1d4932d63f251519d14c485c38d582366e1e323d0b859c3925",
+     "bytes": 139651,
+     "url": "https://huggingface.co/datasets/EleutherAI/arithmetic/resolve/cf5ec4512aaa47cdebf02ca032b7af870528c272/data/single_digit_three_ops.jsonl"
+    },
+    {
+     "path": "EleutherAI--arithmetic/data/two_digit_addition.jsonl",
+     "sha256": "75a54b7a3db3b23369df74fe440c23025f3d3c51f664300bd3d56632b2617b3d",
+     "bytes": 138624,
+     "url": "https://huggingface.co/datasets/EleutherAI/arithmetic/resolve/cf5ec4512aaa47cdebf02ca032b7af870528c272/data/two_digit_addition.jsonl"
+    },
+    {
+     "path": "EleutherAI--arithmetic/data/two_digit_multiplication.jsonl",
+     "sha256": "5613d1d1cc3b2c03edc1990252247d34c10ec82944b2cdeb19e71b00f237f431",
+     "bytes": 142685,
+     "url": "https://huggingface.co/datasets/EleutherAI/arithmetic/resolve/cf5ec4512aaa47cdebf02ca032b7af870528c272/data/two_digit_multiplication.jsonl"
+    },
+    {
+     "path": "EleutherAI--arithmetic/data/two_digit_subtraction.jsonl",
+     "sha256": "da956066ff108c00b341d360567472784f5fd872d6465071b44a14291205bc03",
+     "bytes": 140216,
+     "url": "https://huggingface.co/datasets/EleutherAI/arithmetic/resolve/cf5ec4512aaa47cdebf02ca032b7af870528c272/data/two_digit_subtraction.jsonl"
+    },
+    {
+     "path": "EleutherAI--arithmetic/data/three_digit_addition.jsonl",
+     "sha256": "124865e30efd2abfbc1855dd34c218fc02d32d780ace970ab9b4ea3fa74c798b",
+     "bytes": 144612,
+     "url": "https://huggingface.co/datasets/EleutherAI/arithmetic/resolve/cf5ec4512aaa47cdebf02ca032b7af870528c272/data/three_digit_addition.jsonl"
+    },
+    {
+     "path": "EleutherAI--arithmetic/data/three_digit_subtraction.jsonl",
+     "sha256": "7fc6aaedcb0e2bd17c398dd4147c5585b1e608278a8e98b914e69656707d6a29",
+     "bytes": 146150,
+     "url": "https://huggingface.co/datasets/EleutherAI/arithmetic/resolve/cf5ec4512aaa47cdebf02ca032b7af870528c272/data/three_digit_subtraction.jsonl"
+    },
+    {
+     "path": "EleutherAI--arithmetic/data/four_digit_addition.jsonl",
+     "sha256": "459c6f75baa2e8d7cf50bdd07db6d0ca9133a6b137d95d09267db85b6e07f391",
+     "bytes": 150570,
+     "url": "https://huggingface.co/datasets/EleutherAI/arithmetic/resolve/cf5ec4512aaa47cdebf02ca032b7af870528c272/data/four_digit_addition.jsonl"
+    },
+    {
+     "path": "EleutherAI--arithmetic/data/four_digit_subtraction.jsonl",
+     "sha256": "0c47db40a10c052ef0cf732a9ef2edaa53d66377d43eb47a9c382d33a8af7102",
+     "bytes": 152150,
+     "url": "https://huggingface.co/datasets/EleutherAI/arithmetic/resolve/cf5ec4512aaa47cdebf02ca032b7af870528c272/data/four_digit_subtraction.jsonl"
+    },
+    {
+     "path": "EleutherAI--arithmetic/data/five_digit_addition.jsonl",
+     "sha256": "30ada42efe315b958c6e9649274005d3b720e50298e92c3a2d321f8996e58f54",
+     "bytes": 156476,
+     "url": "https://huggingface.co/datasets/EleutherAI/arithmetic/resolve/cf5ec4512aaa47cdebf02ca032b7af870528c272/data/five_digit_addition.jsonl"
+    },
+    {
+     "path": "EleutherAI--arithmetic/data/five_digit_subtraction.jsonl",
+     "sha256": "8b98ccfc943cbf9193bcf1984954aa0b1a4527016072d972a2b055cc1482ca3c",
+     "bytes": 158119,
+     "url": "https://huggingface.co/datasets/EleutherAI/arithmetic/resolve/cf5ec4512aaa47cdebf02ca032b7af870528c272/data/five_digit_subtraction.jsonl"
+    }
+   ]
+  },
+  {
+   "repo": "EleutherAI/asdiv",
+   "revision": "8f95807222d87b4c688c3c22a6ba2801e1fa03e2",
+   "path": "EleutherAI--asdiv",
+   "tasks": [
+    "asdiv"
+   ],
+   "load_configs": {
+    "asdiv": {
+     "loader": "parquet",
+     "data_files": {
+      "validation": [
+       "EleutherAI--asdiv/asdiv/validation-00000-of-00001.parquet"
+      ]
+     }
+    }
+   },
+   "files": [
+    {
+     "path": "EleutherAI--asdiv/asdiv/validation-00000-of-00001.parquet",
+     "sha256": "79dbad6536fe3e8cd449e67da859d7a6f5ac0d8f852efe563742ca5faee7fb75",
+     "bytes": 266768,
+     "url": "https://huggingface.co/datasets/EleutherAI/asdiv/resolve/8f95807222d87b4c688c3c22a6ba2801e1fa03e2/asdiv/validation-00000-of-00001.parquet"
+    }
+   ]
+  },
+  {
+   "repo": "regisss/math_qa",
+   "revision": "6c6c4f5ba5e2ea5ea85ce52317f92479c8795a7f",
+   "path": "regisss--math_qa",
+   "tasks": [
+    "mathqa"
+   ],
+   "load_configs": {
+    "mathqa": {
+     "loader": "parquet",
+     "data_files": {
+      "train": [
+       "regisss--math_qa/data/train-00000-of-00001.parquet"
+      ],
+      "validation": [
+       "regisss--math_qa/data/validation-00000-of-00001.parquet"
+      ],
+      "test": [
+       "regisss--math_qa/data/test-00000-of-00001.parquet"
+      ]
+     }
+    }
+   },
+   "files": [
+    {
+     "path": "regisss--math_qa/data/train-00000-of-00001.parquet",
+     "sha256": "8146b523b449005644a9b2ec35806483f47fb4a10dcc4db2606b736d8135a9cb",
+     "bytes": 8963758,
+     "url": "https://huggingface.co/datasets/regisss/math_qa/resolve/6c6c4f5ba5e2ea5ea85ce52317f92479c8795a7f/data/train-00000-of-00001.parquet"
+    },
+    {
+     "path": "regisss--math_qa/data/validation-00000-of-00001.parquet",
+     "sha256": "0a454ab2c9471bd7b3da4db03435d62e9d757f8fe6fed6dc267b0444e82ac855",
+     "bytes": 1343216,
+     "url": "https://huggingface.co/datasets/regisss/math_qa/resolve/6c6c4f5ba5e2ea5ea85ce52317f92479c8795a7f/data/validation-00000-of-00001.parquet"
+    },
+    {
+     "path": "regisss--math_qa/data/test-00000-of-00001.parquet",
+     "sha256": "ef414607c139c755658244f86c069ec624e64107fd3b010d8f80817506936ff7",
+     "bytes": 898895,
+     "url": "https://huggingface.co/datasets/regisss/math_qa/resolve/6c6c4f5ba5e2ea5ea85ce52317f92479c8795a7f/data/test-00000-of-00001.parquet"
+    }
+   ]
+  },
+  {
+   "repo": "openai/gsm8k",
+   "revision": "740312add88f781978c0658806c59bc2815b9866",
+   "path": "openai--gsm8k",
+   "tasks": [
+    "gsm8k_gold"
+   ],
+   "load_configs": {
+    "gsm8k_gold": {
+     "loader": "parquet",
+     "data_files": {
+      "test": [
+       "openai--gsm8k/main/test-00000-of-00001.parquet"
+      ]
+     }
+    }
+   },
+   "files": [
+    {
+     "path": "openai--gsm8k/main/test-00000-of-00001.parquet",
+     "sha256": "ee7b8da9e381df27b9e3f7758a159ab2bdaa4dbaa910546cbbc47e0cb44e4f59",
+     "bytes": 419088,
+     "url": "https://huggingface.co/datasets/openai/gsm8k/resolve/740312add88f781978c0658806c59bc2815b9866/main/test-00000-of-00001.parquet"
+    }
+   ]
+  }
+ ]
+}

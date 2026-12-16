@@ -1586,7 +1586,8 @@ class DotRecurrent(EmbeddingAnchor):
                                             or self.f.get('core_order_alt') or self.f.get('core_rev_alt')
                                             or self.f.get('sand') or self.f.get('loop_blocks') or self.f.get('layerdrop')
                                             or self.f.get('udrop') or self.f.get('ffn_later') or self.f.get('qkv_bank')
-                                            or self.f.get('masa_loop') or self.eval_mode.get('loop_blocks'))
+                                            or self.f.get('masa_loop') or self.eval_mode.get('loop_blocks')
+                                            or self.f.get('tout_every'))
               else (lambda i: {}))  # L145 / L155 / L164: loop index
         fbk, fb = bool(self.f.get('feedback')), None
         traj = [] if getattr(self, 'traj_wq', None) is not None else None  # L226: every recurrence's state
@@ -1957,15 +1958,19 @@ class DotPair(DotRecurrent):
     def __init__(self, config, arm, spec):
         super().__init__(config, arm, spec)  # B0 prelude, B1-B2 core, Huginn's sampler and eval variants
         f = self.f
-        self.translators = nn.ModuleList(Translator(config.d, f['t_ff'], bool(f.get('inject')),
-                                                    f['t'] in ('mlp', 'linear', 'adapter'), f.get('t_hidden', 1),
-                                                    anchor_gate=f.get('anchor_gate'), delta=f.get('delta'),
-                                                    linear=f['t'] in ('linear', 'adapter'), gate=f['t'] == 'gate',
-                                                    conv=f.get('t_conv', 0), raw=f['t'] == 'adapter',
-                                                    form=f.get('t_form'), widths=f.get('t_widths'),
-                                                    anorm=bool(f.get('t_anorm')), prev_w=f.get('t_prev_w', 1.),
-                                                    group_w=f.get('t_group_w', 1.))
-                                         for _ in range(2))  # recipients: the core pair, the head
+        if f.get('t_out_ff') and (f.get('t') != 'linear' or f.get('t_form') != 'we' or not f.get('final_t', True)):
+            raise ValueError('t_out_ff: a linear we loop T and a dense SwiGLU T_out')
+
+        def _translator(i):
+            # L244 (user, 16 Dec: "MoE only at T_out"): t_out_ff = w makes T_out a dense SwiGLU FFN of width w (the
+            # FFN-T control for a T_out-only MoE) while the loop T keeps f['t']
+            kind, ff = ('mlp', int(f['t_out_ff'])) if (i == 1 and f.get('t_out_ff')) else (f['t'], f['t_ff'])
+            return Translator(config.d, ff, bool(f.get('inject')), kind in ('mlp', 'linear', 'adapter'),
+                              f.get('t_hidden', 1), anchor_gate=f.get('anchor_gate'), delta=f.get('delta'),
+                              linear=kind in ('linear', 'adapter'), gate=kind == 'gate', conv=f.get('t_conv', 0),
+                              raw=kind == 'adapter', form=f.get('t_form'), widths=f.get('t_widths'),
+                              anorm=bool(f.get('t_anorm')), prev_w=f.get('t_prev_w', 1.), group_w=f.get('t_group_w', 1.))
+        self.translators = nn.ModuleList(_translator(i) for i in range(2))  # recipients: the core pair, the head
         for module in self.translators.modules():
             if isinstance(module, nn.Linear):
                 nn.init.normal_(module.weight, std=.02)
@@ -2530,6 +2535,8 @@ class DotPair(DotRecurrent):
                 raise ValueError(f'{k_} is defined for the pair layout with truncated backprop')
         if f.get('tout_skip') and self.final_t:
             raise ValueError('tout_skip replaces T_out: needs final_t=False')
+        if f.get('tout_every') and (f.get('layout') != 'pair' or not self.final_t or f.get('tout_skip')):
+            raise ValueError('tout_every needs the pair layout and a head T_out')
         if (f.get('detach_in') or f.get('detach_out') or f.get('t_share')) and (
                 f.get('t_form') != 'we' or f.get('no_anchor_cache') or f.get('t_smoe') or self.sand is not None):
             raise ValueError('detach / t_share are defined on the plain we translators with the anchor cache')
@@ -2709,6 +2716,11 @@ class DotPair(DotRecurrent):
             self.translators[0].norm_out.loop = loop
         for pn in self._cpn:  # L204: the core's partial norms too
             pn.loop = loop
+        if self.f.get('tout_every') and int(loop or 1) >= 2:
+            # L246 (user, 16 Dec: "T_in runs every loop but T_out once - tried T_out at every loop?"): T_out (the head's
+            # translator, same weights and cached anchor) also closes every loop, so each recurrence is T_in -> core ->
+            # T_out; the last one is the existing head T_out. r = 1 is unchanged; no parameters
+            s = self._tx(1, s, e, a)
         if self.f.get('t_proj') or (dsig is not None and self.f['t_depth_pos'] == 'rot'):
             # L114: the loop T's injection u = W n(e), optionally rotated by the recurrence index (RoPE-style, channel
             # pairs (2j, 2j + 1) by angle (i - 1) theta_j; |u| is unchanged), and optionally a projection injection:

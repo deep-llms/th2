@@ -22,6 +22,9 @@ def files(base):
     for run in sorted(base.glob('s*/*')):
         if run.is_dir() and not run.name.startswith('qualification-'):
             out += [run/n for n in PER_RUN if (run/n).is_file()]
+            out += [f for f in sorted(run.glob('downstream_scores_r*.json')) if f.name not in PER_RUN
+                    and not f.name.endswith('_math.json')]  # L244 depths (raw math scores stay on the node)
+            out += sorted(run.glob('downstream_items_r*.npz')) + sorted(run.glob('downstream_summary_r*.json'))  # compact
     return out
 
 

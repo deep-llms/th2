@@ -2614,6 +2614,56 @@ for _tag in ('plB', 'plC', 'plD', 'plE'):
     SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2']['match_init'] = \
         f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_plA_eqw2'
 
+# L244 (user, 16 Dec; dense line): FFN-T variants that add few or no params, and the param-matched core controls.
+#   tffn256 / tffn256o: an FFN-T with the params of W (hidden 256) at both T / at T_out only ("cách 1")
+#   tffn{768,1536,3072}o: a SwiGLU FFN-T only at T_out (the loop T keeps W), narrower hidden widths
+#   tffn3072o_c1536, tffn1024_c1792, tffn1792_c1536: params moved from the six core FFNs (2048 -> 1536 / 1792) to the
+#     FFN-T, total params = the DOT base ("cách 2"); every loop gets cheaper, T runs once
+#   c2976 / c2496: the extra params of tffn3072 / tffn3072o put in the core FFNs instead (T keeps W)
+# L245 (user, 16 Dec): an MoE in place of the T_out-only FFN (standard MoE: SwiGLU experts of 384, top-4, renormalised,
+# LB 0.01 + z 1e-3, fp32 router on AdamW, grouped dispatch), routed from the state that leaves the loop:
+#   fgmoe8x384k4sog (params = tffn3072o, active = tffn1536o), fgmoe16x384k4sog (params ~ tffn3072),
+#   fgmoe8x384k4sog_c1536 (no added params; = tffn3072o_c1536)
+#   fgmoe8x32k2sog / fgmoe8x32k2s ("cách 1" as MoE, user 16 Dec): the W-sized FFN-T 256 split fine-grained into 8 SwiGLU
+#     experts of 32, top-2: total expert params = W exactly (+ a 6k router), at T_out only / at both T
+#   L245 variants (user 16 Dec: "có thể thêm các biến thể"), all = fgmoe8x384k4sog's params unless noted:
+#     fgmoe8x384k4og (router reads n(e), not the state), fgmoe16x192k8sog (fine-grained: same total and active),
+#     fgmoe8x384k2sog (top-2, active 768 = tffn768o), fgmoe8x384k1sog (Switch top-1: raw softmax gate, no renorm)
+# Every tensor shared with the DOT base starts as the base (match_init).
+_b44 = SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2']
+_CORE = ('core0', 'core1', 'core2', 'core3', 'core4', 'core5')
+_M45 = dict(hidden=384, kind='swiglu', route='s', where='out', renorm=True, dispatch='grouped', std2=True)
+for _tag, _extra in (('tffn256', dict(t='mlp', t_ff=256, t_hidden=1)),
+                     ('tffn256o', dict(t_out_ff=256)),
+                     ('tffn768o', dict(t_out_ff=768)),
+                     ('tffn1536o', dict(t_out_ff=1536)),
+                     ('tffn3072o', dict(t_out_ff=3072)),
+                     ('tffn3072o_c1536', dict(t_out_ff=3072, ffn_wide=dict(width=1536, sites=_CORE))),
+                     ('tffn1024_c1792', dict(t='mlp', t_ff=1024, t_hidden=1, ffn_wide=dict(width=1792, sites=_CORE))),
+                     ('tffn1792_c1536', dict(t='mlp', t_ff=1792, t_hidden=1, ffn_wide=dict(width=1536, sites=_CORE))),
+                     ('c2976', dict(ffn_wide=dict(width=2976, sites=_CORE))),
+                     ('c2496', dict(ffn_wide=dict(width=2496, sites=_CORE))),
+                     ('fgmoe8x384k4sog', dict(t_smoe=dict(_M45, e=8, top=4))),
+                     ('fgmoe16x384k4sog', dict(t_smoe=dict(_M45, e=16, top=4))),
+                     ('fgmoe8x384k4sog_c1536', dict(t_smoe=dict(_M45, e=8, top=4), ffn_wide=dict(width=1536, sites=_CORE))),
+                     ('fgmoe8x32k2sog', dict(t_smoe=dict(_M45, e=8, top=2, hidden=32))),
+                     ('fgmoe8x32k2s', dict(t_smoe=dict(_M45, e=8, top=2, hidden=32, where='both'))),
+                     ('fgmoe8x384k4og', dict(t_smoe=dict(_M45, e=8, top=4, route='e'))),
+                     ('fgmoe16x192k8sog', dict(t_smoe=dict(_M45, e=16, top=8, hidden=192))),
+                     ('fgmoe8x384k2sog', dict(t_smoe=dict(_M45, e=8, top=2))),
+                     ('fgmoe8x384k1sog', dict(t_smoe=dict(_M45, e=8, top=1, renorm=False))),
+                     # L246 (user 16 Dec): T_out also closes every loop (T_in -> core -> T_out each recurrence)
+                     ('toutev', dict(tout_every=True)),
+                     ('tffn3072o_toutev', dict(t_out_ff=3072, tout_every=True)),
+                     # L246b (user 16 Dec: "then try it as MoE, both s and e - e is cheaper"): the T_out MoE of
+                     # fgmoe8x384k4sog / fgmoe8x384k4og closing every loop; route e: the anchor is computed once per
+                     # forward (cached) and reused by every loop; route s: re-routed from each loop's state (r calls);
+                     # each gradient call adds its own LB + z loss (per application, as for a reused MoE layer)
+                     ('fgmoe8x384k4sog_toutev', dict(t_smoe=dict(_M45, e=8, top=4), tout_every=True)),
+                     ('fgmoe8x384k4og_toutev', dict(t_smoe=dict(_M45, e=8, top=4, route='e'), tout_every=True))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
+        _b44, dotrec=dict(_b44['dotrec'], **_extra), match_init=f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2')
+
 for _a in (f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt',
            f'{_O7}_mha128_muon_lr2e3_p1q100_p1c6c1_parsched_szinit_d2048_eqt',
            'parcae_off_p1c6c1_mu2_lr2e3_pbatch_p1q50_d2048_eqt', 'parcae_gpt8_lr2e3_d2048_eqt', 'parcae_gpt8_lr28e4_d2048_eqt'):

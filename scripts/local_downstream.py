@@ -21,7 +21,10 @@ REQUESTS_SHA = '6282100c39545c6d14b219a4a6538e4ecf13b94a12b97c19c68c18c61a450091
 # 12 Dec (user: the B200 may be reset - score more downstream tasks on the checkpoints we have): ARC-Challenge,
 # WinoGrande, OpenBookQA, SciQ, BoolQ from the pinned nine-task suite (resources/downstream_english_20261023.json,
 # lm-eval 0.4.13, zero-shot, context 512); results go to *_x5 files
-EXTRA_SHA = {'x5': '5aa65d693957ca49111ba9b05a245cb6eae525dc88685a79e0535378e6fed740'}
+EXTRA_SHA = {'x5': '5aa65d693957ca49111ba9b05a245cb6eae525dc88685a79e0535378e6fed740',
+             # 16 Dec (user: looped models are strong at math): scripts/math_suite.py requests (arithmetic, ASDiv,
+             # MathQA, GSM8K gold solutions; pinned in resources/downstream_math_20261216.json)
+             'math': '31531ca345d7e144bbab935edb79f63991b11e1438394b5ff3fc658fd741310b'}
 EVAL_PY = '/home/users/thien/miniconda3/envs/train_env/bin/python'
 DATA = '/disk/thuat/dot_data_20261126'
 
@@ -109,7 +112,7 @@ if __name__ == '__main__':
     p.add_argument('--raw', type=Path, default=Path(f'{DATA}/downstream/raw_template.json'))
     p.add_argument('--out', type=Path)
     p.add_argument('--steps', type=int, help='score / items at this recurrence count (default: the native depth)')
-    p.add_argument('--suite', default='', choices=('', 'x5'), help="'x5': the five extra pinned tasks (12 Dec)")
+    p.add_argument('--suite', default='', choices=('', 'x5', 'math'), help="'x5': the five extra pinned tasks (12 Dec); 'math': scripts/math_suite.py (16 Dec)")
     a = p.parse_args()
     if a.action == 'score':
         score(a.base, a.seed, a.arm, a.requests, a.steps, a.suite)

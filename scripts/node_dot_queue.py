@@ -104,12 +104,19 @@ def looped_r1(arm):
     return arm.startswith(('parcae_dot', 'parcae_off'))
 
 
-def run_jobs(jobs, base, rows, requests, python=sys.executable, poll=20, gpus=None, kind_python=None, downstream_r1=False):
+def run_jobs(jobs, base, rows, requests, python=sys.executable, poll=20, gpus=None, kind_python=None, downstream_r1=False,
+             downstream_depths=(), math=None, depth_meta=None):
     """jobs: [(seed, arm)], any number, queued over the GPUs. Each GPU runs one job at a time: its fit, then (on fit
     success) its downstream score on the same GPU, then the next pending job, so no GPU idles while work remains.
     kind_python: {spec kind: interpreter} for the arms that need their own environment (arm_python).
     downstream_r1 (L176, off by default): after the native downstream score of a looped (DOT-in-)Parcae arm, also score
-    it at r = 1 on the same GPU (optional: not part of the batch's success condition)."""
+    it at r = 1 on the same GPU (optional: not part of the batch's success condition).
+    downstream_depths (L244, user 16 Dec: downstream at loops 2, 3, ...): after the native score, also score every arm at
+    each listed test-time depth on the same GPU (downstream_scores_r<k>.json; optional, like downstream_r1).
+    math (L244, user 16 Dec: looped models are strong at math): dict(requests, meta, depths); after those, the math suite
+    (scripts/math_suite.py node-score) at each depth on the same GPU; it keeps only compact items (optional too).
+    depth_meta: with it, the extra-depth 3-task scores are compacted on the node (scripts/node_depth_items.py: the items
+    downstream_pairs reads, identical to the local items) and the raw JSON is not kept."""
     gpus = list(GPUS if gpus is None else gpus)
     (base/'logs').mkdir(parents=True, exist_ok=True)
     pending, results, running = list(jobs), {}, {}
@@ -118,8 +125,15 @@ def run_jobs(jobs, base, rows, requests, python=sys.executable, poll=20, gpus=No
         py = arm_python(arm, python, kind_python)
         argv = ([py, '-u', 'scripts/local_screen.py', 'run', '--rows', str(rows), '--base', str(base),
                  '--seed', str(seed), '--arm', arm] if stage == 'fit' else
+                [py, '-u', 'scripts/math_suite.py', 'node-score', '--base', str(base), '--seed', str(seed), '--arm', arm,
+                 '--requests', str(math['requests']), '--meta', str(math['meta']), '--steps', stage[len('math_r'):]]
+                if stage.startswith('math_r') else
+                [py, '-u', 'scripts/node_depth_items.py', 'node-score', '--base', str(base), '--seed', str(seed),
+                 '--arm', arm, '--requests', str(requests), '--meta', str(depth_meta), '--steps', stage[len('downstream_r'):]]
+                if stage.startswith('downstream_r') and depth_meta is not None else
                 [py, '-u', 'scripts/local_downstream.py', 'score', '--base', str(base), '--seed', str(seed),
-                 '--arm', arm, '--requests', str(requests)] + (['--steps', '1'] if stage == 'downstream_r1' else []))
+                 '--arm', arm, '--requests', str(requests)] +
+                (['--steps', stage[len('downstream_r'):]] if stage.startswith('downstream_r') else []))
         env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), OMP_NUM_THREADS='8', PYTHONDONTWRITEBYTECODE='1')
         log = (base/'logs'/f'{stage}-s{seed}-{arm}.log').open('x')
         running[gpu] = (subprocess.Popen(argv, cwd=str(ROOT), env=env, stdout=log, stderr=subprocess.STDOUT),
@@ -140,9 +154,14 @@ def run_jobs(jobs, base, rows, requests, python=sys.executable, poll=20, gpus=No
                 if stage == 'fit' and child.returncode == 0:
                     start(gpu, seed, arm, 'downstream')
                     continue
-                if stage == 'downstream' and downstream_r1 and looped_r1(arm):
-                    start(gpu, seed, arm, 'downstream_r1')
-                    continue
+                if stage.startswith(('downstream', 'math_r')):  # the optional extra stages, one after another on this GPU
+                    extra = (['downstream_r1'] if downstream_r1 and looped_r1(arm) else []) + \
+                        [f'downstream_r{int(k)}' for k in downstream_depths] + \
+                        [f'math_r{int(k)}' for k in (math or {}).get('depths', ())]
+                    later = extra[extra.index(stage) + 1:] if stage in extra else extra if stage == 'downstream' else []
+                    if later:
+                        start(gpu, seed, arm, later[0])
+                        continue
             if gpu not in running and pending:
                 seed, arm = pending.pop(0)
                 start(gpu, seed, arm, 'fit')
@@ -246,7 +265,10 @@ def supervise(a):
         write_json(a.base/'before-reclaim.json', before)
         reclaimed = True
         stop_burns(a.base, {native[0]: native[1]})
-        results = run_jobs(jobs, a.base, a.rows, a.requests, kind_python=kind_python, downstream_r1=a.downstream_r1)
+        results = run_jobs(jobs, a.base, a.rows, a.requests, kind_python=kind_python, downstream_r1=a.downstream_r1,
+                           downstream_depths=a.downstream_depths,
+                           math=dict(requests=a.math_requests, meta=a.math_meta, depths=a.math_depths)
+                           if a.math_depths else None, depth_meta=a.downstream_meta)
         success = all(r.get('fit') == 0 and r.get('downstream') == 0 for r in results.values()) and \
             len(results) == len(jobs)
     except BaseException as failure:
@@ -283,6 +305,11 @@ if __name__ == '__main__':
     p.add_argument('--inspection-sha256', required=True)
     p.add_argument('--jobs', nargs='+', required=True)
     p.add_argument('--downstream-r1', action='store_true', help='also score looped (DOT-in-)Parcae arms at r = 1')
+    p.add_argument('--downstream-depths', type=int, nargs='*', default=[], help='also score every arm at these depths')
+    p.add_argument('--downstream-meta', type=Path, help='compact the extra-depth 3-task scores on the node')
+    p.add_argument('--math-requests', type=Path, help='scripts/math_suite.py requests (pinned sha in local_downstream)')
+    p.add_argument('--math-meta', type=Path)
+    p.add_argument('--math-depths', type=int, nargs='*', default=[])
     p.add_argument('--kind-python', nargs='*', default=[], metavar='KIND=PYTHON',
                    help='interpreter for official-code baselines, e.g. ouro_official=/mnt/local/conda-py311/envs/ouro_env/bin/python3.11')
     sys.exit(supervise(p.parse_args()))
