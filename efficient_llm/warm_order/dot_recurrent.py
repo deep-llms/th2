@@ -60,6 +60,12 @@ def muon_skip_none(base):
     return SkipNoneGrad
 
 
+def _bo_norm(x, eps=1e-6):
+    """Parameter-free RMS normalisation (the Norm of Chen et al.'s boundary operator), computed in float32."""
+    xf = x.float()
+    return (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)).to(x.dtype)
+
+
 class ReLU2MLP(nn.Module):
     """Parcae's FFN (their BaseMLP with nonlin ReLU2): down(relu(up(x))^2); two maps, no gate."""
 
@@ -1587,7 +1593,7 @@ class DotRecurrent(EmbeddingAnchor):
                                             or self.f.get('sand') or self.f.get('loop_blocks') or self.f.get('layerdrop')
                                             or self.f.get('udrop') or self.f.get('ffn_later') or self.f.get('qkv_bank')
                                             or self.f.get('masa_loop') or self.eval_mode.get('loop_blocks')
-                                            or self.f.get('tout_every'))
+                                            or self.f.get('tout_every') or self.f.get('t_roles') or self.f.get('bo'))
               else (lambda i: {}))  # L145 / L155 / L164: loop index
         fbk, fb = bool(self.f.get('feedback')), None
         traj = [] if getattr(self, 'traj_wq', None) is not None else None  # L226: every recurrence's state
@@ -1640,6 +1646,8 @@ class DotRecurrent(EmbeddingAnchor):
             h = self._tx(1, s, e, a) if self.final_t else s  # the head's translator (L35: optionally none)
             if getattr(self, 'tout_lambda', None) is not None:  # L243: the scalar exit skip s + lambda * e
                 h = h + self.tout_lambda.to(h.dtype) * e.to(h.dtype)
+            if getattr(self, 'bo_alpha', None) is not None:  # L249: Chen et al.'s boundary operator Norm(s) + alpha e
+                h = _bo_norm(h) + self.bo_alpha.to(h.dtype) * e.to(h.dtype)
         if not self.coda:
             return h
         h = self.blocks[3](h, pos, segments)
@@ -1960,11 +1968,15 @@ class DotPair(DotRecurrent):
         f = self.f
         if f.get('t_out_ff') and (f.get('t') != 'linear' or f.get('t_form') != 'we' or not f.get('final_t', True)):
             raise ValueError('t_out_ff: a linear we loop T and a dense SwiGLU T_out')
+        if f.get('t_in_ff') and (f.get('t') != 'linear' or f.get('t_form') != 'we' or f.get('t_out_ff')):
+            raise ValueError('t_in_ff: a linear we T_out and a dense SwiGLU loop T')
 
         def _translator(i):
             # L244 (user, 16 Dec: "MoE only at T_out"): t_out_ff = w makes T_out a dense SwiGLU FFN of width w (the
             # FFN-T control for a T_out-only MoE) while the loop T keeps f['t']
-            kind, ff = ('mlp', int(f['t_out_ff'])) if (i == 1 and f.get('t_out_ff')) else (f['t'], f['t_ff'])
+            # L247 (user, 16 Dec: "T_out runs once, so MoE belongs at T_in"): t_in_ff = w is the dense control at T_in
+            kind, ff = ('mlp', int(f['t_out_ff'])) if (i == 1 and f.get('t_out_ff')) else \
+                ('mlp', int(f['t_in_ff'])) if (i == 0 and f.get('t_in_ff')) else (f['t'], f['t_ff'])
             return Translator(config.d, ff, bool(f.get('inject')), kind in ('mlp', 'linear', 'adapter'),
                               f.get('t_hidden', 1), anchor_gate=f.get('anchor_gate'), delta=f.get('delta'),
                               linear=kind in ('linear', 'adapter'), gate=kind == 'gate', conv=f.get('t_conv', 0),
@@ -2537,10 +2549,40 @@ class DotPair(DotRecurrent):
             raise ValueError('tout_skip replaces T_out: needs final_t=False')
         if f.get('tout_every') and (f.get('layout') != 'pair' or not self.final_t or f.get('tout_skip')):
             raise ValueError('tout_every needs the pair layout and a head T_out')
+        if f.get('t_roles'):
+            ro = f['t_roles']
+            if (f.get('layout') != 'pair' or not self.final_t or f.get('tout_every') or f.get('tout_skip')
+                    or f.get('t') != 'linear' or f.get('t_form') != 'we' or f.get('t_smoe') or f.get('full_backprop')
+                    or ro.get('first') not in ('in', 'skip') or ro.get('coda') not in ('shared', 'own', 'in')
+                    or ro.get('loop', 'out') not in ('in', 'out') or (ro['coda'] == 'in') != (ro.get('loop') == 'in')
+                    or len(self.translators) != 2):
+                raise ValueError('t_roles: plain linear we translators, pair layout, truncated backprop')
+            if ro['coda'] == 'own':  # the coda's own translator, built and initialised like T_out
+                tc = Translator(config.d, f['t_ff'], bool(f.get('inject')), True, f.get('t_hidden', 1), linear=True,
+                                form=f.get('t_form'))
+                for m_ in tc.modules():
+                    if isinstance(m_, nn.Linear):
+                        nn.init.normal_(m_.weight, std=.02)
+                self.translators.append(tc)
+            if ro['coda'] == 'in':  # one translator at every position (the loop T also feeds the coda: _tx(1) -> T0)
+                del self.translators[1]
         if (f.get('detach_in') or f.get('detach_out') or f.get('t_share')) and (
                 f.get('t_form') != 'we' or f.get('no_anchor_cache') or f.get('t_smoe') or self.sand is not None):
             raise ValueError('detach / t_share are defined on the plain we translators with the anchor cache')
         self.tout_lambda = nn.Parameter(torch.ones(())) if f.get('tout_skip') else None
+        # L249 (docs/DOT_PARCAE_CITERS_NOVELTY_20261217.md; user, 17 Dec: "are we still unique?"): the closest prior exit
+        # re-injection, Chen et al. 2609.19107's boundary operator BO(h, e) = Norm(h) + alpha e (Norm parameter-free; e the
+        # raw prelude output; alpha a learned scalar here, initialised at 1, where they tune it as a hyperparameter).
+        #   bo=dict(where='out'), final_t=False: BO replaces T_out, T_in kept;
+        #   bo=dict(where='all'), final_t=False, tin_off=True: their whole boundary design (pass 1 reads e, BO between
+        #   passes and before the coda, one shared alpha) on the DOT backbone and recipe
+        bo = f.get('bo')
+        if bo is not None:
+            if (bo.get('where') not in ('out', 'all') or self.final_t or f.get('tout_skip') or f.get('tout_every')
+                    or f.get('t_roles') or f.get('layout') != 'pair' or f.get('full_backprop')
+                    or bool(f.get('tin_off')) != (bo['where'] == 'all')):
+                raise ValueError("bo: pair layout, truncated backprop, final_t=False; where='all' needs tin_off")
+        self.bo_alpha = nn.Parameter(torch.ones(())) if bo is not None else None
         sites = {'prelude': self.blocks[0], 'coda': self.blocks[3] if self.coda else None,
                  **{f'core{j}': b for j, b in enumerate((self.blocks[1], self.blocks[2], *self.core_extra))}}
         apps = f.get('prelude_layers', 1) + n_core * self.mean_recurrence + self.coda * f.get('coda_layers', 1)
@@ -2739,6 +2781,19 @@ class DotPair(DotRecurrent):
         elif fb is not None:  # L187: the previous recurrence's draft readout joins the loop T's anchor
             base = self.translators[0].anchor(e) if a is None else a[0]
             h = self.translators[0](s, e, anchor=base + self.fb_V(self.fb_norm(fb)).to(base.dtype))
+        elif dsig is None and self.f.get('t_roles'):
+            # L248 (user, 16 Dec: "swap the roles of T_in and T_out"): T_in (or nothing, first='skip') only before the first
+            # pass; T_out's translator (weights + cached anchor) between passes; the coda reads T_out (coda='shared') or
+            # its own third translator (coda='own', via _tx(1) = the last translator)
+            if int(loop or 1) >= 2:
+                h = (self._tx(0, s, e, a) if self.f['t_roles'].get('loop', 'out') == 'in'
+                     else self.translators[1](s, e, anchor=None if a is None else a[1]))
+            else:
+                h = s if self.f['t_roles']['first'] == 'skip' else self._tx(0, s, e, a)
+        elif dsig is None and self.f.get('bo', {}).get('where') == 'all':
+            # L249: Chen et al. 2609.19107's boundary operator in place of T_in - the first pass reads s0 = e unchanged,
+            # every later pass Norm(s) + alpha e (the same parameter-free map and alpha as before the coda)
+            h = s if int(loop or 1) < 2 else _bo_norm(s) + self.bo_alpha.to(s.dtype) * e.to(s.dtype)
         elif dsig is None:
             h = s if (self.f.get('tin_off') or (loop == 1 and self.f.get('t_first') == 'skip')) else self._tx(0, s, e, a)
         elif self.f['t_depth_pos'] == 'add':  # L96: norm_out(s + W n(e) + c(i)), c added to the loop T's anchor

@@ -2593,6 +2593,15 @@ for _tag, _extra in (('xA', dict(tin_off=True, final_t=False)), ('xB', dict(fina
                      ('detboth', dict(detach_in=True, detach_out=True))):
     SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
         _b43, dotrec=dict(_b43['dotrec'], **_PG, **_extra))
+# L249 (docs/DOT_PARCAE_CITERS_NOVELTY_20261217.md; user, 17 Dec: "read the Parcae citers - are we still unique?"):
+# the closest prior exit re-injection, Chen et al. 2609.19107's boundary operator Norm(s) + alpha e, on the L243 backbone
+# (same base, init and recipe as xD = DOT; alpha a learned scalar, initialised at 1): bo_out replaces T_out only;
+# bo_all is their whole boundary design (pass 1 reads e, the same operator between passes and before the coda).
+# Bai et al. 2611.34276's raw e + h_R is L243's xskip.
+for _tag, _extra in (('bo_out', dict(final_t=False, bo=dict(where='out'))),
+                     ('bo_all', dict(final_t=False, tin_off=True, bo=dict(where='all')))):
+    SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
+        _b43, dotrec=dict(_b43['dotrec'], **_PG, **_extra))
 _WIDE = dict(ffn_wide=dict(width=3072, sites=('prelude', 'coda', 'core2', 'core4')))
 _TD = dict(t='mlp', t_ff=3072, t_hidden=1)
 _TM = dict(e=64, top=8, hidden=384, kind='swiglu', where='both', renorm=True, dispatch='grouped', std2=True)
@@ -2660,7 +2669,24 @@ for _tag, _extra in (('tffn256', dict(t='mlp', t_ff=256, t_hidden=1)),
                      # forward (cached) and reused by every loop; route s: re-routed from each loop's state (r calls);
                      # each gradient call adds its own LB + z loss (per application, as for a reused MoE layer)
                      ('fgmoe8x384k4sog_toutev', dict(t_smoe=dict(_M45, e=8, top=4), tout_every=True)),
-                     ('fgmoe8x384k4og_toutev', dict(t_smoe=dict(_M45, e=8, top=4, route='e'), tout_every=True))):
+                     ('fgmoe8x384k4og_toutev', dict(t_smoe=dict(_M45, e=8, top=4, route='e'), tout_every=True)),
+                     # L247 (user 16 Dec: "T_out runs once in DOT, so MoE should go to T_in"): the same standard MoE
+                     # only at the loop T (T_out keeps W): route s re-routes from each loop's state (r calls), route e is
+                     # computed once per forward; dense controls: a SwiGLU FFN 3072 only at T_in (same params) and the
+                     # core-FFN widenings c2496 / c2976 (same total params), all in the same batch
+                     ('fgmoe8x384k4sig', dict(t_smoe=dict(_M45, e=8, top=4, where='in'))),
+                     ('fgmoe8x384k4ig', dict(t_smoe=dict(_M45, e=8, top=4, route='e', where='in'))),
+                     ('fgmoe16x384k4sig', dict(t_smoe=dict(_M45, e=16, top=4, where='in'))),
+                     ('tffn3072i', dict(t_in_ff=3072)),
+                     # L248 (user 16 Dec: "swap the roles: T_in once at the first pass, T_out at every loop and before
+                     # the coda (shared or the coda's own T); and drop T_in, keep only T_out")
+                     ('swapsh', dict(t_roles=dict(first='in', coda='shared'))),
+                     ('swapown', dict(t_roles=dict(first='in', coda='own'))),
+                     ('toutonly', dict(t_roles=dict(first='skip', coda='shared'))),
+                     ('toutonly_own', dict(t_roles=dict(first='skip', coda='own'))),
+                     # control (user 16 Dec: "how to compare with the T_in version"): ONE translator at all three
+                     # positions (before pass 1, between passes, before the coda)
+                     ('allsh', dict(t_roles=dict(first='in', loop='in', coda='in')))):
     SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
         _b44, dotrec=dict(_b44['dotrec'], **_extra), match_init=f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2')
 
