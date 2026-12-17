@@ -2602,6 +2602,34 @@ for _tag, _extra in (('bo_out', dict(final_t=False, bo=dict(where='out'))),
                      ('bo_all', dict(final_t=False, tin_off=True, bo=dict(where='all')))):
     SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
         _b43, dotrec=dict(_b43['dotrec'], **_PG, **_extra))
+# L250 (docs/DOT_PARCAE_CITERS_NOVELTY_20261217.md; user, 17 Dec: "do every test needed to compare with the other papers;
+# implement or run their methods"), d768 1x on the L243 backbone:
+#   a  Part II's truncation condition: Huginn's Poisson-log-normal depth with mean 5 (mean_recurrence 4), no r = 1 tilt,
+#      gradients through the last 1 / 2 loops or all of them; DOT and Parcae (original, per-batch, the same draws)
+#   b  Chen et al.'s recipe: always 2 loops, gradients through both (fixed_r); DOT vs their whole boundary design (alpha
+#      fixed at their tuned 0.707) vs their operator at the exit only
+#   c  Bai et al.'s information flow (loop_v3, dense) under their recipe (2 loops, full gradients) and under ours
+#   d  Bai's layout question at a fixed 14 layer passes (2 loops) and equal parameters: (2, 5, 2) and (3, 4, 3) with the
+#      FFN narrowed to the DOT (1, 6, 1) parameter count, their recipe
+_P50 = f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_'
+_R2 = dict(mean_recurrence=2, fixed_r=True, depth_p1=None)
+_BO_ALL, _BO_OUT = dict(final_t=False, tin_off=True, bo=dict(where='all', alpha=.707)), dict(final_t=False, bo=dict(where='out', alpha=.707))
+_BAI = dict(final_t=False, tin_off=True, bai=True)
+for _tag, _extra in (('tr_m4b1', dict(mean_recurrence=4, backprop=1, depth_p1=None)),
+                     ('tr_m4b2', dict(mean_recurrence=4, backprop=2, depth_p1=None)),
+                     ('tr_m4full', dict(mean_recurrence=4, backprop=1, depth_p1=None, full_backprop=True)),
+                     ('r2fix', dict(_R2)), ('bo_all_r2fix', dict(_R2, **_BO_ALL)), ('bo_out_r2fix', dict(_R2, **_BO_OUT)),
+                     ('bai_r2fix', dict(_R2, **_BAI)), ('bai', dict(_BAI)),
+                     ('l252_r2fix', dict(_R2, prelude_layers=2, core_layers=5, coda_layers=2)),
+                     ('l343_r2fix', dict(_R2, prelude_layers=3, core_layers=4, coda_layers=3))):
+    SPECS[f'{_P50}{_tag}_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, **_extra))
+for _tag, _ff in (('l252_r2fix', 1706), ('l343_r2fix', 1432)):  # FFN narrowed to the DOT (1, 6, 1) count (57.82M):
+    _s = SPECS[f'{_P50}{_tag}_eqw2']                              # 57.81M / 57.79M non-embedding parameters
+    SPECS[f'{_P50}{_tag}_eqw2'] = dict(_s, config=dict(_s['config'], ff=_ff))
+_PO = SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2']
+for _tag, _extra in (('tr_m4b1', dict(backprop=1)), ('tr_m4b2', dict(backprop=2)), ('tr_m4full', dict(backprop=1, pln_full=True))):
+    SPECS[f'parcae_off_p1c6c1_lr14e4_{_tag}_eqw2'] = dict(
+        _PO, full=dict(_PO['full'], mean_recurrence=4, depth_p1=None, pln=True, **_extra))
 _WIDE = dict(ffn_wide=dict(width=3072, sites=('prelude', 'coda', 'core2', 'core4')))
 _TD = dict(t='mlp', t_ff=3072, t_hidden=1)
 _TM = dict(e=64, top=8, hidden=384, kind='swiglu', where='both', renorm=True, dispatch='grouped', std2=True)
@@ -2689,6 +2717,15 @@ for _tag, _extra in (('tffn256', dict(t='mlp', t_ff=256, t_hidden=1)),
                      ('allsh', dict(t_roles=dict(first='in', loop='in', coda='in')))):
     SPECS[f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_{_tag}_eqw2'] = dict(
         _b44, dotrec=dict(_b44['dotrec'], **_extra), match_init=f'{_O7}_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2')
+
+# L250f (the user's doc DOT_TRANSLATORS_AND_CAPACITY, "most informative next test"): T_in and training fixed, the exit as
+# s + e (Bai's exact form), RMSNorm(s + RMSNorm(e)) without parameters, or with learned per-channel scales (T_out, W = I)
+for _tag, _alt in (('xs1', 's1'), ('xnorm0', 'norm0'), ('xnormc', 'normc')):
+    SPECS[f'{_P50}{_tag}_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, final_t=False, tout_alt=_alt))
+# L250g (same doc, "compare dense DOT, c2496 and c2976 at a common training time on the same hardware"): steps cut by the
+# B200 time ratios measured in batch B s5 (DOT 4,814 s; c2496 4,917 s, x1.021; c2976 4,972 s, x1.033)
+for _tag, _steps in (('c2496', 71424), ('c2976', 70656)):
+    SPECS[f'{_P50}{_tag}_eqt_eqw2'] = dict(SPECS[f'{_P50}{_tag}_eqw2'], steps=_steps)
 
 for _a in (f'{_O7}_mha128_muon_lr2e3_p1q50_p1c6c1_parsched_d2048_eqt',
            f'{_O7}_mha128_muon_lr2e3_p1q100_p1c6c1_parsched_szinit_d2048_eqt',

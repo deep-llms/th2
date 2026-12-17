@@ -59,6 +59,8 @@ def parcae_config(c, f):
         raise ValueError(f"blocks {f['blocks']}")
     if f.get('depth', 'per-sequence') not in ('per-sequence', 'per-batch'):
         raise ValueError(f"depth {f['depth']}")
+    if f.get('pln') and (f.get('depth') != 'per-batch' or f.get('depth_p1')):
+        raise ValueError('pln (L250a) draws one depth per step: per-batch depth, no r = 1 tilt')
     if f.get('depth_p1') and f.get('depth') != 'per-batch':
         raise ValueError('depth_p1 (the r = 1-tilted sampler) is defined for per-batch depth')
     if f.get('depth_p1_warm') is not None and not (f.get('depth_p1') and 0 < float(f['depth_p1_warm']) <= 1):
@@ -85,6 +87,8 @@ class ParcaeOfficialLM(_Base):
         from parcae_lm.models.parcae.parcae import Parcae
         self.mean_recurrence, self.backprop = f['mean_recurrence'], f['backprop']
         self.parcae = Parcae(cfg)
+        if f.get('pln_full'):  # L250a: gradients through every sampled loop - their per-iteration activation checkpointing
+            self.parcae.gradient_checkpointing = True  # (same values and gradients; one extra forward per loop)
         self._step, self._total = 0, 1
         self._opt = None
         if f.get('no_ve'):  # L138 (user, 4 Dec): does the value embedding help? No tables and no gates at all
@@ -163,6 +167,10 @@ class ParcaeOfficialLM(_Base):
                 g = torch.Generator().manual_seed(271828 + int(self._step))
                 if float(torch.rand(1, generator=g)) < float(p1):
                     pair = torch.tensor([0, 1])
+            if self.f.get('pln'):  # L250a (Part II's truncation test): Huginn's Poisson-log-normal depth, the same draw
+                from .full_methods import HuginnLM  # (generator 514229 + step) as DOT; last `backprop` loops with gradient
+                n, k = HuginnLM.sample_steps(self, int(self._step))
+                pair = torch.tensor([0, n + k] if self.f.get('pln_full') else [n, k])
         else:
             pair = torch.tensor([int(self.eval_mode.get('steps', self.mean_recurrence)), 0])
         depth = self._depth_override(x.shape[0]) if pair is None else None  # L141 warm-up copies: own depth law

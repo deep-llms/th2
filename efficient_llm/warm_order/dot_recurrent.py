@@ -1593,7 +1593,8 @@ class DotRecurrent(EmbeddingAnchor):
                                             or self.f.get('sand') or self.f.get('loop_blocks') or self.f.get('layerdrop')
                                             or self.f.get('udrop') or self.f.get('ffn_later') or self.f.get('qkv_bank')
                                             or self.f.get('masa_loop') or self.eval_mode.get('loop_blocks')
-                                            or self.f.get('tout_every') or self.f.get('t_roles') or self.f.get('bo'))
+                                            or self.f.get('tout_every') or self.f.get('t_roles') or self.f.get('bo')
+                                            or self.f.get('bai'))
               else (lambda i: {}))  # L145 / L155 / L164: loop index
         fbk, fb = bool(self.f.get('feedback')), None
         traj = [] if getattr(self, 'traj_wq', None) is not None else None  # L226: every recurrence's state
@@ -1648,6 +1649,15 @@ class DotRecurrent(EmbeddingAnchor):
                 h = h + self.tout_lambda.to(h.dtype) * e.to(h.dtype)
             if getattr(self, 'bo_alpha', None) is not None:  # L249: Chen et al.'s boundary operator Norm(s) + alpha e
                 h = _bo_norm(h) + self.bo_alpha.to(h.dtype) * e.to(h.dtype)
+            if self.f.get('bai'):  # L250c: Bai et al.'s cross-stage residual - the raw prelude output added before the coda
+                h = h + e.to(h.dtype)
+            alt = self.f.get('tout_alt')  # L250f (the user's doc, 'most informative next test'): T_in kept, exit forms
+            if alt == 's1':  # Bai's exact s + e (lambda fixed at 1)
+                h = h + e.to(h.dtype)
+            elif alt == 'norm0':  # RMSNorm(s + RMSNorm(e)), both norms parameter-free
+                h = _bo_norm(h + _bo_norm(e).to(h.dtype))
+            elif alt == 'normc':  # the same with learned per-channel scales: RMSNorm_out(s + RMSNorm_e(e)) = T_out with W = I
+                h = self.tout_alt_out(h + self.tout_alt_e(e).to(h.dtype))
         if not self.coda:
             return h
         h = self.blocks[3](h, pos, segments)
@@ -2582,7 +2592,31 @@ class DotPair(DotRecurrent):
                     or f.get('t_roles') or f.get('layout') != 'pair' or f.get('full_backprop')
                     or bool(f.get('tin_off')) != (bo['where'] == 'all')):
                 raise ValueError("bo: pair layout, truncated backprop, final_t=False; where='all' needs tin_off")
-        self.bo_alpha = nn.Parameter(torch.ones(())) if bo is not None else None
+        if bo is not None and bo.get('alpha') is not None:  # L250b: Chen's recipe - a fixed, tuned alpha (Loop-2: 0.707)
+            self.register_buffer('bo_alpha', torch.tensor(float(bo['alpha'])))
+        else:
+            self.bo_alpha = nn.Parameter(torch.ones(())) if bo is not None else None
+        alt = f.get('tout_alt')
+        if alt is not None:
+            if (alt not in ('s1', 'norm0', 'normc') or f.get('layout') != 'pair' or self.final_t or bo is not None
+                    or f.get('bai') or f.get('tout_skip') or f.get('tout_every') or f.get('t_roles')):
+                raise ValueError("tout_alt: 's1' / 'norm0' / 'normc' in place of T_out (pair layout, final_t=False)")
+            if alt == 'normc':
+                self.tout_alt_e, self.tout_alt_out = RMSNorm(config.d), RMSNorm(config.d)
+        # L250c (user, 17 Dec: "implement or run the other papers and compare"): Bai et al.'s dense information flow,
+        # ported from their released loop_v3 (two BoundaryNorms with weights, StateInjection with delta_0 = -log sqrt(0.2),
+        # theta_0 = log delta_0, B = I) in place of both DOT translators; the coda reads e + s_R (raw e)
+        if f.get('bai'):
+            if (f.get('layout') != 'pair' or self.final_t or not f.get('tin_off') or bo is not None
+                    or f.get('tout_skip') or f.get('tout_every') or f.get('t_roles')):
+                raise ValueError('bai: pair layout with final_t=False and tin_off (it replaces both translators)')
+            d0 = -math.log(math.sqrt(.2))
+            self.bai_norm_e, self.bai_norm_b = RMSNorm(config.d), RMSNorm(config.d)
+            self.bai_dt = nn.Parameter(torch.full((config.d,), math.log(math.expm1(d0))))
+            self.bai_theta = nn.Parameter(torch.full((config.d,), math.log(d0)))
+            self.bai_B = nn.Linear(config.d, config.d, bias=False)
+            with torch.no_grad():
+                self.bai_B.weight.copy_(torch.eye(config.d))
         sites = {'prelude': self.blocks[0], 'coda': self.blocks[3] if self.coda else None,
                  **{f'core{j}': b for j, b in enumerate((self.blocks[1], self.blocks[2], *self.core_extra))}}
         apps = f.get('prelude_layers', 1) + n_core * self.mean_recurrence + self.coda * f.get('coda_layers', 1)
@@ -2790,6 +2824,16 @@ class DotPair(DotRecurrent):
                      else self.translators[1](s, e, anchor=None if a is None else a[1]))
             else:
                 h = s if self.f['t_roles']['first'] == 'skip' else self._tx(0, s, e, a)
+        elif dsig is None and self.f.get('bai'):
+            # L250c: Bai et al. 2611.34276 'loop_v3' (their runtime/training/recurrent.py): pass 1 reads N_e(e); every
+            # later pass alpha * N_b(s) + delta * B N_e(e), alpha = exp(-exp theta), delta = softplus(dt) (per channel)
+            emb = self.bai_norm_e(e)
+            if int(loop or 1) < 2:
+                h = emb
+            else:
+                delta = F.softplus(self.bai_dt.float())
+                alpha = torch.exp(-torch.exp(self.bai_theta.float()))
+                h = (alpha * self.bai_norm_b(s).float() + delta * self.bai_B(emb).float()).to(s.dtype)
         elif dsig is None and self.f.get('bo', {}).get('where') == 'all':
             # L249: Chen et al. 2609.19107's boundary operator in place of T_in - the first pass reads s0 = e unchanged,
             # every later pass Norm(s) + alpha e (the same parameter-free map and alpha as before the coda)
