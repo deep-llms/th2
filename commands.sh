@@ -1,41 +1,45 @@
-#1 +300+a
-#th2-wbpa-dot-l250-launch-20261217-a01
-set -euo pipefail
-export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
+#1 +90+a
+#th2-wbpa-dot-batchb-compact-20261217-a04
+set -uo pipefail
+printf 'READ_ONLY_RESULTS_PACK (never signals a process; writes only batchb_compact*)\n'
 date -u
-hostname
-insp=/mnt/local/_outputs/deep-llms_th2/dot_inspect_20261217_wbpa
-prep=/mnt/local/_outputs/deep-llms_th2/dot_rebuild_prep_20261217_wbpa_a01
-out=/mnt/local/_outputs/deep-llms_th2/dot_wbpa_l250_20261217
-src=$out/src
-base=$out/run
-data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
+out=/mnt/local/_outputs/deep-llms_th2/dot_wbpa_l249_l247s56_20261217
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-receipt=/mnt/local/_outputs/deep-llms_th2/dot_wbpa_l249_l247s56_20261217/inspection-a01.json
-rsha=666e87cf33224fecd40b35b70a7494bd8c306480a3e5f620bd1fdc767421f35c
-if [ -e "$out" ]; then echo BATCH_ALREADY_LAUNCHED; cat "$base/jobs.json" 2>/dev/null || true; exit 0; fi
-grep -q "REBUILD_EXIT 0" "$prep/exit.txt"
-test -s "$data/downstream/requests.json" && test -d "$data/norm/local_rows_e2x"
-echo "$rsha  $receipt" | sha256sum -c -
-test -x "$PY"
-command -v tmux >/dev/null
-mkdir -p "$src/docs/results/local_rows_20261126"
-cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
-cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
-(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
-wc -l "$out/src.sha256"
-# L244 math suite (user, 16 Dec): the pinned requests travel gzipped with the code; verify before use
-gunzip -c "$src/resources/downstream_math_20261216/requests_math.json.gz" > "$out/requests_math.json"
-echo "31531ca345d7e144bbab935edb79f63991b11e1438394b5ff3fc658fd741310b  $out/requests_math.json" | sha256sum -c -
-jobs="4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_m4full_eqw2 4:parcae_off_p1c6c1_lr14e4_tr_m4full_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_m4full_eqw2 5:parcae_off_p1c6c1_lr14e4_tr_m4full_eqw2 4:parcae_off_p1c6c1_lr14e4_tr_m4b2_eqw2 4:parcae_off_p1c6c1_lr14e4_tr_m4b1_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_m4b2_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_m4b1_eqw2 5:parcae_off_p1c6c1_lr14e4_tr_m4b2_eqw2 5:parcae_off_p1c6c1_lr14e4_tr_m4b1_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_m4b2_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_m4b1_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_r2fix_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bo_all_r2fix_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bo_out_r2fix_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bai_r2fix_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_l252_r2fix_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_l343_r2fix_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_r2fix_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bo_all_r2fix_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bo_out_r2fix_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bai_r2fix_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_l252_r2fix_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_l343_r2fix_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_r2fix_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bo_all_r2fix_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bo_out_r2fix_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bai_r2fix_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_l252_r2fix_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_l343_r2fix_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bai_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_xs1_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_xnorm0_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_xnormc_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_c2496_eqt_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_c2976_eqt_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bai_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_xs1_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_xnorm0_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_xnormc_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_c2496_eqt_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_c2976_eqt_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_bai_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_xs1_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_xnorm0_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_xnormc_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_c2496_eqt_eqw2 6:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_c2976_eqt_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_xA_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_xA_eqw2"
-cmd="DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 $PY -u scripts/node_dot_queue.py --base $base --rows $data/norm/local_rows_e2x --requests $data/downstream/requests.json --inspection $receipt --inspection-sha256 $rsha --downstream-r1 --downstream-depths 2 4 --downstream-meta $src/resources/downstream_math_20261216/downstream_3task_meta.npz --math-requests $out/requests_math.json --math-meta $src/resources/downstream_math_20261216/requests_math_meta.npz --math-depths 1 2 4 8 --jobs $jobs > $out/supervisor.log 2>&1"
-tmux new-session -d -s dotl250_20261217 -c "$src" "$cmd"
-tmux set-option -w -t dotl250_20261217 remain-on-exit on
-echo LAUNCHED_TMUX dotl250_20261217
-sleep 200
-tmux ls 2>/dev/null || true
-tail -n 30 "$out/supervisor.log" | cut -c1-300
-cat "$base/jobs.json" 2>/dev/null | head -c 1500 || echo NO_JOBS_YET
-ls -la /mnt/local/_gpu_guard/
-nvidia-smi --query-gpu=index,memory.used,utilization.gpu,power.draw --format=csv,noheader
-nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader
+nice -n 10 "$PY" -I - <<'PYEOF'
+import hashlib, json, shutil, sys, tarfile
+from pathlib import Path
+out = Path('/mnt/local/_outputs/deep-llms_th2/dot_wbpa_l249_l247s56_20261217')
+sys.path.insert(0, str(out/'src'))
+P = 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_'
+done_before = {('s4', 'eqw2'), ('s5', 'eqw2')} | {(s, a) for s in ('s4', 's5', 's6') for a in ('bo_out_eqw2', 'bo_all_eqw2')}
+tgz = out/'batchb_compact.tar.gz'
+if tgz.exists():
+    print('EXPORT_EXISTS', tgz.stat().st_size, hashlib.sha256(tgz.read_bytes()).hexdigest()); sys.exit(0)
+import numpy as np
+from scripts.node_depth_items import compact
+meta = out/'src'/'resources'/'downstream_math_20261216'/'downstream_3task_meta.npz'
+stage = out/'batchb_compact'
+stage.mkdir()
+n = 0
+for run in sorted((out/'run').glob('s*/*')):
+    if run.name.startswith('qualification-') or not run.is_dir():
+        continue
+    s, a = run.parent.name, run.name.replace(P, '')
+    if (s, a) in done_before:
+        continue
+    dst = stage/s/a
+    dst.mkdir(parents=True)
+    for f in sorted(run.iterdir()):
+        if f.name in ('summary.json', 'calibration.jsonl') or (f.name.startswith('downstream_items_r') and f.suffix == '.npz') \
+                or (f.name.startswith('downstream_summary') and f.suffix == '.json'):
+            shutil.copy2(f, dst/f.name)
+    try:
+        arrays, summ = compact(json.loads((run/'downstream_scores.json').read_text()), meta)
+        np.savez_compressed(dst/'downstream_items_r1.npz', **{k: v for k, v in arrays.items() if not k.endswith('_ll')})
+    except Exception as ex:
+        print('R1_COMPACT_FAILED', s, a, repr(ex)[:200])
+    n += 1
+with tarfile.open(tgz, 'w:gz') as t:
+    t.add(stage, arcname='batchb_compact')
+print('EXPORT', n, 'runs', tgz, tgz.stat().st_size, hashlib.sha256(tgz.read_bytes()).hexdigest())
+PYEOF
