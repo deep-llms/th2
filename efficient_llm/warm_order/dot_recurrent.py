@@ -17,6 +17,7 @@ layout. Not taken from Huginn: random s0, the concat adapter (direction A), sand
 """
 from contextlib import nullcontext
 import math
+import types
 
 import torch
 from torch import nn
@@ -64,6 +65,18 @@ def _bo_norm(x, eps=1e-6):
     """Parameter-free RMS normalisation (the Norm of Chen et al.'s boundary operator), computed in float32."""
     xf = x.float()
     return (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)).to(x.dtype)
+
+
+def _anchored_attention_forward(self, x, pos, segments):
+    """L251: the plain Attention.forward with the prelude anchor terms (set per forward by DotPair._anc_set) added to the
+    key / value projections before k_norm and RoPE; the same ops as Attention.forward otherwise (_attend_heads)."""
+    q, k, v = self.q_proj(x), self.k_proj(x), self.v_proj(x)
+    add = self.__dict__.get('_anc_add') or {}
+    if 'k' in add:
+        k = k + add['k'].to(k.dtype)
+    if 'v' in add:
+        v = v + add['v'].to(v.dtype)
+    return self.o_proj(_attend_heads(self, x, q, k, v, pos, segments))
 
 
 class ReLU2MLP(nn.Module):
@@ -1577,6 +1590,8 @@ class DotRecurrent(EmbeddingAnchor):
             e = e + self.pre_mlp(self.pre_norm(e))
         s = torch.zeros_like(e) if self.f.get('s0') == 'zero' else e  # L52 analysis: zero initial state (Huginn-like)
         a = self._anchors(e)
+        if getattr(self, 'anc_cfg', None) is not None:  # L251: prelude key / value anchors, once per forward
+            self._anc_set(e)
         if self.training and torch.is_grad_enabled():
             n, k = self.train_steps if self.train_steps is not None else self.sample_steps(0)
         else:
@@ -2553,7 +2568,9 @@ class DotPair(DotRecurrent):
         #   Mixtral; experts' down projections scaled as the dense FFN they replace; built last);
         #   t_share: the two translators' anchors from SwiGLU features shared by both (and optional private branches)
         for k_ in ('tin_off', 'tout_skip', 'detach_in', 'detach_out', 'ffn_wide', 'block_moe', 't_share'):
-            if f.get(k_) and (f.get('layout') != 'pair' or f.get('full_backprop')):
+            # L250h: Chen's / Bai's boundary designs (tin_off with bo / bai) also run with full backprop (truncation test)
+            full_ok = k_ == 'tin_off' and (f.get('bo') is not None or f.get('bai'))
+            if f.get(k_) and (f.get('layout') != 'pair' or (f.get('full_backprop') and not full_ok)):
                 raise ValueError(f'{k_} is defined for the pair layout with truncated backprop')
         if f.get('tout_skip') and self.final_t:
             raise ValueError('tout_skip replaces T_out: needs final_t=False')
@@ -2589,9 +2606,9 @@ class DotPair(DotRecurrent):
         bo = f.get('bo')
         if bo is not None:
             if (bo.get('where') not in ('out', 'all') or self.final_t or f.get('tout_skip') or f.get('tout_every')
-                    or f.get('t_roles') or f.get('layout') != 'pair' or f.get('full_backprop')
-                    or bool(f.get('tin_off')) != (bo['where'] == 'all')):
-                raise ValueError("bo: pair layout, truncated backprop, final_t=False; where='all' needs tin_off")
+                    or f.get('t_roles') or f.get('layout') != 'pair'
+                    or bool(f.get('tin_off')) != (bo['where'] == 'all')):  # L250h: full backprop allowed (Chen's recipe)
+                raise ValueError("bo: pair layout, final_t=False; where='all' needs tin_off")
         if bo is not None and bo.get('alpha') is not None:  # L250b: Chen's recipe - a fixed, tuned alpha (Loop-2: 0.707)
             self.register_buffer('bo_alpha', torch.tensor(float(bo['alpha'])))
         else:
@@ -2701,6 +2718,54 @@ class DotPair(DotRecurrent):
                     pn.weight.data.copy_(getattr(blk, name).weight.data)
                     setattr(blk, name, pn)
                     self._cpn.append(pn)
+
+        # L251 (docs/DOT_PRELUDE_KEYED_ATTENTION_20261218.md; user, 18 Dec): prelude-keyed dual-address attention. A key
+        # anchor K(e) = W_Ke RMSNorm_anc(e) (ha anchor heads, each broadcast to heads / ha attention heads, GQA-style) is
+        # computed once per forward and added, through a per-head gate alpha (zero init), to W_K x of the attention in the
+        # chosen blocks (before k_norm and RoPE); 'v' / 'kv' add V(e) to W_V x the same way. Built last, so every other
+        # tensor keeps the base arm's initialisation; alpha = 0 makes step 0 bit-identical to DOT.
+        self.anc_cfg = None
+        if f.get('anc_attn'):
+            ca = {**dict(kind='k', ha=2, sites=('core1', 'core3', 'core5', 'coda')), **f['anc_attn']}
+            H, hd = config.heads, config.head_dim
+            if (ca['kind'] not in ('k', 'v', 'kv') or f.get('layout') != 'pair' or H % int(ca['ha'])
+                    or config.kv_heads != H or 'prelude' in ca['sites']):  # e is the prelude's output
+                raise ValueError('anc_attn: kind k / v / kv on the MHA pair layout; ha must divide the heads')
+            bmap = {'prelude': self.blocks[0], 'coda': self.blocks[3] if self.coda else None,
+                    **{f'core{j}': b for j, b in enumerate((self.blocks[1], self.blocks[2], *self.core_extra))}}
+            blocks = [bmap.get(n) for n in ca['sites']]
+            if any(b is None or type(b.self_attn).__name__ != 'Attention' for b in blocks):
+                raise ValueError('anc_attn: every site must be a block with the plain attention')
+            self.anc_norm = RMSNorm(config.d)
+            w = int(ca['ha']) * hd
+            if 'k' in ca['kind']:
+                self.anc_k_proj = nn.Linear(config.d, w, bias=False)
+                nn.init.normal_(self.anc_k_proj.weight, std=.02)
+                self.anc_alpha_k = nn.Parameter(torch.zeros(len(blocks), H))
+            if 'v' in ca['kind']:
+                self.anc_v_proj = nn.Linear(config.d, w, bias=False)
+                nn.init.normal_(self.anc_v_proj.weight, std=.02)
+                self.anc_alpha_v = nn.Parameter(torch.zeros(len(blocks), H))
+            for blk in blocks:
+                blk.self_attn.forward = types.MethodType(_anchored_attention_forward, blk.self_attn)
+            object.__setattr__(self, '_anc_blocks', blocks)  # not registered: they are already submodules
+            self.anc_cfg = ca
+
+    def _anc_set(self, e):
+        """L251: the gated anchor terms of this forward, attached to each site's attention (read by its forward)."""
+        ca = self.anc_cfg
+        b, t, _ = e.shape
+        H, hd, ha = self.c.heads, self.c.head_dim, int(ca['ha'])
+        en = self.anc_norm(e)
+        terms = {}
+        for kind in ('k', 'v'):
+            if kind in ca['kind']:
+                z = getattr(self, f'anc_{kind}_proj')(en).view(b, t, ha, hd).repeat_interleave(H // ha, dim=2)
+                terms[kind] = (z, getattr(self, f'anc_alpha_{kind}'))
+        for j, blk in enumerate(self._anc_blocks):
+            add = {kind: (alpha[j].view(1, 1, H, 1).to(z.dtype) * z).reshape(b, t, H * hd)
+                   for kind, (z, alpha) in terms.items()}
+            blk.self_attn.__dict__['_anc_add'] = add
 
     def _swap_relu2(self, ff, d):
         from efficient_llm.dot_pool.model import MLP

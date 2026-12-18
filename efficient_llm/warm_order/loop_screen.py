@@ -2626,6 +2626,23 @@ for _tag, _extra in (('tr_m4b1', dict(mean_recurrence=4, backprop=1, depth_p1=No
 for _tag, _ff in (('l252_r2fix', 1706), ('l343_r2fix', 1432)):  # FFN narrowed to the DOT (1, 6, 1) count (57.82M):
     _s = SPECS[f'{_P50}{_tag}_eqw2']                              # 57.81M / 57.79M non-embedding parameters
     SPECS[f'{_P50}{_tag}_eqw2'] = dict(_s, config=dict(_s['config'], ff=_ff))
+# L250h (user, 18 Dec: "was the truncation test also run for Chen and Bai?"): the same Part II condition (PLN depth with
+# mean 5, no r = 1 tilt; gradients through the last loop or through all) for Chen's whole boundary design (alpha 0.707, as
+# L250b) and Bai's information flow (as L250c); each penalty is read within its own batch
+for _m, _mx in (('bo_all', _BO_ALL), ('bai', _BAI)):
+    for _tag, _extra in (('tr_m4b1', dict(mean_recurrence=4, backprop=1, depth_p1=None)),
+                         ('tr_m4full', dict(mean_recurrence=4, backprop=1, depth_p1=None, full_backprop=True))):
+        SPECS[f'{_P50}{_m}_{_tag}_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, **_mx, **_extra))
+# L250i (user, 18 Dec: "why not compare (1, 6, 1) with (2, 4, 2) at the same FFN width?"): DOT (2, 4, 2) on the
+# current recipe (same 8 blocks, FFN 2048, parameters, and 8 block applications at r = 1); (1, 6, 1) runs 14 at r = 2
+# versus 12. Earlier comparisons (L106 / L116 / L118) used older recipes.
+SPECS[f'{_P50}l242_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, prelude_layers=2, core_layers=4, coda_layers=2))
+# L251 (docs/DOT_PRELUDE_KEYED_ATTENTION_20261218.md; user, 18 Dec; Phase 1 probe: GO): prelude-keyed dual-address
+# attention on the DOT recipe - a key anchor W_Ke RMSNorm(e) (2 anchor heads, each serving 3 attention heads) added
+# through a zero-init per-head gate to W_K x before k_norm / RoPE in core1, core3, core5 and the coda; the value-only
+# control (as value residual) and both
+for _tag, _kind in (('anck', 'k'), ('ancv', 'v'), ('anckv', 'kv')):
+    SPECS[f'{_P50}{_tag}_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, anc_attn=dict(kind=_kind, ha=2)))
 _PO = SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2']
 for _tag, _extra in (('tr_m4b1', dict(backprop=1)), ('tr_m4b2', dict(backprop=2)), ('tr_m4full', dict(backprop=1, pln_full=True))):
     SPECS[f'parcae_off_p1c6c1_lr14e4_{_tag}_eqw2'] = dict(

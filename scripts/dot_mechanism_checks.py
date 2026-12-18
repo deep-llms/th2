@@ -20,6 +20,12 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
+DEV = 'cuda'  # L250e: --device cpu runs the probes on the node's CPU (no GPU touched)
+
+
+def amp():
+    return torch.autocast('cuda', dtype=torch.bfloat16) if DEV == 'cuda' else torch.autocast('cpu', dtype=torch.bfloat16)
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -31,7 +37,7 @@ def load_model(base, seed, arm):
         raise ValueError('checkpoint identity mismatch')
     model = make_model(config_for(arm), arm)
     model.load_state_dict(state['model'])
-    model = model.to('cuda').eval()
+    model = model.to(DEV).eval()
     for p in model.parameters():
         p.requires_grad_(False)
     return model
@@ -90,8 +96,8 @@ def collect(m, rows, ids, batch):
     keys = ('e', 's1', 'h1', 's2', 'h2', 'tok') + (('a_out',) if has_tout(m) else ())
     out = {k: [] for k in keys}
     for i in range(0, len(ids), batch):
-        x = rows.batch(ids[i:i + batch], 'cuda')
-        with torch.autocast('cuda', dtype=torch.bfloat16):
+        x = rows.batch(ids[i:i + batch], DEV)
+        with amp():
             (d1, h1), (d2, h2) = coda_input(m, x, 1), coda_input(m, x, 2)
         vals = dict(e=d1['e'], s1=d1['s'], h1=h1, s2=d2['s'], h2=h2, tok=x)
         if has_tout(m):
@@ -102,17 +108,21 @@ def collect(m, rows, ids, batch):
     return {k: torch.cat(v) for k, v in out.items()}
 
 
-def probe(fit, ev, key, E, K=2048, steps=400):
+PROBE = dict(K=2048, steps=400)  # L250e: --probe_k / --probe_steps (smaller on CPU; same for every model compared)
+
+
+def probe(fit, ev, key, E, K=None, steps=None):
     """Direct embedding readout vs a linear probe (top-K tokens of the fit rows), accuracy on the eval rows."""
+    K, steps = K or PROBE['K'], steps or PROBE['steps']
     top = torch.bincount(fit['tok'], minlength=E.shape[0]).topk(K).indices
     remap = torch.full((E.shape[0],), -1, dtype=torch.long)
     remap[top] = torch.arange(K)
     yf, ye = remap[fit['tok']], remap[ev['tok']]
-    Xf, Xe = fit[key][yf >= 0].cuda(), ev[key][ye >= 0].cuda()
-    yf, ye = yf[yf >= 0].cuda(), ye[ye >= 0].cuda()
+    Xf, Xe = fit[key][yf >= 0].to(DEV), ev[key][ye >= 0].to(DEV)
+    yf, ye = yf[yf >= 0].to(DEV), ye[ye >= 0].to(DEV)
     mu, sd = Xf.mean(0), Xf.std(0) + 1e-5
-    W = torch.zeros(Xf.shape[1], K, device='cuda', requires_grad=True)
-    b = torch.zeros(K, device='cuda', requires_grad=True)
+    W = torch.zeros(Xf.shape[1], K, device=DEV, requires_grad=True)
+    b = torch.zeros(K, device=DEV, requires_grad=True)
     opt = torch.optim.Adam([W, b], lr=1e-2)
     Zf, Ze = (Xf - mu) / sd, (Xe - mu) / sd
     for _ in range(steps):
@@ -121,9 +131,9 @@ def probe(fit, ev, key, E, K=2048, steps=400):
         opt.step()
     with torch.no_grad():
         acc_probe = float(((Ze @ W + b).argmax(-1) == ye).float().mean())
-        Ec = E.cuda().t()
+        Ec = E.to(DEV).t()
         direct = torch.cat([(Xe[j:j + 2048] @ Ec).argmax(-1) for j in range(0, len(Xe), 2048)])
-        acc_direct = float((direct == top.cuda()[ye]).float().mean())
+        acc_direct = float((direct == top.to(DEV)[ye]).float().mean())
     return dict(direct=round(acc_direct, 4), probe=round(acc_probe, 4), coverage=round(float(len(ye) / len(ev['tok'])), 3))
 
 
@@ -132,7 +142,7 @@ def exit_context(m, rows, ids, batch, frac=0.15, seed=0):
     g = torch.Generator().manual_seed(seed)
     acc = {r: dict(none=0., same=0., diff=0., same_pos=0., diff_pos=0., n=0) for r in (1, 2)}
     for i in range(0, len(ids), batch):
-        x = rows.batch(ids[i:i + batch], 'cuda')
+        x = rows.batch(ids[i:i + batch], DEV)
         B, T = x.shape
         flat = x.reshape(-1).cpu()
         row = torch.arange(B).repeat_interleave(T)
@@ -149,9 +159,9 @@ def exit_context(m, rows, ids, batch, frac=0.15, seed=0):
             src_diff.append(int(diff[torch.randint(len(diff), (1,), generator=g)]))
         if not keep:
             continue
-        keep_t, ss, sd_ = (torch.tensor(v, device='cuda') for v in (keep, src_same, src_diff))
+        keep_t, ss, sd_ = (torch.tensor(v, device=DEV) for v in (keep, src_same, src_diff))
         for r in (1, 2):
-            with torch.autocast('cuda', dtype=torch.bfloat16):
+            with amp():
                 d = run_depth(m, x, r)
                 a_out = d['a'][-1]
                 results = {}
@@ -162,7 +172,7 @@ def exit_context(m, rows, ids, batch, frac=0.15, seed=0):
                     anchors = (*d['a'][:-1], a2.view_as(a_out))
                     h = m._out(d['s'], d['e'], d['pos'], d['segments'], anchors)
                     results[tag] = nll(m, h, x)
-            at = torch.zeros(B, T - 1, dtype=torch.bool, device='cuda')
+            at = torch.zeros(B, T - 1, dtype=torch.bool, device=DEV)
             at.view(-1)[(keep_t // T) * (T - 1) + keep_t % T] = True
             for tag in ('none', 'same', 'diff'):
                 acc[r][tag] += float(results[tag].mean())
@@ -186,7 +196,14 @@ def main():
     p.add_argument('--eval_rows', type=int, default=32)
     p.add_argument('--batch', type=int, default=8)
     p.add_argument('--tokens', type=int, default=8192)
+    p.add_argument('--device', default='cuda', choices=('cuda', 'cpu'))
+    p.add_argument('--probe_k', type=int, default=2048)
+    p.add_argument('--probe_steps', type=int, default=400)
+    p.add_argument('--skip_exit_context', action='store_true')
     a = p.parse_args()
+    global DEV
+    DEV = a.device
+    PROBE.update(K=a.probe_k, steps=a.probe_steps)
     from scripts.local_screen import load as load_rows
     rows, ids, _ = load_rows(a.rows)
     meas = ids['measurement']
@@ -201,7 +218,7 @@ def main():
         res['token_identity'] = {k: probe(fit, ev, k, E) for k in ('e', 's1', 'h1', 's2', 'h2')}
         g = torch.Generator().manual_seed(0)
         pick = torch.randperm(len(ev['tok']), generator=g)[:a.tokens]
-        S1, S2, H1, H2 = (ev[k][pick].cuda() for k in ('s1', 's2', 'h1', 'h2'))
+        S1, S2, H1, H2 = (ev[k][pick].to(DEV) for k in ('s1', 's2', 'h1', 'h2'))
         res['stability'] = dict(cka_s1_s2=round(cka(S1, S2), 4), cka_h1_h2=round(cka(H1, H2), 4),
                                 cos_s1_s2=round(float(F.cosine_similarity(S1, S2, -1).mean()), 4),
                                 cos_h1_h2=round(float(F.cosine_similarity(H1, H2, -1).mean()), 4),
@@ -209,13 +226,14 @@ def main():
                                 rms_s2=round(float(ev['s2'].pow(2).mean().sqrt()), 4),
                                 rms_h1=round(float(ev['h1'].pow(2).mean().sqrt()), 4),
                                 rms_h2=round(float(ev['h2'].pow(2).mean().sqrt()), 4))
-        if has_tout(m):  # the anchor swap needs the T_out anchor
+        if has_tout(m) and not a.skip_exit_context:  # the anchor swap needs the T_out anchor
             res['stability'].update(rms_a_out=round(float(ev['a_out'].pow(2).mean().sqrt()), 4),
                                     cos_s1_aout=round(float(F.cosine_similarity(ev['s1'], ev['a_out'], -1).mean()), 4))
             res['exit_context'] = exit_context(m, rows, ev_ids, a.batch)
         print(json.dumps(res), flush=True)
         del m
-        torch.cuda.empty_cache()
+        if DEV == 'cuda':
+            torch.cuda.empty_cache()
 
 
 if __name__ == '__main__':
