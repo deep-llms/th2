@@ -2569,7 +2569,8 @@ class DotPair(DotRecurrent):
         #   t_share: the two translators' anchors from SwiGLU features shared by both (and optional private branches)
         for k_ in ('tin_off', 'tout_skip', 'detach_in', 'detach_out', 'ffn_wide', 'block_moe', 't_share'):
             # L250h: Chen's / Bai's boundary designs (tin_off with bo / bai) also run with full backprop (truncation test)
-            full_ok = k_ == 'tin_off' and (f.get('bo') is not None or f.get('bai'))
+            full_ok = ((k_ == 'tin_off' and (f.get('bo') is not None or f.get('bai')))
+                       or k_ in ('detach_in', 'detach_out'))  # L252: the anchors are computed once, outside the loop
             if f.get(k_) and (f.get('layout') != 'pair' or (f.get('full_backprop') and not full_ok)):
                 raise ValueError(f'{k_} is defined for the pair layout with truncated backprop')
         if f.get('tout_skip') and self.final_t:

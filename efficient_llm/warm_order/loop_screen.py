@@ -2643,6 +2643,30 @@ SPECS[f'{_P50}l242_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, prelud
 # control (as value residual) and both
 for _tag, _kind in (('anck', 'k'), ('ancv', 'v'), ('anckv', 'kv')):
     SPECS[f'{_P50}{_tag}_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, anc_attn=dict(kind=_kind, ha=2)))
+# L252 (docs/DOT_TRANSLATORS_AND_TRUNCATED_BACKPROP_20261218.md, user 18 Dec): does the exit translator's gradient path
+# explain why DOT tolerates truncation? A 2 x 2 on the L250a condition (PLN depth with mean 5): backward window last pass
+# (A, C) or all (B, D), exit input intact (A, B) or stop_gradient(e) before the exit's input norm (C, D); seeds 4-6 in one
+# batch (A / B rerun next to C / D). Extra penalty = (C - D) - (A - B).
+for _tag, _extra in (('tr_m4b1_detout', dict(mean_recurrence=4, backprop=1, depth_p1=None, detach_out=True)),
+                     ('tr_m4full_detout', dict(mean_recurrence=4, backprop=1, depth_p1=None, full_backprop=True,
+                                               detach_out=True))):
+    SPECS[f'{_P50}{_tag}_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, **_extra))
+# Knowledge placement pilot (docs/DOT_KNOWLEDGE_PLACEMENT_20261218.md, user 18 Dec): the DOT recipe (eqw2: (1,6,1),
+# tilted depth sampler, truncated backprop, Muon, Parcae schedule) at d192 (3 heads x 64, FFN 512, a 3,136-token fact
+# vocabulary) trained on synthetic random facts by scripts/dot_fact_recall.py (which sets the steps per run). One extra
+# budget of 672 hidden units (387,072 weights) placed in the core (6 x 112), the prelude, the coda, or split over the
+# prelude and coda; xB = no exit translator (the L243 switch). Unchanged tensors start equal to kp192_base (match_init).
+_KP = dict(d=192, heads=3, kv_heads=3, head_dim=64, ff=512, vocab=3136)
+_KPC = tuple(f'core{_j}' for _j in range(6))
+for _tag, _extra in (('base', {}), ('core624', dict(ffn_wide=dict(width=624, sites=_KPC))),
+                     ('pre1184', dict(ffn_wide=dict(width=1184, sites=('prelude',)))),
+                     ('coda1184', dict(ffn_wide=dict(width=1184, sites=('coda',)))),
+                     ('pc848', dict(ffn_wide=dict(width=848, sites=('prelude', 'coda')))),
+                     ('base_xB', dict(final_t=False)),
+                     ('core624_xB', dict(ffn_wide=dict(width=624, sites=_KPC), final_t=False)),
+                     ('coda1184_xB', dict(ffn_wide=dict(width=1184, sites=('coda',)), final_t=False))):
+    SPECS[f'kp192_{_tag}'] = dict(_b43, config=_KP, dotrec=dict(_b43['dotrec'], **_extra),
+                                  **({} if _tag == 'base' else dict(match_init='kp192_base')))
 _PO = SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2']
 for _tag, _extra in (('tr_m4b1', dict(backprop=1)), ('tr_m4b2', dict(backprop=2)), ('tr_m4full', dict(backprop=1, pln_full=True))):
     SPECS[f'parcae_off_p1c6c1_lr14e4_{_tag}_eqw2'] = dict(
