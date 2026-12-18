@@ -1,11 +1,13 @@
 #1 +20+a
-#th2-wbpa-dot-l250e-probe-summary-20261218-a01
-o250=/mnt/local/_outputs/deep-llms_th2/dot_wbpa_l250_20261217
+#th2-wbpa-dot-window-gradients-summary-20261218-a01
+o=/mnt/local/_outputs/deep-llms_th2/dot_wbpa_l250_20261217/window_gradients
 /mnt/local/conda-py311/envs/a2_env/bin/python3.11 -I -c '
 import json
-for l in open("'"$o250"'/l250e_probe.jsonl"):
-    r = json.loads(l); ti = r["token_identity"]; st = r["stability"]
-    print(r["arm"][-8:], r["seed"], {k: (v["direct"], v["probe"]) for k, v in ti.items()}, {k: st[k] for k in ("cka_s1_s2", "cka_h1_h2", "rms_s1", "rms_h1")})
+for f in ("results.jsonl", "init.jsonl"):
+    for l in open("'"$o"'/" + f):
+        r = json.loads(l)
+        print(f[:4], r["arm"][-16:], r["seed"], "init" if r["init"] else "trained")
+        for g, v in sorted(r["groups"].items()):
+            print("   ", g.ljust(10), "k1 cos %.3f rel %.3f | k2 cos %.3f rel %.3f | |g| %.3g" % (v["k1"]["cos"] or 0, v["k1"]["rel_err"], v["k2"]["cos"] or 0, v["k2"]["rel_err"], v["norm_full"]))
 '
-tmux ls | grep -E "window_grad|probe" || echo NO_CPU_TMUX
-wc -l $o250/window_gradients/*.jsonl 2>/dev/null
+tail -n 2 $o/results.err $o/init.err 2>/dev/null | cut -c1-150
