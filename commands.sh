@@ -1,5 +1,5 @@
 #1 +45+a
-#th2-wbpa-dot-l250h-health-20261218-a05
+#th2-wbpa-dot-l250h-health-20261218-a06
 set -uo pipefail
 printf 'READ_ONLY_WBPA_BATCH_HEALTH_OR_WRAPUP (never signals a process)\n'
 date -u
