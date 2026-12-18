@@ -2651,6 +2651,18 @@ for _tag, _extra in (('tr_m4b1_detout', dict(mean_recurrence=4, backprop=1, dept
                      ('tr_m4full_detout', dict(mean_recurrence=4, backprop=1, depth_p1=None, full_backprop=True,
                                                detach_out=True))):
     SPECS[f'{_P50}{_tag}_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, **_extra))
+# L253 (docs/DOT_TRANSLATORS_AND_TRUNCATED_BACKPROP_20261218.md section 3, after L252 passed on 3/3 seeds): (a) the
+# entrance path - stop_gradient(e) into T_in's anchor, with the last-pass / full windows; (b) a two-pass window with and
+# without the exit path; (c) the exit without its learned matrix (L250f normc: RMSNorm_out(s + RMSNorm_e(e)), T_out with
+# W = I) with the last-pass / full windows. Seeds 4-6 in one batch with the references A = tr_m4b1, B = tr_m4full and
+# D = tr_m4full_detout rerun beside them.
+_TR = dict(mean_recurrence=4, depth_p1=None)
+for _tag, _extra in (('tr_m4b1_detin', dict(_TR, backprop=1, detach_in=True)),
+                     ('tr_m4full_detin', dict(_TR, backprop=1, full_backprop=True, detach_in=True)),
+                     ('tr_m4b2_detout', dict(_TR, backprop=2, detach_out=True)),
+                     ('tr_m4b1_normc', dict(_TR, backprop=1, final_t=False, tout_alt='normc')),
+                     ('tr_m4full_normc', dict(_TR, backprop=1, full_backprop=True, final_t=False, tout_alt='normc'))):
+    SPECS[f'{_P50}{_tag}_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, **_extra))
 # Knowledge placement pilot (docs/DOT_KNOWLEDGE_PLACEMENT_20261218.md, user 18 Dec): the DOT recipe (eqw2: (1,6,1),
 # tilted depth sampler, truncated backprop, Muon, Parcae schedule) at d192 (3 heads x 64, FFN 512, a 3,136-token fact
 # vocabulary) trained on synthetic random facts by scripts/dot_fact_recall.py (which sets the steps per run). One extra
@@ -2667,6 +2679,11 @@ for _tag, _extra in (('base', {}), ('core624', dict(ffn_wide=dict(width=624, sit
                      ('coda1184_xB', dict(ffn_wide=dict(width=1184, sites=('coda',)), final_t=False))):
     SPECS[f'kp192_{_tag}'] = dict(_b43, config=_KP, dotrec=dict(_b43['dotrec'], **_extra),
                                   **({} if _tag == 'base' else dict(match_init='kp192_base')))
+# Control for the depth decay of fact recall (18 Dec, 1M-fact calibration: 69% at r1, 62% at r4, 30% at r8 with the
+# r1-tilted sampler): the same model trained with the deep L250a sampler (Poisson-lognormal depth with mean 5, no r1
+# tilt, last-pass backprop). If recall then holds or rises with depth, the decay comes from the shallow training sampler.
+SPECS['kp192_base_m4'] = dict(SPECS['kp192_base'], dotrec=dict(SPECS['kp192_base']['dotrec'], mean_recurrence=4,
+                                                                backprop=1, depth_p1=None), match_init='kp192_base')
 _PO = SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2']
 for _tag, _extra in (('tr_m4b1', dict(backprop=1)), ('tr_m4b2', dict(backprop=2)), ('tr_m4full', dict(backprop=1, pln_full=True))):
     SPECS[f'parcae_off_p1c6c1_lr14e4_{_tag}_eqw2'] = dict(
