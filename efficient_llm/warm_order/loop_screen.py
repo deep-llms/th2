@@ -2663,6 +2663,10 @@ for _tag, _extra in (('tr_m4b1_detin', dict(_TR, backprop=1, detach_in=True)),
                      ('tr_m4b1_normc', dict(_TR, backprop=1, final_t=False, tout_alt='normc')),
                      ('tr_m4full_normc', dict(_TR, backprop=1, full_backprop=True, final_t=False, tout_alt='normc'))):
     SPECS[f'{_P50}{_tag}_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, **_extra))
+# Depth-symmetry LM arm (user, 19 Dec: mean training depth 3 next to the shallow recipe's 1.5 and tr_m4b1's 5): the
+# Poisson-lognormal sampler with mean 3 (mean_recurrence 2), no r1 tilt, last-pass backprop; for NLL and downstream at
+# 1-32 loops beside eqw2 and tr_m4b1 of the same batch.
+SPECS[f'{_P50}tr_m2b1_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, mean_recurrence=2, backprop=1, depth_p1=None))
 # Knowledge placement pilot (docs/DOT_KNOWLEDGE_PLACEMENT_20261218.md, user 18 Dec): the DOT recipe (eqw2: (1,6,1),
 # tilted depth sampler, truncated backprop, Muon, Parcae schedule) at d192 (3 heads x 64, FFN 512, a 3,136-token fact
 # vocabulary) trained on synthetic random facts by scripts/dot_fact_recall.py (which sets the steps per run). One extra
@@ -2684,6 +2688,26 @@ for _tag, _extra in (('base', {}), ('core624', dict(ffn_wide=dict(width=624, sit
 # tilt, last-pass backprop). If recall then holds or rises with depth, the decay comes from the shallow training sampler.
 SPECS['kp192_base_m4'] = dict(SPECS['kp192_base'], dotrec=dict(SPECS['kp192_base']['dotrec'], mean_recurrence=4,
                                                                 backprop=1, depth_p1=None), match_init='kp192_base')
+# Middle depth (user, 19 Dec: "phải thử ở độ sâu trung bình 3 nữa"): the same Poisson-lognormal sampler with mean 3
+# (mean_recurrence 2, no r1 tilt, last-pass backprop), between the shallow recipe (about 1.5) and kp192_base_m4 (5).
+SPECS['kp192_base_m2'] = dict(SPECS['kp192_base'], dotrec=dict(SPECS['kp192_base']['dotrec'], mean_recurrence=2,
+                                                                backprop=1, depth_p1=None), match_init='kp192_base')
+# Training-depth schedules (docs/DOT_RESEARCH_IDEAS_20261219.md section 2): separate the mean training depth from the
+# share of one-pass steps - mean 3: always 3 / half 1 + half 5 / 80% 2 + 20% 7 (same mean and variance as 1 + 5); mean 5:
+# always 5 / half 1 + half 9. Last-pass backprop, the same init (match_init) and data order as every kp192 arm.
+for _tag, _mix, _mr in (('fix3', ((1., 3),), 3), ('mix15', ((.5, 1), (.5, 5)), 3), ('mix27', ((.8, 2), (.2, 7)), 3),
+                        ('fix5', ((1., 5),), 5), ('mix19', ((.5, 1), (.5, 9)), 5)):
+    SPECS[f'kp192_{_tag}'] = dict(SPECS['kp192_base'], dotrec=dict(SPECS['kp192_base']['dotrec'], mean_recurrence=_mr,
+                                                                    backprop=1, depth_p1=None, depth_mix=_mix),
+                                  match_init='kp192_base')
+# Ouro-style control (19 Dec): always 4 loops with gradients through all of them (fixed_r), no random depth - does the
+# deep sampler's higher fact recall come from looping deeply per se or from random depth with truncated backprop?
+# Non-looped control (19 Dec): the same 8 unique blocks trained only at r = 1 (every step one core pass), i.e. an
+# ordinary 8-layer model with the translators - the "non-looped baseline at equal parameters" for the fact-capacity claim.
+SPECS['kp192_base_r1'] = dict(SPECS['kp192_base'], dotrec=dict(SPECS['kp192_base']['dotrec'], depth_p1=1.),
+                              match_init='kp192_base')
+SPECS['kp192_base_fix4'] = dict(SPECS['kp192_base'], dotrec=dict(SPECS['kp192_base']['dotrec'], mean_recurrence=4,
+                                                                  fixed_r=True, depth_p1=None), match_init='kp192_base')
 _PO = SPECS['parcae_off_p1c6c1_mu2_lr14e4_pbatch_p1q50_eqw2']
 for _tag, _extra in (('tr_m4b1', dict(backprop=1)), ('tr_m4b2', dict(backprop=2)), ('tr_m4full', dict(backprop=1, pln_full=True))):
     SPECS[f'parcae_off_p1c6c1_lr14e4_{_tag}_eqw2'] = dict(

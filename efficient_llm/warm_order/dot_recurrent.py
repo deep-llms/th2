@@ -1589,6 +1589,9 @@ class DotRecurrent(EmbeddingAnchor):
         if getattr(self, 'pre_mlp', None) is not None:  # L84 analysis: extra e-side capacity, once per forward
             e = e + self.pre_mlp(self.pre_norm(e))
         s = torch.zeros_like(e) if self.f.get('s0') == 'zero' else e  # L52 analysis: zero initial state (Huginn-like)
+        s0s = None if (self.training and torch.is_grad_enabled()) else self.eval_mode.get('s0_scale')
+        if s0s is not None:  # 19 Dec (docs/DOT_RESEARCH_IDEAS_20261219.md section 1): evaluation-only initial-state scale
+            s = e * float(s0s)
         a = self._anchors(e)
         if getattr(self, 'anc_cfg', None) is not None:  # L251: prelude key / value anchors, once per forward
             self._anc_set(e)
@@ -1844,6 +1847,18 @@ class DotRecurrent(EmbeddingAnchor):
             g = torch.Generator().manual_seed(271828 + int(step))
             if float(torch.rand(1, generator=g)) < float(p1):
                 n, k = 0, 1
+        mix = self.f.get('depth_mix')
+        if mix:  # 19 Dec (DOT_RESEARCH_IDEAS section 2): a discrete depth mixture [(prob, depth), ...] seeded by the step,
+            g = torch.Generator().manual_seed(161803 + int(step))  # gradient through the last min(backprop, depth) passes
+            u, acc, r_ = float(torch.rand(1, generator=g)), 0., None
+            for prob, depth in mix:
+                acc += float(prob)
+                if u < acc:
+                    r_ = int(depth)
+                    break
+            r_ = int(mix[-1][1]) if r_ is None else r_
+            k = min(int(self.backprop), r_)
+            n = r_ - k
         self._mode_override = self._order_override = None
         self._step_now = int(step)
         sw = self.f.get('sand_warm')

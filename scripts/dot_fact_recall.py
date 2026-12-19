@@ -132,7 +132,7 @@ def latency(model, path, device, reps=10, batch=8192):
     return out
 
 
-def run(arm, n, exposures, seed, out_dir, device='cuda', batch=4096, wd_ref_d=None, calib_points=10):
+def run(arm, n, exposures, seed, out_dir, device='cuda', batch=4096, wd_ref_d=None, calib_points=10, save_frac=()):
     import scripts.loop_screen_study as study
     from efficient_llm.warm_order.adaptation_runtime import training_runtime
     from efficient_llm.warm_order.embedding_anchor_runtime import anchor_runtime
@@ -202,6 +202,10 @@ def run(arm, n, exposures, seed, out_dir, device='cuda', batch=4096, wd_ref_d=No
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
             opt.step()
             loss_acc += loss.detach()
+            for fr_ in save_frac:  # intermediate checkpoints (DOT_RESEARCH_IDEAS section 3: early / middle / late)
+                if step + 1 == max(int(round(float(fr_) * total)), 1):
+                    torch.save(dict(arm=arm, model=model.state_dict(), facts=n, exposures=exposures, seed=seed,
+                                    step=step + 1, frac=float(fr_)), out / f'{tag}_at{int(round(100 * float(fr_)))}.pt')
             if (step + 1) % every == 0 or step + 1 == total:
                 _, hit = answer_scores(model, path, cx, cy, 2)
                 print(json.dumps(dict(step=step + 1, epoch=round((step + 1) * batch / m_ex, 2),
@@ -233,8 +237,9 @@ def main():
     p.add_argument('--device', default='cuda', choices=('cpu', 'cuda'))
     p.add_argument('--batch', type=int, default=4096)
     p.add_argument('--wd_ref_d', type=int, default=None)
+    p.add_argument('--save_frac', type=float, nargs='*', default=[])
     a = p.parse_args()
-    res = run(a.arm, a.facts, a.exposures, a.seed, a.out, a.device, a.batch, a.wd_ref_d)
+    res = run(a.arm, a.facts, a.exposures, a.seed, a.out, a.device, a.batch, a.wd_ref_d, save_frac=tuple(a.save_frac))
     brief = {r: (v['sr']['acc'], v['rs']['acc'], v['heldout_sr2']['acc'], v['leak_sr']['acc'], v['bits_per_param'])
              for r, v in res['depths'].items()}
     print(json.dumps(dict(arm=a.arm, facts=a.facts, exposures=a.exposures, seed=a.seed, train_s=res['train_s'],
