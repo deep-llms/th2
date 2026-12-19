@@ -2671,6 +2671,15 @@ SPECS[f'{_P50}tr_m2b1_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, mea
 # depth_mix ((.5, 1), (.5, 5)) with last-pass backprop, mean depth 3 like tr_m2b1.
 SPECS[f'{_P50}tr_mix15b1_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, mean_recurrence=3, backprop=1, depth_p1=None,
                                                          depth_mix=((.5, 1), (.5, 5))))
+# L255 (user, 19 Dec: "find the optimal one-pass share or mean training depth"): depth_mix ((p, 1), (1 - p, D)) with
+# last-pass backprop at EQUAL TRAINING TIME with eqw2 (4,793 s on the B200 for 72,960 steps). Steps come from the L254
+# time fit t = 3,767 s + 702 s x mean depth (residuals under 45 s), rounded to 128. One-pass share p = 0.3 ... 0.7 at
+# D = 5, and the deep depth D = 3 / 9 at p = 0.5. mean_recurrence only sets the native evaluation depth here.
+_L255 = ((.3, 5, 54400), (.4, 5, 56832), (.5, 5, 59520), (.6, 5, 62464), (.7, 5, 65792), (.5, 3, 67584), (.5, 9, 48000))
+for _p, _d, _st in _L255:
+    SPECS[f'{_P50}sch_p{round(_p * 100)}d{_d}_eqt'] = dict(
+        _b43, steps=_st, dotrec=dict(_b43['dotrec'], **_PG, mean_recurrence=max(1, round(_p + (1 - _p) * _d)), backprop=1,
+                                     depth_p1=None, depth_mix=((_p, 1), (round(1 - _p, 2), _d))))
 # Knowledge placement pilot (docs/DOT_KNOWLEDGE_PLACEMENT_20261218.md, user 18 Dec): the DOT recipe (eqw2: (1,6,1),
 # tilted depth sampler, truncated backprop, Muon, Parcae schedule) at d192 (3 heads x 64, FFN 512, a 3,136-token fact
 # vocabulary) trained on synthetic random facts by scripts/dot_fact_recall.py (which sets the steps per run). One extra
