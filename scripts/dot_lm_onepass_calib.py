@@ -42,6 +42,7 @@ def main():
     p.add_argument('--measure', type=int, default=64)
     p.add_argument('--batch', type=int, default=4)
     p.add_argument('--device', default='cuda', choices=('cpu', 'cuda'))
+    p.add_argument('--sweep_r1', action='store_true', help='also report the one-pass NLL at every alpha of the grid')
     a = p.parse_args()
     from scripts.local_screen import load as load_rows
     from efficient_llm.warm_order.loop_screen import config_for, make_model, native_path
@@ -70,8 +71,8 @@ def main():
             kl = {al: v / npos for al, v in kl.items()}
             best = min(kl, key=kl.get)
             nll = {}
-            for al in sorted({1., best}):
-                for r in (1, 2, 4):
+            for al in (ALPHAS if a.sweep_r1 else sorted({1., best})):
+                for r in ((1, 2, 4) if al in (1., best) else (1,)):
                     tot, cnt = 0., 0
                     for i in range(0, len(mea), a.batch):
                         x = rows.batch(mea[i:i + a.batch], a.device)
