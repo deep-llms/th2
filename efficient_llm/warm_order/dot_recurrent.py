@@ -1848,6 +1848,8 @@ class DotRecurrent(EmbeddingAnchor):
             if float(torch.rand(1, generator=g)) < float(p1):
                 n, k = 0, 1
         mix = self.f.get('depth_mix')
+        if mix and (p1 or self.f.get('fixed_r') or self.f.get('full_backprop')):
+            raise ValueError('depth_mix replaces the depth sampler: no depth_p1 / fixed_r / full_backprop with it')
         if mix:  # 19 Dec (DOT_RESEARCH_IDEAS section 2): a discrete depth mixture [(prob, depth), ...] seeded by the step,
             g = torch.Generator().manual_seed(161803 + int(step))  # gradient through the last min(backprop, depth) passes
             u, acc, r_ = float(torch.rand(1, generator=g)), 0., None

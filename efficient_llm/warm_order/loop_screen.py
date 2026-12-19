@@ -2667,6 +2667,10 @@ for _tag, _extra in (('tr_m4b1_detin', dict(_TR, backprop=1, detach_in=True)),
 # Poisson-lognormal sampler with mean 3 (mean_recurrence 2), no r1 tilt, last-pass backprop; for NLL and downstream at
 # 1-32 loops beside eqw2 and tr_m4b1 of the same batch.
 SPECS[f'{_P50}tr_m2b1_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, mean_recurrence=2, backprop=1, depth_p1=None))
+# Depth-schedule LM arm (19 Dec, fact test section 7.31: half one pass / half five passes recalled ~99% at every depth):
+# depth_mix ((.5, 1), (.5, 5)) with last-pass backprop, mean depth 3 like tr_m2b1.
+SPECS[f'{_P50}tr_mix15b1_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, mean_recurrence=3, backprop=1, depth_p1=None,
+                                                         depth_mix=((.5, 1), (.5, 5))))
 # Knowledge placement pilot (docs/DOT_KNOWLEDGE_PLACEMENT_20261218.md, user 18 Dec): the DOT recipe (eqw2: (1,6,1),
 # tilted depth sampler, truncated backprop, Muon, Parcae schedule) at d192 (3 heads x 64, FFN 512, a 3,136-token fact
 # vocabulary) trained on synthetic random facts by scripts/dot_fact_recall.py (which sets the steps per run). One extra
