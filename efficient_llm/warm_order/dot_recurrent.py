@@ -1925,8 +1925,12 @@ class DotRecurrent(EmbeddingAnchor):
             if w1 and (self.train_steps[0] + self.train_steps[1]) > 1:
                 # L158 (2b): deep supervision at r = 1 - a second forward through one loop (with gradient) and the coda;
                 # loss = (1 - w) L(sampled depth) + w L(r = 1). No teacher (not distillation).
+                # L258b (user, 20 Dec: train deep while the low loops stay good, cheaply): depth_aux_rows < 1 runs the
+                # r = 1 pass on the first fraction of the rows only (about a quarter of the extra cost at 0.25)
+                fr = float(self.f.get('depth_aux_rows', 1.))
+                xs = x if fr >= 1 else x[:max(1, int(round(x.shape[0] * fr)))]
                 self.train_steps = (0, 1)
-                loss = (1 - float(w1)) * loss + float(w1) * self.token_losses(x, path).mean()
+                loss = (1 - float(w1)) * loss + float(w1) * self.token_losses(xs, path).mean()
                 for m in self._aux_mods():
                     for t in m.pop_aux():
                         loss = loss + t

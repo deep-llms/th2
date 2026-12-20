@@ -2694,7 +2694,34 @@ SPECS['huginn_p2c4c2_m4b1_lr28_eqw3'] = dict(SPECS['huginn_p2c4c2_r1_lr28_eqw3']
 # detached state entering the final pass (training and evaluation), so the final loss also trains those early uses.
 SPECS[f'{_P50}tr_m4b1_sc_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, mean_recurrence=4, depth_p1=None, backprop=1,
                                                          shortcut=dict(taps=((1, 2), (2, 5)), alpha=.1, min_depth=3)))
+# L258 (user, 20 Dec: "run the original Huginn"): Huginn (2, 4, 2) as the L197b baseline but with the published
+# depth recipe - mean recurrence 32 (Poisson-lognormal, mean 33 passes), gradients through the last 8 passes. Local A100
+# timing at batch 32: 1.272 s per step versus 0.258 s for mean recurrence 1 (x4.93; the same ratio for mean 5 predicted
+# L256's B200 time within 1%). Equal steps (64,000; about 6.6 h on the B200) and equal time with the r = 1 baseline
+# (64,000 / 4.93 -> 12,928 steps); peak memory 31.4 GB at batch 32.
+_HR1 = SPECS['huginn_p2c4c2_r1_lr28_eqw3']
+SPECS['huginn_p2c4c2_r32b8_lr28_eqs'] = dict(_HR1, full=dict(_HR1['full'], mean_recurrence=32, backprop=8))
+SPECS['huginn_p2c4c2_r32b8_lr28_eqt'] = dict(SPECS['huginn_p2c4c2_r32b8_lr28_eqs'], steps=12928)
+# L258 main arm (user, 20 Dec: "run DOT with the original Huginn depth"): DOT (1, 6, 1) eqw2 with Huginn's published depth
+# recipe - Poisson-lognormal mean recurrence 32 (mean 33 passes), gradients through the last 8 passes, no r = 1 tilt;
+# same 72,960 steps as eqw2. Local A100 at batch 16: 0.939 s per step versus 0.186 s for mean 5 (x5.05; about 10 h on
+# the B200) and about 7.5x eqw2; peak memory 26 GB at batch 16 (about 52 GB at 32).
+SPECS[f'{_P50}tr_r32b8_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, mean_recurrence=32, backprop=8, depth_p1=None))
+# L258b (user, 20 Dec: "the shortcut / multi-loss ideas are all for deep training"; L257: the shortcut did not keep the
+# low loops, the two-pass window was the cheap win): the deep recipe with the two-pass window (tr_m4b2) plus a direct
+# loss at one loop on a quarter of the rows (depth_aux_r1 0.5, depth_aux_rows 0.25) - every deep step also trains the
+# one-loop prediction. EQUAL TIME with tr_m4b2: local A100, real sampler, 40 steps: x1.138 per step -> 64,128 steps.
+SPECS[f'{_P50}tr_m4b2_ex1q_eqw2'] = dict(_b43, steps=64128, dotrec=dict(_b43['dotrec'], **_PG, mean_recurrence=4, backprop=2, depth_p1=None,
+                                                           depth_aux_r1=.5, depth_aux_rows=.25))
+# L258c (user, 20 Dec: "raise alpha and see"): the L257 shortcut with alpha 1.0 instead of 0.1 (each tapped block gets half
+# the gradient entering the final pass instead of 5%; T_in normalises the merged state)
+SPECS[f'{_P50}tr_m4b1_sc10_eqw2'] = dict(SPECS[f'{_P50}tr_m4b1_sc_eqw2'], dotrec=dict(
+    SPECS[f'{_P50}tr_m4b1_sc_eqw2']['dotrec'], shortcut=dict(SPECS[f'{_P50}tr_m4b1_sc_eqw2']['dotrec']['shortcut'], alpha=1.)))
 # Knowledge placement pilot (docs/DOT_KNOWLEDGE_PLACEMENT_20261218.md, user 18 Dec): the DOT recipe (eqw2: (1,6,1),
+# L258d (user, 20 Dec: "if truncated backprop trains longer, does it match the two-pass window at both shallow and deep
+# loops?"): tr_m4b1 given tr_m4b2's training time - B200 L253 / L257: 8,425 s vs 7,280 s per 72,960 steps (x1.157) ->
+# 84,480 steps; compared with tr_m4b2 of the same batch at every depth
+SPECS[f'{_P50}tr_m4b1_eqtb2'] = dict(SPECS[f'{_P50}tr_m4b1_eqw2'], steps=84480)
 # tilted depth sampler, truncated backprop, Muon, Parcae schedule) at d192 (3 heads x 64, FFN 512, a 3,136-token fact
 # vocabulary) trained on synthetic random facts by scripts/dot_fact_recall.py (which sets the steps per run). One extra
 # budget of 672 hidden units (387,072 weights) placed in the core (6 x 112), the prelude, the coda, or split over the
