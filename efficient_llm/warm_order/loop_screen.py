@@ -2680,6 +2680,13 @@ for _p, _d, _st in _L255:
     SPECS[f'{_P50}sch_p{round(_p * 100)}d{_d}_eqt'] = dict(
         _b43, steps=_st, dotrec=dict(_b43['dotrec'], **_PG, mean_recurrence=max(1, round(_p + (1 - _p) * _d)), backprop=1,
                                      depth_p1=None, depth_mix=((_p, 1), (round(1 - _p, 2), _d))))
+# L256 (user, 20 Dec: "a looped model whose extra loops do not help is pointless"): every DOT variant stops improving
+# after about 4 loops, even trained at 9 loops (L255 p50d9) or with full backprop (L253 tr_m4full). Does Huginn's design
+# keep improving past 4 loops under the SAME depth sampler (Poisson-lognormal, mean 5) and the same last-pass backprop?
+# Huginn (2, 4, 2) exactly as the L197b equal-time baseline (64,000 steps, its blocks, adapter, random s0, ELLISAdam,
+# trapezoid, LR x2.8), only mean_recurrence 1 -> 4; compared with tr_m4b1 of the same batch on the 4 -> 16 loop gain.
+SPECS['huginn_p2c4c2_m4b1_lr28_eqw3'] = dict(SPECS['huginn_p2c4c2_r1_lr28_eqw3'],
+                                             full=dict(SPECS['huginn_p2c4c2_r1_lr28_eqw3']['full'], mean_recurrence=4, backprop=1))
 # Knowledge placement pilot (docs/DOT_KNOWLEDGE_PLACEMENT_20261218.md, user 18 Dec): the DOT recipe (eqw2: (1,6,1),
 # tilted depth sampler, truncated backprop, Muon, Parcae schedule) at d192 (3 heads x 64, FFN 512, a 3,136-token fact
 # vocabulary) trained on synthetic random facts by scripts/dot_fact_recall.py (which sets the steps per run). One extra
