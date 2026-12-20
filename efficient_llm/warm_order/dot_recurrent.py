@@ -1616,9 +1616,31 @@ class DotRecurrent(EmbeddingAnchor):
               else (lambda i: {}))  # L145 / L155 / L164: loop index
         fbk, fb = bool(self.f.get('feedback')), None
         traj = [] if getattr(self, 'traj_wq', None) is not None else None  # L226: every recurrence's state
+        # L257 (docs/DOT_DIRECT_SHORTCUTS_20261220.md, variant A; user, 20 Dec: train deep like Huginn while the early
+        # passes stay good): at total depth R >= min_depth, the outputs of selected (pass, core block) applications are
+        # kept with their own graph and alpha * their mean is added to the detached state entering pass R (training and
+        # evaluation alike), so the final loss reaches those early block uses directly. R < min_depth: ordinary DOT
+        sc, R = self.f.get('shortcut'), n + k
+        sc_on = bool(sc) and R >= int(sc['min_depth'])
+        self._taps, self._tap_grad = [], self.training and torch.is_grad_enabled()
+
+        def _merge(s_):
+            if not sc_on:
+                return s_
+            if len(self._taps) != len(sc['taps']) or any(t >= int(sc['min_depth']) for t, _ in sc['taps']):
+                raise RuntimeError('shortcut: every tap must come from a pass before the final one (plain core only)')
+            tap = torch.stack(self._taps).mean(0)
+            self._taps = []  # the merged state's graph keeps them; free the list
+            return s_.detach() + float(sc['alpha']) * tap.to(s_.dtype)
+
         with torch.no_grad(), amp:
             for i in range(n):
+                if sc_on and i + 1 == R:  # evaluation: the final pass is the last no-grad pass
+                    with torch.enable_grad() if self._tap_grad else nullcontext():
+                        s = _merge(s)
+                self._tap_at = ({b - 1 for t, b in sc['taps'] if t == i + 1} or None) if sc_on else None
                 s = self._recur(s, e, pos, segments, a, *self._depth(i + 1), **lk(i + 1), **({'fb': fb} if fbk else {}))
+                self._tap_at = None
                 if traj is not None:
                     traj.append(s)
                 if fbk and i + 1 < n + k:  # L187: the draft readout of this recurrence (no gradient)
@@ -1627,6 +1649,8 @@ class DotRecurrent(EmbeddingAnchor):
         # each recurrence so activations fit (same values and gradients, one extra forward per recurrence)
         ckpt = self.f.get('full_backprop') and self.training and torch.is_grad_enabled() and self._checkpoint(k)
         for j in range(k):
+            if sc_on and n + j + 1 == R:  # L257: training - merge the kept outputs into the input of the final pass
+                s = _merge(s)
             dsig = self._depth(n + j + 1)  # L96: the depth signal is an explicit argument (checkpoint recomputes)
             s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
                  else self._recur(s, e, pos, segments, a, *dsig, **lk(n + j + 1), **({'fb': fb} if fbk else {})))
@@ -3035,12 +3059,21 @@ class DotPair(DotRecurrent):
             core_blocks = tuple(core_blocks[j] for j in keep)
             banks = None if banks is None else [banks[j] for j in keep]
             aws = None if aws is None else [aws[j] for j in keep]
+        tap_at = getattr(self, '_tap_at', None)  # L257: core blocks of this pass whose outputs feed the final pass
         for i, block in enumerate(core_blocks):
             if i in mids:
                 j = mids[i]
                 h = self._mids()[j](h, e, anchor=None if a is None else a[len(self.translators) + j])
             bk = None if banks is None else banks[i]
             aw_ = None if aws is None else aws[i]
+            if tap_at and i in tap_at:
+                # L257 (docs/DOT_DIRECT_SHORTCUTS_20261220.md, variant A): this one block application keeps its own
+                # graph (input detached) even inside the no-grad passes; the ordinary state continues detached
+                with torch.enable_grad() if self._tap_grad else nullcontext():
+                    y = block(h.detach(), pos, segments)
+                self._taps.append(y)
+                h = y.detach()
+                continue
             h = (block(h, pos, segments) if mode == 'pre' and not swap and not (udrop or ffn_frac < 1) and bk is None
                  and aw_ is None
                  else self._core_step(block, h, pos, segments, mode, swap, udrop, ffn_frac, bk, aw_))

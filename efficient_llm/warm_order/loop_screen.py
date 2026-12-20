@@ -2687,6 +2687,13 @@ for _p, _d, _st in _L255:
 # trapezoid, LR x2.8), only mean_recurrence 1 -> 4; compared with tr_m4b1 of the same batch on the 4 -> 16 loop gain.
 SPECS['huginn_p2c4c2_m4b1_lr28_eqw3'] = dict(SPECS['huginn_p2c4c2_r1_lr28_eqw3'],
                                              full=dict(SPECS['huginn_p2c4c2_r1_lr28_eqw3']['full'], mean_recurrence=4, backprop=1))
+
+# L257 (docs/DOT_DIRECT_SHORTCUTS_20261220.md variant A; user, 20 Dec: "train deep like Huginn while the low loops stay
+# good"): tr_m4b1 (Poisson-lognormal depth, mean 5, last-pass backprop) plus direct shortcuts - at total depth >= 3 the
+# outputs of core block 2 in pass 1 and core block 5 in pass 2 keep their own graph and 0.1 x their mean is added to the
+# detached state entering the final pass (training and evaluation), so the final loss also trains those early uses.
+SPECS[f'{_P50}tr_m4b1_sc_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, mean_recurrence=4, depth_p1=None, backprop=1,
+                                                         shortcut=dict(taps=((1, 2), (2, 5)), alpha=.1, min_depth=3)))
 # Knowledge placement pilot (docs/DOT_KNOWLEDGE_PLACEMENT_20261218.md, user 18 Dec): the DOT recipe (eqw2: (1,6,1),
 # tilted depth sampler, truncated backprop, Muon, Parcae schedule) at d192 (3 heads x 64, FFN 512, a 3,136-token fact
 # vocabulary) trained on synthetic random facts by scripts/dot_fact_recall.py (which sets the steps per run). One extra
