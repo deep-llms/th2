@@ -1,47 +1,41 @@
-#1 +45+a
-#th2-wbpa-dot-l258-health-20261220-a17
-set -uo pipefail
-printf 'READ_ONLY_WBPA_BATCH_HEALTH_OR_WRAPUP (never signals a process)\n'
+#1 +300+a
+#th2-wbpa-dot-l260-launch-20261221-a01
+set -euo pipefail
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
 date -u
-out=/mnt/local/_outputs/deep-llms_th2/dot_wbpa_l258_20261220
+hostname
+insp=/mnt/local/_outputs/deep-llms_th2/dot_inspect_20261217_wbpa
+prep=/mnt/local/_outputs/deep-llms_th2/dot_rebuild_prep_20261217_wbpa_a01
+out=/mnt/local/_outputs/deep-llms_th2/dot_wbpa_l260_20261221
+src=$out/src
 base=$out/run
+data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-cat "$base/jobs.json" 2>&1 | head -40
-for d in "$base"/s*/*; do
-  case "$d" in *qualification-*) continue;; esac
-  printf '%s ' "${d#$base/}"
-  python3 -c "import json,sys;p=json.load(open(sys.argv[1]));print('step',p.get('step'),'/',p.get('total'),'tok/s',round(p.get('tokens_per_s',0)))" "$d/progress.json" 2>/dev/null || printf 'no progress\n'
-  tail -n 1 "$d/calibration.jsonl" 2>/dev/null | cut -c1-100
-  tail -n 1 "$d/calibration.jsonl" 2>/dev/null | python3 -c "import json,sys
-try:
-  r=json.loads(sys.stdin.read()).get('router') or {}
-except Exception:
-  r={}
-for t,v in r.items():
-  l=v.get('load') or [0]
-  print('  ROUTER',t,'load %.3f/%.3f'%(min(l),max(l)),'ent',v.get('entropy'),'empty_steps',v.get('empty_steps'),'/',v.get('steps'),'min_share',v.get('min_share'))" 2>/dev/null
-  test -f "$d/summary.json" && python3 -c "import json,sys;v=json.load(open(sys.argv[1]))['nll'];j=json.load(open(sys.argv[1]));print('  SUMMARY', ' '.join(f'{k}:{v[k]:.4f}' for k in ('native','r1','r2','r4','r8','r16','r32') if k in v), ' '.join(f'{k}:{x:.4f}' for k,x in sorted(v.items()) if '_' in k and isinstance(x,(int,float))), 'train_s', round(j.get('train_seconds',0)))" "$d/summary.json"
-done
-grep -l -E "Traceback|Error" "$base"/logs/*.log 2>/dev/null || printf 'no errors in job logs\n'
-grep -E "START fit|END fit" "$out/supervisor.log" | tail -n 30 | cut -c1-200
-tail -n 4 "$out/supervisor.log" | cut -c1-200
-for f in failure.json handoff-failure.json; do test -e "$base/$f" && { printf '%s: ' "$f"; cat "$base/$f"; }; done
-if test -f "$base/terminal.json"; then
-  printf 'TERMINAL '; cat "$base/terminal.json" | head -c 600; printf '\n'
-  if python3 -c "import json,sys;t=json.load(open(sys.argv[1]));sys.exit(0 if t.get('native_restored') else 1)" "$base/terminal.json"; then
-    test -e "$out/inspection-a01.json" || "$PY" scripts/node_gpu_inspect.py "$out/inspection-a01.json"
-    sha256sum "$out/inspection-a01.json"
-    test -e "$out/wbpa_l258_results.tar.gz" || "$PY" scripts/node_bundle_results.py --base "$base" --out "$out/wbpa_l258_results"
-    ls -la "$out"/wbpa_l258_results.* && sha256sum "$out/wbpa_l258_results.tar.gz"
-  else
-    printf 'NATIVE_NOT_RESTORED: no inspection, no next batch\n'
-  fi
-fi
-tmux ls 2>&1
-ls -la /mnt/local/_gpu_guard/ | tail -n +2
+receipt=/mnt/local/_outputs/deep-llms_th2/dot_wbpa_l258_20261220/inspection-a01.json
+rsha=995a036c652e714eeb6bc9eb974d746b983489dd35945aac923f21d5335a2e85
+if [ -e "$out" ]; then echo BATCH_ALREADY_LAUNCHED; cat "$base/jobs.json" 2>/dev/null || true; exit 0; fi
+grep -q "REBUILD_EXIT 0" "$prep/exit.txt"
+test -s "$data/downstream/requests.json" && test -d "$data/norm/local_rows_e2x"
+echo "$rsha  $receipt" | sha256sum -c -
+test -x "$PY"
+command -v tmux >/dev/null
+mkdir -p "$src/docs/results/local_rows_20261126"
+cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
+cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
+(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
+wc -l "$out/src.sha256"
+# L244 math suite (user, 16 Dec): the pinned requests travel gzipped with the code; verify before use
+gunzip -c "$src/resources/downstream_math_20261216/requests_math.json.gz" > "$out/requests_math.json"
+echo "31531ca345d7e144bbab935edb79f63991b11e1438394b5ff3fc658fd741310b  $out/requests_math.json" | sha256sum -c -
+jobs="4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_r32b8_p1q50_eqt 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_r32b8_p1q25_eqt 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_r32b8_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_r32b8_p1q50_eqt 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_r32b8_p1q25_eqt 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_r32b8_eqw2 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_eqw2"
+cmd="DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 $PY -u scripts/node_dot_queue.py --base $base --rows $data/norm/local_rows_e2x --requests $data/downstream/requests.json --inspection $receipt --inspection-sha256 $rsha --downstream-r1 --downstream-depths 1 2 4 8 16 32 --downstream-meta $src/resources/downstream_math_20261216/downstream_3task_meta.npz --math-requests $out/requests_math.json --math-meta $src/resources/downstream_math_20261216/requests_math_meta.npz --math-depths 1 2 4 8 --jobs $jobs > $out/supervisor.log 2>&1"
+tmux new-session -d -s dotl260_20261221 -c "$src" "$cmd"
+tmux set-option -w -t dotl260_20261221 remain-on-exit on
+echo LAUNCHED_TMUX dotl260_20261221
+sleep 200
+tmux ls 2>/dev/null || true
+tail -n 30 "$out/supervisor.log" | cut -c1-300
+cat "$base/jobs.json" 2>/dev/null | head -c 1500 || echo NO_JOBS_YET
+ls -la /mnt/local/_gpu_guard/
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu,power.draw --format=csv,noheader
 nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader
-sha256sum /tmp/llm_pretrain_burn.py /mnt/local/_gpu_guard/gpu_guard.sh /mnt/local/_gpu_guard/polite_burn.py 2>&1
-ps -eo pid,ppid,lstart,args | grep -E "burn|guard" | grep -v grep | cut -c1-160
-uptime
-

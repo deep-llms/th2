@@ -1582,6 +1582,9 @@ class DotRecurrent(EmbeddingAnchor):
     def hidden(self, x, path=None, *, skip=None, segments=None, **kwargs):
         if skip is not None:
             raise ValueError('skip is not defined for the recurrent DOT')
+        fuse = bool(getattr(self, '_fuse_r1', False)) and self.training and torch.is_grad_enabled()
+        if fuse:  # L258e: the caller passes cat([x, x]); the prelude and loops run once on x, the readout on both states
+            x = x[:x.shape[0] // 2]
         pos = torch.arange(x.shape[1], device=x.device).expand_as(x)
         e = self.blocks[0](self.embed(x) * math.sqrt(self.c.d), pos, segments)
         for block in getattr(self, 'prelude_extra', ()):  # L98: a 2-layer prelude (Huginn's (2, 4, 2))
@@ -1633,6 +1636,42 @@ class DotRecurrent(EmbeddingAnchor):
             self._taps = []  # the merged state's graph keeps them; free the list
             return s_.detach() + float(sc['alpha']) * tap.to(s_.dtype)
 
+        if fuse:
+            # L258e (user, 21 Dec: run once and reuse it - a one-loop branch from the same forward): loop 1 runs once with
+            # gradient; its state is read out (the one-loop prediction) and the deep path continues from it - attached when
+            # loop 1 lies inside the backprop window (n == 0), else detached as in the ordinary truncated forward. One readout
+            # on both states stacked on the batch axis. Values and gradients equal two separate forwards (tests/test_dot_l258e).
+            if (traj is not None or fbk or sc or self.f.get('full_backprop') or lk(1) or self._depth(1) or segments is not None
+                    or self.f.get('s0') == 'zero' or getattr(self, 'anc_cfg', None) is not None or n + k < 2 or k < 1):
+                raise ValueError('aux_r1_fused supports the plain recipe at depth >= 2 only')
+            s1 = self._recur(s, e, pos, segments, a)
+            sR = s1 if n == 0 else s1.detach()
+            with torch.no_grad(), amp:
+                for i in range(max(n - 1, 0)):
+                    sR = self._recur(sR, e, pos, segments, a)
+            for j in range(k - 1 if n == 0 else k):
+                sR = self._recur(sR, e, pos, segments, a)
+            a2 = None if a is None else tuple(None if t is None else torch.cat([t, t], 0) for t in a)
+            self._exit_r = int(n + k)
+            return self._out(torch.cat([s1, sR], 0), torch.cat([e, e], 0), torch.cat([pos, pos], 0), segments, a2)
+        pk = getattr(self, '_pack_rows', None)
+        if pk and self.training and torch.is_grad_enabled():
+            # L259 (docs/DOT_TRAINING_AT_TWO_DEPTHS_20261220.md, idea 1): rows [:pk] train at depth 1 and rows [pk:] at
+            # depth n + k in one forward. Group B alone runs its first n passes without gradient and its next k - 1 with
+            # gradient; the final pass (T_in, core) and the readout run once on all rows (A enters it with s = e).
+            if (traj is not None or fbk or sc or self.f.get('full_backprop') or lk(1) or self._depth(1) or segments is not None
+                    or self.f.get('s0') == 'zero' or getattr(self, 'anc_cfg', None) is not None or k < 1):
+                raise ValueError('pack_r1 supports the plain recipe only')
+            eB, pB, sB = e[pk:], pos[pk:], s[pk:]
+            aB = None if a is None else tuple(None if t is None else t[pk:] for t in a)
+            with torch.no_grad(), amp:
+                for i in range(n):
+                    sB = self._recur(sB, eB, pB, segments, aB)
+            for j in range(k - 1):
+                sB = self._recur(sB, eB, pB, segments, aB)
+            s = self._recur(torch.cat([s[:pk], sB], 0), e, pos, segments, a)
+            self._exit_r = int(n + k)
+            return self._out(s, e, pos, segments, a)
         with torch.no_grad(), amp:
             for i in range(n):
                 if sc_on and i + 1 == R:  # evaluation: the final pass is the last no-grad pass
@@ -1916,7 +1955,36 @@ class DotRecurrent(EmbeddingAnchor):
             self.train_steps = (0, self.mean_recurrence)
         self._last_r = int((self.train_steps or (n, k))[0] + (self.train_steps or (n, k))[1])  # L243 log_pgrad
         try:
-            loss = self.token_losses(x, path).mean()
+            fw = self.f.get('aux_r1_fused')
+            if fw and sum(self.train_steps) > 1 and not self.f.get('full_backprop'):
+                # L258e: the one-loop loss from the same forward on every row: (1 - w) L(sampled depth) + w L(1)
+                self._fuse_r1 = True
+                try:
+                    tl = self.token_losses(torch.cat([x, x], 0), path)
+                finally:
+                    self._fuse_r1 = False
+                b_ = x.shape[0]
+                loss = (1 - float(fw)) * tl[b_:].mean() + float(fw) * tl[:b_].mean()
+                for m in self._aux_mods():
+                    for t in m.pop_aux():
+                        loss = loss + t
+                return loss
+            pr = self.f.get('pack_r1')
+            if pr and self.f.get('depth_aux_r1'):
+                raise ValueError('pack_r1 and depth_aux_r1 are alternatives')
+            if pr and sum(self.train_steps) > 1:
+                # L259: half the weight on depth 1 for the first fraction of the rows, half on the sampled depth for the rest
+                n_a = max(1, int(round(x.shape[0] * float(pr))))
+                self._pack_rows = n_a
+                try:
+                    tl = self.token_losses(x, path)
+                finally:
+                    self._pack_rows = None
+                # pack_w 'rows' (21 Dec diagnosis): every row weighs the same (the 0.5 / 0.5 split lets the noisy gradient of
+                # the few one-loop rows dominate under clipping and Muon); default: half the weight on each group
+                loss = tl.mean() if self.f.get('pack_w') == 'rows' else .5 * tl[:n_a].mean() + .5 * tl[n_a:].mean()
+            else:
+                loss = self.token_losses(x, path).mean()
             # L145: router load balancing (gradient recurrences only); L231: the sparse MoE-T routers too
             for m in self._aux_mods():
                 for t in m.pop_aux():

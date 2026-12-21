@@ -2707,6 +2707,13 @@ SPECS['huginn_p2c4c2_r32b8_lr28_eqt'] = dict(SPECS['huginn_p2c4c2_r32b8_lr28_eqs
 # same 72,960 steps as eqw2. Local A100 at batch 16: 0.939 s per step versus 0.186 s for mean 5 (x5.05; about 10 h on
 # the B200) and about 7.5x eqw2; peak memory 26 GB at batch 16 (about 52 GB at 32).
 SPECS[f'{_P50}tr_r32b8_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, mean_recurrence=32, backprop=8, depth_p1=None))
+# L260 candidate (prepared 21 Dec; launched only if L258 shows DOT at Huginn depth improving past 4 loops): the same
+# Huginn-depth recipe with DOT's one-loop step tilt (21 Dec local diagnosis: at equal time 25% one-loop steps beat plain
+# deep training at every depth). Equal time with tr_r32b8 from local A100 step times by depth (batch 16: 0.124 s at
+# depth 1, 0.930 s mean for the depth-33 sampler): x0.783 -> 93,184 steps at p1 0.25; x0.567 -> 128,768 at p1 0.5.
+for _p, _st in ((.25, 93184), (.5, 128768)):
+    SPECS[f'{_P50}tr_r32b8_p1q{round(_p * 100)}_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=_st, dotrec=dict(
+        SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], depth_p1=_p))
 # L258b (user, 20 Dec: "the shortcut / multi-loss ideas are all for deep training"; L257: the shortcut did not keep the
 # low loops, the two-pass window was the cheap win): the deep recipe with the two-pass window (tr_m4b2) plus a direct
 # loss at one loop on a quarter of the rows (depth_aux_r1 0.5, depth_aux_rows 0.25) - every deep step also trains the
@@ -2722,6 +2729,37 @@ SPECS[f'{_P50}tr_m4b1_sc10_eqw2'] = dict(SPECS[f'{_P50}tr_m4b1_sc_eqw2'], dotrec
 # loops?"): tr_m4b1 given tr_m4b2's training time - B200 L253 / L257: 8,425 s vs 7,280 s per 72,960 steps (x1.157) ->
 # 84,480 steps; compared with tr_m4b2 of the same batch at every depth
 SPECS[f'{_P50}tr_m4b1_eqtb2'] = dict(SPECS[f'{_P50}tr_m4b1_eqw2'], steps=84480)
+# L259 (docs/DOT_TRAINING_AT_TWO_DEPTHS_20261220.md idea 1; user, 21 Dec): the same objective as L258b (half the weight on
+# depth 1, half on the sampled depth) by splitting each deep step's batch - 8 of 32 rows at depth 1, 24 at the sampled
+# depth, one shared final pass - instead of re-running 8 rows. Steps (equal time with tr_m4b2) set after the GPU timing.
+SPECS[f'{_P50}tr_m4b2_pk_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, mean_recurrence=4, backprop=2, depth_p1=None,
+                                                         pack_r1=.25))
+SPECS[f'{_P50}tr_m4b2_pk_eqw2']['steps'] = 80512  # equal time with tr_m4b2: local A100, batch 32, 40 steps: x0.907
+# L258b diagnosis (21 Dec, local A100 only): the quarter-row one-loop loss ran worse than plain deep training all along.
+# Same 4,096-step schedule for four arms: plain, quarter-row loss (L258b), full-row loss (L158 2b style), packed split.
+for _tag, _src, _extra in (('b2', 'tr_m4b2', {}), ('ex1q', 'tr_m4b2_ex1q', {}),
+                           ('ex1f', 'tr_m4b2_ex1q', dict(depth_aux_rows=1.)), ('pk', 'tr_m4b2_pk', {})):
+    SPECS[f'{_P50}diag258_{_tag}_s4k'] = dict(SPECS[f'{_P50}{_src}_eqw2'], steps=4096,
+                                             dotrec=dict(SPECS[f'{_P50}{_src}_eqw2']['dotrec'], **_extra))
+# L258b diagnosis, round 2 (21 Dec): the 8-row one-loop gradient is twice the 32-row one (mostly noise) and dominates the
+# update at weight 0.5. Equal LOCAL training time with diag258_b2 (1,664 s for 4,096 steps): full-row loss (2,444 s ->
+# 2,784 steps), 8 rows at weight 0.2 (about 1,862 s -> 3,660 steps), packed split with equal per-row weight (1,500 s ->
+# 4,544 steps).
+SPECS[f'{_P50}diag258_ex1f_eqt'] = dict(SPECS[f'{_P50}diag258_ex1f_s4k'], steps=2784)
+SPECS[f'{_P50}diag258_ex1qw2_eqt'] = dict(SPECS[f'{_P50}diag258_ex1q_s4k'], steps=3660,
+                                         dotrec=dict(SPECS[f'{_P50}diag258_ex1q_s4k']['dotrec'], depth_aux_r1=.2))
+SPECS[f'{_P50}diag258_pkrows_eqt'] = dict(SPECS[f'{_P50}diag258_pk_s4k'], steps=4544,
+                                         dotrec=dict(SPECS[f'{_P50}diag258_pk_s4k']['dotrec'], pack_w='rows'))
+# the step-level control: 25% of the steps at depth 1 (the r = 1 tilt) on the same deep recipe, equal local time
+# (0.25 x 0.2 s + 0.75 x 0.405 s per step -> x0.873 -> 4,690 steps; checked against train_seconds)
+SPECS[f'{_P50}diag258_t25_eqt'] = dict(SPECS[f'{_P50}diag258_b2_s4k'], steps=4690,
+                                      dotrec=dict(SPECS[f'{_P50}diag258_b2_s4k']['dotrec'], depth_p1=.25))
+# L258e (user, 21 Dec: "run once and reuse the result for a low-loop branch"; L258b rerun done right): the one-loop loss on
+# EVERY row from the same forward (loop 1 once, one stacked readout), weight 0.5, on the two-pass deep recipe
+SPECS[f'{_P50}tr_m4b2_fx1_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, mean_recurrence=4, backprop=2, depth_p1=None,
+                                                          aux_r1_fused=.5))
+SPECS[f'{_P50}diag258_fx1_s4k'] = dict(SPECS[f'{_P50}tr_m4b2_fx1_eqw2'], steps=4096)
+SPECS[f'{_P50}diag258_fx1_eqt'] = dict(SPECS[f'{_P50}tr_m4b2_fx1_eqw2'], steps=2984)  # x1.373 per step (A100, batch 32) -> equal time with diag258_b2_s4k
 # tilted depth sampler, truncated backprop, Muon, Parcae schedule) at d192 (3 heads x 64, FFN 512, a 3,136-token fact
 # vocabulary) trained on synthetic random facts by scripts/dot_fact_recall.py (which sets the steps per run). One extra
 # budget of 672 hidden units (387,072 weights) placed in the core (6 x 112), the prelude, the coda, or split over the
