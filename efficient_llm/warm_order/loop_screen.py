@@ -2719,6 +2719,13 @@ for _p, _st in ((.25, 93184), (.5, 128768)):
 # step; 50%: 128,768 in 37,030 s -> 0.0851 s per one-loop step): 0.75 x 0.0851 + 0.25 x 0.490 = 0.1863 s -> 191,872 steps.
 SPECS[f'{_P50}tr_r32b8_p1q75_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=191872, dotrec=dict(
     SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], depth_p1=.75))
+# L264 (22 Dec, prior check: ELR 2610.12582 and Dory 2611.03998 mix loop counts within each update, with forced
+# one-loop replicas): the within-update form at the same 50% one-loop share as tr_r32b8_p1q50_eqt - every step, half
+# the rows at depth 1 and half at the sampled Huginn depth (L259 pack, rows weighted equally). Local A100, batch 16,
+# depth 33, backprop 8: 0.369 s vs 0.6165 s for plain (x0.5985); scaled by L260's B200 / A100 gap for the step-level
+# 50% tilt (0.5869 / 0.5666) -> x0.620 -> 117,632 steps for equal time with plain tr_r32b8 (72,960).
+SPECS[f'{_P50}tr_r32b8_pk50_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=117632, dotrec=dict(
+    SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], pack_r1=.5, pack_w='rows'))
 # L261 (user, 21 Dec: "the one-sequence-two-depths idea was only tried at mean 5 - may help more at r32?"): the fused
 # one-loop branch (aux_r1_fused 0.5, every row, one forward) on the Huginn-depth recipe. At depth 33 its extra cost is
 # +9.2% per step (A100, batch 16: 1.017 vs 0.931 s) instead of +37% at mean 5 -> equal time with tr_r32b8: 66,816 steps.
