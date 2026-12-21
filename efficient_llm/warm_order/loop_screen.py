@@ -2752,6 +2752,13 @@ SPECS[f'{_P50}s1x_r32_notout'] = dict(_R32, steps=18240, dotrec=dict(_R32['dotre
 # state in every deep step). A100 0.970 s vs 0.9325 s per step (+4.0%) -> 17,536 steps for equal time with s1x_r32.
 SPECS[f'{_P50}s1x_r32_sct'] = dict(_R32, steps=17536, dotrec=dict(_R32['dotrec'],
                                                                   tout_tap=dict(alpha=1., min_depth=2, grad=True)))
+# L262c (user, 21 Dec: "or every loop adds a weighted mix of the earlier loops' outputs before T_in; or the last loop
+# attends to the hidden states of the first loops"): (traj) L226's trajectory readout - every token and head group attends
+# over (anchor, s_1, ..., s_R) at T_out, so the readout reads the early loops' states with learned weights (at r = 1 it
+# is the base T_out exactly); (s1e) g x the loop-1 state added before every later loop's T_in, g a learned scalar
+# (zero-init), loop 1 with its own graph. A100 batch 16 depth 33: 0.974 / 0.977 s vs 0.935 s (+4.3-4.6%) -> 17,472 steps.
+SPECS[f'{_P50}s1x_r32_traj'] = dict(_R32, steps=17472, dotrec=dict(_R32['dotrec'], traj_out=True))
+SPECS[f'{_P50}s1x_r32_s1e'] = dict(_R32, steps=17472, dotrec=dict(_R32['dotrec'], s1_every=True))
 # L258b (user, 20 Dec: "the shortcut / multi-loss ideas are all for deep training"; L257: the shortcut did not keep the
 # low loops, the two-pass window was the cheap win): the deep recipe with the two-pass window (tr_m4b2) plus a direct
 # loss at one loop on a quarter of the rows (depth_aux_r1 0.5, depth_aux_rows 0.25) - every deep step also trains the

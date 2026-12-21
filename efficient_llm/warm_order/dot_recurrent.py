@@ -1644,11 +1644,16 @@ class DotRecurrent(EmbeddingAnchor):
         # alpha x the loop-1 state to the state T_out reads, at every exit depth >= min_depth (training and evaluation),
         # so T_out and the coda see a one-loop state in every deep step; with grad, loop 1 keeps its own graph (the
         # gradient reaches it only through this added branch), the main path is unchanged
-        tt, self._tt = self.f.get('tout_tap'), None
-        tt_grad = tt is not None and bool(tt.get('grad', True)) and self.training and torch.is_grad_enabled()
-        if tt is not None and (fuse or sc or traj is not None or fbk or self.f.get('full_backprop') or getattr(self, '_pack_rows', None)
-                               or getattr(self, 'tout_lens', None) is not None or not self.final_t):
-            raise ValueError('tout_tap supports the plain recipe with T_out only')
+        # L262c (user, 21 Dec: "or add it before T_in at every loop - weighted"): s1_every adds g x the loop-1 state to the
+        # state entering every later loop (before its T_in), g a learned scalar (zero-init: the start equals DOT); the
+        # loop-1 state keeps its own graph as for tout_tap
+        tt, se, self._tt = self.f.get('tout_tap'), bool(self.f.get('s1_every')), None
+        cap = tt is not None or se
+        tt_grad = cap and bool((tt or {}).get('grad', True)) and self.training and torch.is_grad_enabled()
+        if cap and (fuse or sc or traj is not None or fbk or self.f.get('full_backprop') or getattr(self, '_pack_rows', None)
+                    or getattr(self, 'tout_lens', None) is not None or not self.final_t):
+            raise ValueError('tout_tap / s1_every support the plain recipe with T_out only')
+        g1 = self.s1_every_g if se else None
         if fuse:
             # L258e (user, 21 Dec: run once and reuse it - a one-loop branch from the same forward): loop 1 runs once with
             # gradient; its state is read out (the one-loop prediction) and the deep path continues from it - attached when
@@ -1691,13 +1696,15 @@ class DotRecurrent(EmbeddingAnchor):
                     with torch.enable_grad() if self._tap_grad else nullcontext():
                         s = _merge(s)
                 self._tap_at = ({b - 1 for t, b in sc['taps'] if t == i + 1} or None) if sc_on else None
-                if tt is not None and i == 0 and tt_grad:  # L262b: loop 1 keeps its own graph for the T_out tap
+                if g1 is not None and i >= 1:  # L262c (no gradient here: these loops lie before the window)
+                    s = s + g1.to(s.dtype) * self._tt.to(s.dtype)
+                if cap and i == 0 and tt_grad:  # L262b: loop 1 keeps its own graph for the T_out tap
                     with torch.enable_grad():
                         y = self._recur(s, e, pos, segments, a, *self._depth(1), **lk(1))
                     self._tt, s = y, y.detach()
                 else:
                     s = self._recur(s, e, pos, segments, a, *self._depth(i + 1), **lk(i + 1), **({'fb': fb} if fbk else {}))
-                    if tt is not None and i == 0:
+                    if cap and i == 0:
                         self._tt = s
                 self._tap_at = None
                 if traj is not None:
@@ -1711,6 +1718,8 @@ class DotRecurrent(EmbeddingAnchor):
             if sc_on and n + j + 1 == R:  # L257: training - merge the kept outputs into the input of the final pass
                 s = _merge(s)
             dsig = self._depth(n + j + 1)  # L96: the depth signal is an explicit argument (checkpoint recomputes)
+            if g1 is not None and n + j >= 1:  # L262c: + g x the loop-1 state before every later loop
+                s = s + g1.to(s.dtype) * self._tt.to(s.dtype)
             # L262: a tapped pass may lie inside the backprop window (R <= window); its taps are then collected here
             self._tap_at = ({b - 1 for t, b in sc['taps'] if t == n + j + 1} or None) if sc_on else None
             if self._tap_at and ckpt:
@@ -1718,7 +1727,7 @@ class DotRecurrent(EmbeddingAnchor):
             s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
                  else self._recur(s, e, pos, segments, a, *dsig, **lk(n + j + 1), **({'fb': fb} if fbk else {})))
             self._tap_at = None
-            if tt is not None and n + j == 0:  # L262b: loop 1 inside the backprop window - its state, graph shared
+            if cap and n + j == 0:  # L262b: loop 1 inside the backprop window - its state, graph shared
                 self._tt = s
             if traj is not None:
                 traj.append(s)
@@ -1739,7 +1748,7 @@ class DotRecurrent(EmbeddingAnchor):
         tt = getattr(self, '_tt', None)
         if tt is not None:  # L262b: + alpha x the loop-1 state, at exit depth >= min_depth
             self._tt = None
-            if r >= int(self.f['tout_tap'].get('min_depth', 2)):
+            if self.f.get('tout_tap') and r >= int(self.f['tout_tap'].get('min_depth', 2)):
                 s = s + float(self.f['tout_tap']['alpha']) * tt.to(s.dtype)
         traj = getattr(self, '_traj_states', None)
         if traj:  # L226: trajectory readout at T_out
@@ -2753,6 +2762,7 @@ class DotPair(DotRecurrent):
         # the layers"): coda input = T_out(s, e) + g * T_in(s_(R-1), e) of the final pass, g per channel, zero-initialised
         # (so the start equals DOT); the plain readout only
         self.tin_coda_g = nn.Parameter(torch.zeros(self.c.d)) if f.get('tin_coda') else None
+        self.s1_every_g = nn.Parameter(torch.zeros(())) if f.get('s1_every') else None  # L262c: zero-init scalar
         if self.tin_coda_g is not None and (f.get('traj_out') or f.get('tout_lens') or not self.coda):
             raise ValueError('tin_coda: plain readout with a coda only')
         # L249 (docs/DOT_PARCAE_CITERS_NOVELTY_20261217.md; user, 17 Dec: "are we still unique?"): the closest prior exit

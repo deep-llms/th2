@@ -143,6 +143,32 @@ class TestL262(unittest.TestCase):
             sc.eval_mode = dict(steps=3)
             sc.token_losses(self.x, p3)
 
+    def test_s1_every_starts_as_dot(self):
+        base, path = build('s1x_r32')
+        se, path2 = build('s1x_r32_s1e')
+        self.assertEqual({n for n, _ in se.named_parameters()} - {n for n, _ in base.named_parameters()}, {'s1_every_g'})
+        se.load_state_dict(base.state_dict(), strict=False)
+        base.eval()
+        se.eval()
+        with torch.no_grad():
+            for r in (1, 3):
+                base.eval_mode = se.eval_mode = dict(steps=r)
+                self.assertTrue(torch.allclose(base.token_losses(self.x, path), se.token_losses(self.x, path2), atol=1e-6))
+            se.s1_every_g.fill_(0.5)
+            base.eval_mode = se.eval_mode = dict(steps=1)
+            self.assertTrue(torch.allclose(base.token_losses(self.x, path), se.token_losses(self.x, path2), atol=1e-6))
+            base.eval_mode = se.eval_mode = dict(steps=3)
+            self.assertFalse(torch.allclose(base.token_losses(self.x, path), se.token_losses(self.x, path2)))
+            se.s1_every_g.zero_()
+        _, calls, g = core_calls(se, path2, self.x, (3, 2))  # loop 1 before the window keeps its own graph
+        self.assertEqual(calls, sorted(list(range(6)) * 3))
+        self.assertGreater(float(g['s1_every_g'].abs()), 0.)
+
+    def test_traj_builds_and_trains_at_huginn_depth(self):
+        m, path = build('s1x_r32_traj')
+        loss, calls, g = core_calls(m, path, self.x, (25, 8))
+        self.assertTrue(loss == loss and g['traj_wq'].abs().sum() >= 0)
+
     def test_no_tout_trains(self):
         m, path = build('s1x_r32_notout')
         self.assertFalse(m.final_t)
