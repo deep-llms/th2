@@ -2714,6 +2714,26 @@ SPECS[f'{_P50}tr_r32b8_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, me
 for _p, _st in ((.25, 93184), (.5, 128768)):
     SPECS[f'{_P50}tr_r32b8_p1q{round(_p * 100)}_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=_st, dotrec=dict(
         SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], depth_p1=_p))
+# L261 (user, 21 Dec: "the one-sequence-two-depths idea was only tried at mean 5 - may help more at r32?"): the fused
+# one-loop branch (aux_r1_fused 0.5, every row, one forward) on the Huginn-depth recipe. At depth 33 its extra cost is
+# +9.2% per step (A100, batch 16: 1.017 vs 0.931 s) instead of +37% at mean 5 -> equal time with tr_r32b8: 66,816 steps.
+SPECS[f'{_P50}tr_r32b8_fx1_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=66816, dotrec=dict(
+    SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], aux_r1_fused=.5))
+# L261s (user, 21 Dec: "quick screen at 1x or 2x"; "what if every depth gets the same number of steps?"): a 1x screen
+# (plain tr_r32b8 1x = 18,240 steps, ~2.5 h on the B200) of the Huginn-depth variants at equal time, backprop 8. Equal
+# time from local A100 step times by depth (batch 16: depth 1 0.124 s, 8 0.493 s, 16 0.633 s, 33 0.931 s; mean 0.930 s
+# for the depth-33 sampler). Equal steps per depth on a log scale {1, 2, 4, 8, 16, 32} (mean 10.5, 1/6 at one loop,
+# x0.470 -> 38,784 steps) and on a linear scale 1..32 (mean 16.5, 3% at one loop, x0.657 -> 27,776 steps).
+_R32 = SPECS[f'{_P50}tr_r32b8_eqw2']
+SPECS[f'{_P50}s1x_r32'] = dict(_R32, steps=18240)
+SPECS[f'{_P50}s1x_r32_p1q25'] = dict(SPECS[f'{_P50}tr_r32b8_p1q25_eqt'], steps=23296)
+SPECS[f'{_P50}s1x_r32_p1q50'] = dict(SPECS[f'{_P50}tr_r32b8_p1q50_eqt'], steps=32192)
+SPECS[f'{_P50}s1x_r32_fx1'] = dict(SPECS[f'{_P50}tr_r32b8_fx1_eqt'], steps=16704)
+SPECS[f'{_P50}s1x_loguni32'] = dict(_R32, steps=38784, dotrec=dict(_R32['dotrec'], mean_recurrence=10, depth_p1=None,
+                                    depth_mix=tuple((1 / 6, d) for d in (1, 2, 4, 8, 16, 32))))
+SPECS[f'{_P50}s1x_linuni32'] = dict(_R32, steps=27776, dotrec=dict(_R32['dotrec'], mean_recurrence=16, depth_p1=None,
+                                    depth_mix=tuple((1 / 32, d) for d in range(1, 33))))
+SPECS[f'{_P50}s1x_eqw2'] = dict(SPECS[f'{_P50}eqw2'], steps=18240)
 # L258b (user, 20 Dec: "the shortcut / multi-loss ideas are all for deep training"; L257: the shortcut did not keep the
 # low loops, the two-pass window was the cheap win): the deep recipe with the two-pass window (tr_m4b2) plus a direct
 # loss at one loop on a quarter of the rows (depth_aux_r1 0.5, depth_aux_rows 0.25) - every deep step also trains the
