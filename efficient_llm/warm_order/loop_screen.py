@@ -2746,6 +2746,10 @@ SPECS[f'{_P50}s1x_loguni32'] = dict(_R32, steps=38784, dotrec=dict(_R32['dotrec'
 SPECS[f'{_P50}s1x_linuni32'] = dict(_R32, steps=27776, dotrec=dict(_R32['dotrec'], mean_recurrence=16, depth_p1=None,
                                     depth_mix=tuple((1 / 32, d) for d in range(1, 33))))
 SPECS[f'{_P50}s1x_eqw2'] = dict(SPECS[f'{_P50}eqw2'], steps=18240)
+# L265 (22 Dec, after L261s s4: log-uniform depths beat the 50% tilt at 2-32 loops at 1x, r1 slightly worse): the same
+# log-uniform mixture at 4x, equal time with plain tr_r32b8 from the B200 1x step times (log-uniform 38,784 steps in
+# 8,760 s, plain 18,240 in 8,913 s -> x0.4622 per step) -> 35,750 s / (0.4622 x 0.490 s) = 157,824 steps.
+SPECS[f'{_P50}tr_r32b8_loguni_eqt'] = dict(SPECS[f'{_P50}s1x_loguni32'], steps=157824)
 # L262 (user, 21 Dec): at the Huginn-depth recipe, 1x screen with the same budget as s1x_r32 (equal time; local A100,
 # batch 16, depth 33, backprop 8: plain 0.930 s, shortcut with tap gradient 0.945 s (+1.6% -> 17,920 steps), shortcut
 # detached 0.934 s, T_in -> coda 0.936 s, no T_out 0.935 s (< 1%: 18,240 steps)).
