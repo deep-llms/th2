@@ -1,5 +1,5 @@
 #1 +60+a
-#th2-wbpa-dot-pool-health-20261221-a12
+#th2-wbpa-dot-pool-health-20261221-a13
 set -uo pipefail
 printf 'READ_ONLY_POOL_HEALTH (never signals a process)\n'
 date -u
