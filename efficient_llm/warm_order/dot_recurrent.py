@@ -1625,7 +1625,11 @@ class DotRecurrent(EmbeddingAnchor):
         # evaluation alike), so the final loss reaches those early block uses directly. R < min_depth: ordinary DOT
         sc, R = self.f.get('shortcut'), n + k
         sc_on = bool(sc) and R >= int(sc['min_depth'])
-        self._taps, self._tap_grad = [], self.training and torch.is_grad_enabled()
+        # L262 (user, 21 Dec: "at r = 32 it may help - no backward into the early passes, or backward only through the
+        # added branch"): tap_grad False keeps the taps fully detached; keep_s keeps the state's own graph at the merge
+        # (needed with a multi-pass backprop window, where the L257 detach would cut it to one pass)
+        self._taps = []
+        self._tap_grad = self.training and torch.is_grad_enabled() and (not sc or bool(sc.get('tap_grad', True)))
 
         def _merge(s_):
             if not sc_on:
@@ -1634,7 +1638,7 @@ class DotRecurrent(EmbeddingAnchor):
                 raise RuntimeError('shortcut: every tap must come from a pass before the final one (plain core only)')
             tap = torch.stack(self._taps).mean(0)
             self._taps = []  # the merged state's graph keeps them; free the list
-            return s_.detach() + float(sc['alpha']) * tap.to(s_.dtype)
+            return (s_ if sc.get('keep_s') else s_.detach()) + float(sc['alpha']) * tap.to(s_.dtype)
 
         if fuse:
             # L258e (user, 21 Dec: run once and reuse it - a one-loop branch from the same forward): loop 1 runs once with
@@ -1642,7 +1646,7 @@ class DotRecurrent(EmbeddingAnchor):
             # loop 1 lies inside the backprop window (n == 0), else detached as in the ordinary truncated forward. One readout
             # on both states stacked on the batch axis. Values and gradients equal two separate forwards (tests/test_dot_l258e).
             if (traj is not None or fbk or sc or self.f.get('full_backprop') or lk(1) or self._depth(1) or segments is not None
-                    or self.f.get('s0') == 'zero' or getattr(self, 'anc_cfg', None) is not None or n + k < 2 or k < 1):
+                    or self.f.get('s0') == 'zero' or getattr(self, 'tin_coda_g', None) is not None or getattr(self, 'anc_cfg', None) is not None or n + k < 2 or k < 1):
                 raise ValueError('aux_r1_fused supports the plain recipe at depth >= 2 only')
             s1 = self._recur(s, e, pos, segments, a)
             sR = s1 if n == 0 else s1.detach()
@@ -1660,7 +1664,7 @@ class DotRecurrent(EmbeddingAnchor):
             # depth n + k in one forward. Group B alone runs its first n passes without gradient and its next k - 1 with
             # gradient; the final pass (T_in, core) and the readout run once on all rows (A enters it with s = e).
             if (traj is not None or fbk or sc or self.f.get('full_backprop') or lk(1) or self._depth(1) or segments is not None
-                    or self.f.get('s0') == 'zero' or getattr(self, 'anc_cfg', None) is not None or k < 1):
+                    or self.f.get('s0') == 'zero' or getattr(self, 'tin_coda_g', None) is not None or getattr(self, 'anc_cfg', None) is not None or k < 1):
                 raise ValueError('pack_r1 supports the plain recipe only')
             eB, pB, sB = e[pk:], pos[pk:], s[pk:]
             aB = None if a is None else tuple(None if t is None else t[pk:] for t in a)
@@ -1691,8 +1695,13 @@ class DotRecurrent(EmbeddingAnchor):
             if sc_on and n + j + 1 == R:  # L257: training - merge the kept outputs into the input of the final pass
                 s = _merge(s)
             dsig = self._depth(n + j + 1)  # L96: the depth signal is an explicit argument (checkpoint recomputes)
+            # L262: a tapped pass may lie inside the backprop window (R <= window); its taps are then collected here
+            self._tap_at = ({b - 1 for t, b in sc['taps'] if t == n + j + 1} or None) if sc_on else None
+            if self._tap_at and ckpt:
+                raise ValueError('shortcut taps inside checkpointed passes are not supported')
             s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
                  else self._recur(s, e, pos, segments, a, *dsig, **lk(n + j + 1), **({'fb': fb} if fbk else {})))
+            self._tap_at = None
             if traj is not None:
                 traj.append(s)
             if fbk and j + 1 < k:
@@ -1739,6 +1748,12 @@ class DotRecurrent(EmbeddingAnchor):
                 h = _bo_norm(h + _bo_norm(e).to(h.dtype))
             elif alt == 'normc':  # the same with learned per-channel scales: RMSNorm_out(s + RMSNorm_e(e)) = T_out with W = I
                 h = self.tout_alt_out(h + self.tout_alt_e(e).to(h.dtype))
+            g_ = getattr(self, 'tin_coda_g', None)
+            if g_ is not None:  # L262: + g * (the final pass's T_in output)
+                tin, self._tin_last = self._tin_last, None
+                if tin is None or tin.shape != h.shape:
+                    raise RuntimeError('tin_coda: no T_in output of this forward')
+                h = h + g_.to(h.dtype) * tin.to(h.dtype)
         if not self.coda:
             return h
         h = self.blocks[3](h, pos, segments)
@@ -2711,6 +2726,12 @@ class DotPair(DotRecurrent):
                 f.get('t_form') != 'we' or f.get('no_anchor_cache') or f.get('t_smoe') or self.sand is not None):
             raise ValueError('detach / t_share are defined on the plain we translators with the anchor cache')
         self.tout_lambda = nn.Parameter(torch.ones(())) if f.get('tout_skip') else None
+        # L262 (user, 21 Dec: "the coda gets e and the last state - also feed the T_in output? T_in is closely tied to
+        # the layers"): coda input = T_out(s, e) + g * T_in(s_(R-1), e) of the final pass, g per channel, zero-initialised
+        # (so the start equals DOT); the plain readout only
+        self.tin_coda_g = nn.Parameter(torch.zeros(self.c.d)) if f.get('tin_coda') else None
+        if self.tin_coda_g is not None and (f.get('traj_out') or f.get('tout_lens') or not self.coda):
+            raise ValueError('tin_coda: plain readout with a coda only')
         # L249 (docs/DOT_PARCAE_CITERS_NOVELTY_20261217.md; user, 17 Dec: "are we still unique?"): the closest prior exit
         # re-injection, Chen et al. 2609.19107's boundary operator BO(h, e) = Norm(h) + alpha e (Norm parameter-free; e the
         # raw prelude output; alpha a learned scalar here, initialised at 1, where they tune it as a hyperparameter).
@@ -3025,6 +3046,8 @@ class DotPair(DotRecurrent):
             g, b = dsig.to(s.dtype).chunk(2, -1)
             h = self._tx(0, s, e, a) * (1 + g) + b
         h_in = h
+        if getattr(self, 'tin_coda_g', None) is not None:  # L262: the coda also reads the last pass's T_in output
+            self._tin_last = h_in
         mids = dict(zip(self.t_mid_at, range(len(self._mids()))))
         core_blocks = (self.blocks[1], self.blocks[2], *self.core_extra)
         if self.f.get('multires') and loop is not None and loop >= 3:  # L189: a coarser time scale for each deeper loop
@@ -3138,6 +3161,12 @@ class DotPair(DotRecurrent):
                 h = self._mids()[j](h, e, anchor=None if a is None else a[len(self.translators) + j])
             bk = None if banks is None else banks[i]
             aw_ = None if aws is None else aws[i]
+            if tap_at and i in tap_at and torch.is_grad_enabled():
+                # L262: the pass lies inside the backprop window - an ordinary application; the tap is its output (its
+                # graph shared with the main path) or, with tap_grad False, that output detached
+                h = block(h, pos, segments)
+                self._taps.append(h if self._tap_grad else h.detach())
+                continue
             if tap_at and i in tap_at:
                 # L257 (docs/DOT_DIRECT_SHORTCUTS_20261220.md, variant A): this one block application keeps its own
                 # graph (input detached) even inside the no-grad passes; the ordinary state continues detached

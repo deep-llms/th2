@@ -2734,6 +2734,19 @@ SPECS[f'{_P50}s1x_loguni32'] = dict(_R32, steps=38784, dotrec=dict(_R32['dotrec'
 SPECS[f'{_P50}s1x_linuni32'] = dict(_R32, steps=27776, dotrec=dict(_R32['dotrec'], mean_recurrence=16, depth_p1=None,
                                     depth_mix=tuple((1 / 32, d) for d in range(1, 33))))
 SPECS[f'{_P50}s1x_eqw2'] = dict(SPECS[f'{_P50}eqw2'], steps=18240)
+# L262 (user, 21 Dec): at the Huginn-depth recipe, 1x screen with the same budget as s1x_r32 (equal time; local A100,
+# batch 16, depth 33, backprop 8: plain 0.930 s, shortcut with tap gradient 0.945 s (+1.6% -> 17,920 steps), shortcut
+# detached 0.934 s, T_in -> coda 0.936 s, no T_out 0.935 s (< 1%: 18,240 steps)).
+#  scg / scd: "pass the low loops' outputs into the last loop - no backward into them, or backward only through the added
+#    branch": L257's taps (pass 1 block 2, pass 2 block 5; mean added before the final pass, alpha 1, depth >= 3) with
+#    keep_s (the 8-pass backprop window stays intact) and the tap gradient on (scg) or off (scd).
+#  tinc: "also feed the T_in output to the coda": coda input T_out(s, e) + g * T_in output of the final pass (g zero-init).
+#  notout: "have we tried dropping T_out?" (only on the shallow recipe: +0.017 / +0.020 at r = 1 / 2): at Huginn depth.
+_SC262 = dict(taps=((1, 2), (2, 5)), alpha=1., min_depth=3, keep_s=True)
+SPECS[f'{_P50}s1x_r32_scg'] = dict(_R32, steps=17920, dotrec=dict(_R32['dotrec'], shortcut=dict(_SC262, tap_grad=True)))
+SPECS[f'{_P50}s1x_r32_scd'] = dict(_R32, steps=18240, dotrec=dict(_R32['dotrec'], shortcut=dict(_SC262, tap_grad=False)))
+SPECS[f'{_P50}s1x_r32_tinc'] = dict(_R32, steps=18240, dotrec=dict(_R32['dotrec'], tin_coda=True))
+SPECS[f'{_P50}s1x_r32_notout'] = dict(_R32, steps=18240, dotrec=dict(_R32['dotrec'], final_t=False))
 # L258b (user, 20 Dec: "the shortcut / multi-loss ideas are all for deep training"; L257: the shortcut did not keep the
 # low loops, the two-pass window was the cheap win): the deep recipe with the two-pass window (tr_m4b2) plus a direct
 # loss at one loop on a quarter of the rows (depth_aux_r1 0.5, depth_aux_rows 0.25) - every deep step also trains the
