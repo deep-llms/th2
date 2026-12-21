@@ -1640,6 +1640,15 @@ class DotRecurrent(EmbeddingAnchor):
             self._taps = []  # the merged state's graph keeps them; free the list
             return (s_ if sc.get('keep_s') else s_.detach()) + float(sc['alpha']) * tap.to(s_.dtype)
 
+        # L262b (user, 21 Dec: "pass the low loops' output into T_out or into the last loop's input?"): tout_tap adds
+        # alpha x the loop-1 state to the state T_out reads, at every exit depth >= min_depth (training and evaluation),
+        # so T_out and the coda see a one-loop state in every deep step; with grad, loop 1 keeps its own graph (the
+        # gradient reaches it only through this added branch), the main path is unchanged
+        tt, self._tt = self.f.get('tout_tap'), None
+        tt_grad = tt is not None and bool(tt.get('grad', True)) and self.training and torch.is_grad_enabled()
+        if tt is not None and (fuse or sc or traj is not None or fbk or self.f.get('full_backprop') or getattr(self, '_pack_rows', None)
+                               or getattr(self, 'tout_lens', None) is not None or not self.final_t):
+            raise ValueError('tout_tap supports the plain recipe with T_out only')
         if fuse:
             # L258e (user, 21 Dec: run once and reuse it - a one-loop branch from the same forward): loop 1 runs once with
             # gradient; its state is read out (the one-loop prediction) and the deep path continues from it - attached when
@@ -1682,7 +1691,14 @@ class DotRecurrent(EmbeddingAnchor):
                     with torch.enable_grad() if self._tap_grad else nullcontext():
                         s = _merge(s)
                 self._tap_at = ({b - 1 for t, b in sc['taps'] if t == i + 1} or None) if sc_on else None
-                s = self._recur(s, e, pos, segments, a, *self._depth(i + 1), **lk(i + 1), **({'fb': fb} if fbk else {}))
+                if tt is not None and i == 0 and tt_grad:  # L262b: loop 1 keeps its own graph for the T_out tap
+                    with torch.enable_grad():
+                        y = self._recur(s, e, pos, segments, a, *self._depth(1), **lk(1))
+                    self._tt, s = y, y.detach()
+                else:
+                    s = self._recur(s, e, pos, segments, a, *self._depth(i + 1), **lk(i + 1), **({'fb': fb} if fbk else {}))
+                    if tt is not None and i == 0:
+                        self._tt = s
                 self._tap_at = None
                 if traj is not None:
                     traj.append(s)
@@ -1702,6 +1718,8 @@ class DotRecurrent(EmbeddingAnchor):
             s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
                  else self._recur(s, e, pos, segments, a, *dsig, **lk(n + j + 1), **({'fb': fb} if fbk else {})))
             self._tap_at = None
+            if tt is not None and n + j == 0:  # L262b: loop 1 inside the backprop window - its state, graph shared
+                self._tt = s
             if traj is not None:
                 traj.append(s)
             if fbk and j + 1 < k:
@@ -1718,6 +1736,11 @@ class DotRecurrent(EmbeddingAnchor):
         if segments is not None and self.f.get('t_conv'):
             raise NotImplementedError('the token-mixing translator assumes single-document rows (segments=None)')
         lens, r = getattr(self, 'tout_lens', None), getattr(self, '_exit_r', 1)
+        tt = getattr(self, '_tt', None)
+        if tt is not None:  # L262b: + alpha x the loop-1 state, at exit depth >= min_depth
+            self._tt = None
+            if r >= int(self.f['tout_tap'].get('min_depth', 2)):
+                s = s + float(self.f['tout_tap']['alpha']) * tt.to(s.dtype)
         traj = getattr(self, '_traj_states', None)
         if traj:  # L226: trajectory readout at T_out
             h = self._traj_mix(traj, e, a)

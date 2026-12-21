@@ -2747,6 +2747,11 @@ SPECS[f'{_P50}s1x_r32_scg'] = dict(_R32, steps=17920, dotrec=dict(_R32['dotrec']
 SPECS[f'{_P50}s1x_r32_scd'] = dict(_R32, steps=18240, dotrec=dict(_R32['dotrec'], shortcut=dict(_SC262, tap_grad=False)))
 SPECS[f'{_P50}s1x_r32_tinc'] = dict(_R32, steps=18240, dotrec=dict(_R32['dotrec'], tin_coda=True))
 SPECS[f'{_P50}s1x_r32_notout'] = dict(_R32, steps=18240, dotrec=dict(_R32['dotrec'], final_t=False))
+# L262b (user, 21 Dec: "into T_out or into the last loop's input?"): the loop-1 state added (alpha 1) to the state T_out
+# reads at every exit depth >= 2, the gradient reaching loop 1 only through this branch (T_out and the coda see a one-loop
+# state in every deep step). A100 0.970 s vs 0.9325 s per step (+4.0%) -> 17,536 steps for equal time with s1x_r32.
+SPECS[f'{_P50}s1x_r32_sct'] = dict(_R32, steps=17536, dotrec=dict(_R32['dotrec'],
+                                                                  tout_tap=dict(alpha=1., min_depth=2, grad=True)))
 # L258b (user, 20 Dec: "the shortcut / multi-loss ideas are all for deep training"; L257: the shortcut did not keep the
 # low loops, the two-pass window was the cheap win): the deep recipe with the two-pass window (tr_m4b2) plus a direct
 # loss at one loop on a quarter of the rows (depth_aux_r1 0.5, depth_aux_rows 0.25) - every deep step also trains the

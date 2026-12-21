@@ -112,6 +112,37 @@ class TestL262(unittest.TestCase):
             tc.tin_coda_g.zero_()
             self.assertFalse(torch.allclose(a, tc.token_losses(self.x, path2)))
 
+    def test_tout_tap_loop1_into_tout(self):
+        base, path = build('s1x_r32')
+        tt, path2 = build('s1x_r32_sct')
+        self.assertTrue(all(torch.equal(p, q) for p, q in zip(base.parameters(), tt.parameters())))
+        base.eval()
+        tt.eval()
+        with torch.no_grad():
+            for r in (1, 2, 4):
+                base.eval_mode = tt.eval_mode = dict(steps=r)
+                lb, lt = base.token_losses(self.x, path), tt.token_losses(self.x, path2)
+                (self.assertTrue if r < 2 else self.assertFalse)(torch.allclose(lb, lt), r)
+        # loop 1 outside the window: its six blocks get a second backward through the tap only
+        l1, c1, _ = core_calls(tt, path2, self.x, (3, 1))
+        self.assertEqual(c1, sorted(list(range(6)) * 2))
+        tt.f = dict(tt.f, tout_tap=dict(tt.f['tout_tap'], grad=False))
+        l2, c2, _ = core_calls(tt, path2, self.x, (3, 1))
+        self.assertEqual(c2, list(range(6)))
+        self.assertAlmostEqual(l1, l2, places=5)  # same forward
+        tt.f = dict(tt.f, tout_tap=dict(tt.f['tout_tap'], grad=True))
+        l3, c3, _ = core_calls(tt, path2, self.x, (0, 3))  # loop 1 inside the window: no extra pass
+        self.assertEqual(c3, sorted(list(range(6)) * 3))
+        tt.eval()
+        tt.eval_mode = dict(steps=3)
+        with torch.no_grad():
+            self.assertAlmostEqual(float(tt.token_losses(self.x, path2).mean()), l3, places=4)
+        with self.assertRaises(ValueError):
+            sc, p3 = build('s1x_r32_scg', tout_tap=dict(alpha=1., min_depth=2))
+            sc.eval()
+            sc.eval_mode = dict(steps=3)
+            sc.token_losses(self.x, p3)
+
     def test_no_tout_trains(self):
         m, path = build('s1x_r32_notout')
         self.assertFalse(m.final_t)
