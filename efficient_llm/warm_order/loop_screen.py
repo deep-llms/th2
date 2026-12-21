@@ -2714,6 +2714,11 @@ SPECS[f'{_P50}tr_r32b8_eqw2'] = dict(_b43, dotrec=dict(_b43['dotrec'], **_PG, me
 for _p, _st in ((.25, 93184), (.5, 128768)):
     SPECS[f'{_P50}tr_r32b8_p1q{round(_p * 100)}_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=_st, dotrec=dict(
         SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], depth_p1=_p))
+# L263 (22 Dec, after L260: 0% -> 25% -> 50% one-loop steps kept improving r1 with deep loops unchanged): 75% one-loop
+# steps (mean depth 9.0). Equal time from the B200 step times of L260 (plain 72,960 steps in 35,750 s -> 0.490 s per deep
+# step; 50%: 128,768 in 37,030 s -> 0.0851 s per one-loop step): 0.75 x 0.0851 + 0.25 x 0.490 = 0.1863 s -> 191,872 steps.
+SPECS[f'{_P50}tr_r32b8_p1q75_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=191872, dotrec=dict(
+    SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], depth_p1=.75))
 # L261 (user, 21 Dec: "the one-sequence-two-depths idea was only tried at mean 5 - may help more at r32?"): the fused
 # one-loop branch (aux_r1_fused 0.5, every row, one forward) on the Huginn-depth recipe. At depth 33 its extra cost is
 # +9.2% per step (A100, batch 16: 1.017 vs 0.931 s) instead of +37% at mean 5 -> equal time with tr_r32b8: 66,816 steps.
