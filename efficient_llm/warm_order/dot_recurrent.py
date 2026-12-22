@@ -1674,7 +1674,11 @@ class DotRecurrent(EmbeddingAnchor):
                 sR = self._recur(sR, e, pos, segments, a)
             a2 = None if a is None else tuple(None if t is None else torch.cat([t, t], 0) for t in a)
             self._exit_r = int(n + k)
-            return self._out(torch.cat([s1, sR], 0), torch.cat([e, e], 0), torch.cat([pos, pos], 0), segments, a2)
+            self._r1_rows = s1.shape[0]  # L267: the first half exits at depth 1
+            try:
+                return self._out(torch.cat([s1, sR], 0), torch.cat([e, e], 0), torch.cat([pos, pos], 0), segments, a2)
+            finally:
+                self._r1_rows = None
         pk = getattr(self, '_pack_rows', None)
         if pk and self.training and torch.is_grad_enabled():
             # L259 (docs/DOT_TRAINING_AT_TWO_DEPTHS_20261220.md, idea 1): rows [:pk] train at depth 1 and rows [pk:] at
@@ -1773,6 +1777,13 @@ class DotRecurrent(EmbeddingAnchor):
             h = h * (1 + phi * lens.dgamma).to(h.dtype)
         else:
             h = self._tx(1, s, e, a) if self.final_t else s  # the head's translator (L35: optionally none)
+            t1 = getattr(self, 'tout_r1', None)
+            if t1 is not None:  # L267: exits at depth 1 read out through their own T_out
+                rows = getattr(self, '_r1_rows', None)
+                if rows:
+                    h = torch.cat([t1(s[:rows], e[:rows]).to(h.dtype), h[rows:]], 0)
+                elif r == 1:
+                    h = t1(s, e).to(h.dtype)
             if getattr(self, 'tout_lambda', None) is not None:  # L243: the scalar exit skip s + lambda * e
                 h = h + self.tout_lambda.to(h.dtype) * e.to(h.dtype)
             if getattr(self, 'bo_alpha', None) is not None:  # L249: Chen et al.'s boundary operator Norm(s) + alpha e
@@ -2773,6 +2784,16 @@ class DotPair(DotRecurrent):
         # (so the start equals DOT); the plain readout only
         self.tin_coda_g = nn.Parameter(torch.zeros(self.c.d)) if f.get('tin_coda') else None
         self.s1_every_g = nn.Parameter(torch.zeros(())) if f.get('s1_every') else None  # L262c: zero-init scalar
+        # L267 (22 Dec; the goal: r1 good AND the deep-loop gain kept): a separate head translator for exits at depth 1
+        # (a copy of T_out at init, so the start equals DOT). A fused / shared one-loop loss through the shared T_out made
+        # the model flat after ~8 loops; here the depth-1 readout has its own T_out (the coda stays shared)
+        self.tout_r1 = None
+        if f.get('tout_r1'):
+            if (f.get('traj_out') or f.get('tout_lens') or f.get('tout_alt') or f.get('bai') or f.get('tout_skip')
+                    or f.get('bo') or not self.final_t or not self.coda or f.get('t_form') != 'we'):
+                raise ValueError('tout_r1: the plain we readout with T_out and a coda only')
+            import copy
+            self.tout_r1 = copy.deepcopy(self.translators[len(self.translators) - 1])
         if self.tin_coda_g is not None and (f.get('traj_out') or f.get('tout_lens') or not self.coda):
             raise ValueError('tin_coda: plain readout with a coda only')
         # L249 (docs/DOT_PARCAE_CITERS_NOVELTY_20261217.md; user, 17 Dec: "are we still unique?"): the closest prior exit

@@ -2787,6 +2787,15 @@ SPECS[f'{_P50}s1x_r32_s1e'] = dict(_R32, steps=17472, dotrec=dict(_R32['dotrec']
 # A100 batch 16 depth 33: 0.941 s vs 0.932 s (+0.9%), peak 28.7 GB -> equal steps with s1x_r32.
 SPECS[f'{_P50}s1x_r32_traj4'] = dict(SPECS[f'{_P50}s1x_r32_traj'], steps=18240, dotrec=dict(
     SPECS[f'{_P50}s1x_r32_traj']['dotrec'], traj_keep=4))
+# L267 (22 Dec; THE GOAL: r1 good AND the 8 -> 32 gain kept, on the plain deep recipe). fx1r: the fused one-loop loss
+# (as s1x_r32_fx1, which fixed r1 but went flat after 8 loops) with a separate depth-1 T_out (tout_r1) - hypothesis: the
+# flat curve came from forcing the shared T_out to read 1-loop states. sctinc: sct + tinc together (both kept the deep
+# gain on their own). Equal time: fx1r as fx1 (16,704; the extra translator runs on half the rows, < 1%); sctinc: sct's
+# +4% and tinc's +0.6% -> 17,408 steps.
+SPECS[f'{_P50}s1x_r32_fx1r'] = dict(SPECS[f'{_P50}s1x_r32_fx1'], dotrec=dict(SPECS[f'{_P50}s1x_r32_fx1']['dotrec'],
+                                                                              tout_r1=True))
+SPECS[f'{_P50}s1x_r32_sctinc'] = dict(_R32, steps=17408, dotrec=dict(_R32['dotrec'], tin_coda=True,
+                                                                     tout_tap=dict(alpha=1., min_depth=2, grad=True)))
 # L258b (user, 20 Dec: "the shortcut / multi-loss ideas are all for deep training"; L257: the shortcut did not keep the
 # low loops, the two-pass window was the cheap win): the deep recipe with the two-pass window (tr_m4b2) plus a direct
 # loss at one loop on a quarter of the rows (depth_aux_r1 0.5, depth_aux_rows 0.25) - every deep step also trains the

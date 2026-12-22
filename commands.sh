@@ -1,12 +1,27 @@
-#1 +40+a
-#th2-wbpa-dot-l266-cancel-20261222-a01
-set -uo pipefail
-printf 'CANCEL the not-yet-started L266 jobs (wrong base: the 50%% tilt); signals no process: the pool records START_FAILED when it reaches them\n'
+#1 +180+a
+#th2-wbpa-dot-l267-submit-20261222-a01
+set -euo pipefail
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
+printf 'SUBMIT L267 TO THE SHARED GPU POOL (stops nothing)\n'
 date -u
-out=/mnt/local/_outputs/deep-llms_th2/dot_wbpa_l266_20261222
-if python3 -c "import json,sys;j=json.load(open(sys.argv[1]));print('pending',len(j['pending']),'running',j['running']);sys.exit(0 if not j['running'] else 3)" "$out/run/jobs.json"; then
-  test -d "$out/src" && mv "$out/src" "$out/src.cancelled_20261222" && printf 'L266 cancelled on 22 Dec (base = 50%% one-loop tilt, which loses the deep-loop gain); jobs end with START_FAILED\n' > "$out/CANCELLED.txt"
-  ls -la "$out"
-else
-  echo NOT_CANCELLED_A_JOB_ALREADY_RUNS
-fi
+hostname
+PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
+data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
+pooldir=/mnt/local/_outputs/deep-llms_th2/dot_pool_20261221
+pool=$pooldir/state
+out=/mnt/local/_outputs/deep-llms_th2/dot_wbpa_l267_20261222
+src=$out/src
+if [ -e "$out" ]; then echo BATCH_ALREADY_SUBMITTED; "$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" | tail -n 25; exit 0; fi
+test -x "$PY"
+"$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" | tail -n 1
+mkdir -p "$src/docs/results/local_rows_20261126"
+cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
+cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
+(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
+wc -l "$out/src.sha256"
+jobs="4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_s1x_r32_fx1r 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_s1x_r32_sctinc 4:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_s1x_r32_traj4 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_s1x_r32_fx1r 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_s1x_r32_sctinc 5:dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_s1x_r32_traj4"
+(cd "$src" && "$PY" -u scripts/node_gpu_pool.py submit --pool "$pool" --base "$out/run" --log "$out/supervisor.log" --rows "$data/norm/local_rows_e2x" --requests "$data/downstream/requests.json" --downstream-r1 --downstream-depths 1 2 4 8 16 32 --downstream-meta "$src/resources/downstream_math_20261216/downstream_3task_meta.npz" --env DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 --jobs $jobs)
+sleep 45
+"$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" | head -n 40 | cut -c1-200
+tail -n 8 "$pooldir/daemon.log" | cut -c1-250
+nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
