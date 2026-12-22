@@ -1,95 +1,35 @@
-#1 +240+a
-#th2-wbpa-dot-stop-l272-s6-sct-20261223-a01
+#1 +60+a
+#th2-wbpa-dot-pool-health-20261221-a34
 set -uo pipefail
-printf 'STOP (pre-registered L272 rule: sct failed the 4x rule at s4): exactly one fit - L272 s6 tr_r32b8_sct_eqt.\n'
-printf '  4x s4: sct r1 7.018 vs plain 6.087 (gap to DOT goc grew), r32 3.4601 vs 3.4532. Nothing else is touched.\n'
+printf 'READ_ONLY_POOL_HEALTH (never signals a process)\n'
 date -u
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-CUDA_VISIBLE_DEVICES= "$PY" -I - <<'PYEOF'
-import json, os, signal, sys, time
-from pathlib import Path
-sys.path.insert(0, '/mnt/local/_outputs/deep-llms_th2/dot_pool_20261221/src')
-from scripts.gpu_process import pidfd_open, pidfd_send_signal  # syscall fallback: the node python lacks the wrappers
-root = Path('/mnt/local/_outputs/deep-llms_th2')
-P = 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_'
-targets = [('dot_wbpa_l272_20261222', 6, 'tr_r32b8_sct_eqt')]
-daemon = json.loads((root / 'dot_pool_20261221/state/admission.json').read_text())['pid']
-def cmd(pid):
-    try:
-        return (Path('/proc') / str(pid) / 'cmdline').read_bytes().split(b'\0')
-    except (FileNotFoundError, ProcessLookupError, PermissionError):
-        return []
-def stat(pid):
-    f = (Path('/proc') / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
-    return int(f[1]), int(f[2]), f[0]
-found = {}
-for p in Path('/proc').iterdir():
-    if not p.name.isdigit():
-        continue
-    c = [x.decode(errors='replace') for x in cmd(int(p.name))]
-    if 'scripts/local_screen.py' not in c or 'run' not in c:
-        continue
-    for batch, seed, arm in targets:
-        try:
-            ok = (c[c.index('--arm') + 1] == P + arm and c[c.index('--seed') + 1] == str(seed)
-                  and c[c.index('--base') + 1] == str(root / batch / 'run'))
-        except (ValueError, IndexError):
-            ok = False
-        if ok:
-            found.setdefault((batch, seed, arm), []).append(int(p.name))
-plan = []
-for t in targets:
-    pids = found.get(t, [])
-    if len(pids) != 1:
-        print('SKIP (not exactly one matching fit):', t, pids)
-        continue
-    pid = pids[0]
-    ppid, pgrp, state = stat(pid)
-    if ppid != daemon or pgrp != pid:
-        print('SKIP (not a pool stage leader):', t, pid, 'ppid', ppid, 'pgrp', pgrp, 'daemon', daemon)
-        continue
-    plan.append((t, pid))
-print('PLAN', [(t[0][9:13], t[1], t[2], pid) for t, pid in plan], flush=True)
-def group(pg):
-    out = []
-    for p in Path('/proc').iterdir():
-        if p.name.isdigit():
-            try:
-                _, g, st = stat(int(p.name))
-            except (FileNotFoundError, ProcessLookupError, PermissionError, IndexError):
-                continue
-            if g == pg and st not in ('Z', 'X'):
-                out.append(int(p.name))
-    return out
-def signal_group(pg, sig):
-    for pid in group(pg):
-        try:
-            fd = pidfd_open(pid)
-        except (ProcessLookupError, OSError):
-            continue
-        try:
-            if stat(pid)[1] == pg:
-                pidfd_send_signal(fd, sig)
-        except (ProcessLookupError, FileNotFoundError, OSError):
-            pass
-        finally:
-            os.close(fd)
-for t, pid in plan:
-    signal_group(pid, signal.SIGTERM)
-    print('SIGTERM sent to the stage group of', t, pid, flush=True)
-deadline = time.time() + 90
-while time.time() < deadline and any(group(pid) for _, pid in plan):
-    time.sleep(3)
-for t, pid in plan:
-    left = group(pid)
-    if left:
-        signal_group(pid, signal.SIGKILL)
-        print('escalated after 90 s:', t, left, flush=True)
-time.sleep(5)
-for t, pid in plan:
-    print('STOPPED' if not group(pid) else 'STILL_ALIVE', t, pid, flush=True)
-PYEOF
-sleep 100
-"$PY" /mnt/local/_outputs/deep-llms_th2/dot_pool_20261221/src/scripts/node_gpu_pool.py status --pool /mnt/local/_outputs/deep-llms_th2/dot_pool_20261221/state | grep -E '"frozen"|"failures"|"[0-7]": "dot' | cut -c1-170
-tail -n 25 /mnt/local/_outputs/deep-llms_th2/dot_pool_20261221/daemon.log | cut -c1-200
-nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
+pooldir=/mnt/local/_outputs/deep-llms_th2/dot_pool_20261221
+pool=$pooldir/state
+"$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" 2>&1 | head -n 70 | cut -c1-260
+tail -n 12 "$pooldir/daemon.log" | cut -c1-300
+for f in failure.json handoff-failure.json terminal.json; do test -e "$pool/$f" && { printf 'POOL %s: ' "$f"; head -c 600 "$pool/$f"; printf '\n'; }; done
+for out in /mnt/local/_outputs/deep-llms_th2/dot_wbpa_l268_2026122[2-9] /mnt/local/_outputs/deep-llms_th2/dot_wbpa_l27[0-9]*_202612[23][0-9]; do
+  test -d "$out/run" || continue
+  base=$out/run
+  printf '== %s\n' "${out##*/}"
+  python3 -c "import json,sys;j=json.load(open(sys.argv[1]));print('pending',len(j['pending']),'running',j['running'])" "$base/jobs.json" 2>&1 | cut -c1-900
+  for d in "$base"/s*/*; do
+    test -d "$d" || continue
+    case "$d" in *qualification-*) continue;; esac
+    printf '%s ' "${d#$base/}"
+    python3 -c "import json,sys;p=json.load(open(sys.argv[1]));print('step',p.get('step'),'/',p.get('total'),'tok/s',round(p.get('tokens_per_s',0)))" "$d/progress.json" 2>/dev/null || printf 'no progress\n'
+    test -f "$d/summary.json" && python3 -c "import json,sys;v=json.load(open(sys.argv[1]))['nll'];j=json.load(open(sys.argv[1]));print('  SUMMARY', ' '.join(f'{k}:{v[k]:.4f}' for k in ('native','r1','r2','r4','r8','r16','r32') if k in v), 'train_s', round(j.get('train_seconds',0)))" "$d/summary.json"
+  done
+  grep -l -E "Traceback|Error" "$base"/logs/*.log 2>/dev/null || printf 'no errors in job logs\n'
+  tail -n 4 "$out/supervisor.log" 2>/dev/null | cut -c1-200
+  for f in failure.json handoff-failure.json terminal.json; do test -e "$base/$f" && { printf '%s: ' "$f"; head -c 400 "$base/$f"; printf '\n'; }; done
+done
+tmux ls 2>&1
+tail -n 6 /mnt/local/_outputs/deep-llms_th2/dot_eval_override_20261223b/log.txt 2>/dev/null
+ls -la /mnt/local/_gpu_guard/ | tail -n +2
+cat /mnt/local/_gpu_guard/DISABLED 2>/dev/null | cut -c1-300; echo
+nvidia-smi --query-gpu=index,memory.used,utilization.gpu,power.draw --format=csv,noheader
+nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader
+sha256sum /tmp/llm_pretrain_burn.py /mnt/local/_gpu_guard/gpu_guard.sh /mnt/local/_gpu_guard/polite_burn.py 2>&1
+uptime
