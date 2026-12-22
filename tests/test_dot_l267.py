@@ -217,3 +217,22 @@ class TestL271(unittest.TestCase):
         self.assertEqual(calls, sorted(list(range(6)) * 2))
         for n in ('elr_wb.weight', 'elr_wb.bias', 'elr_gamma'):
             self.assertGreater(float(g[n].abs().sum()), 0., n)
+
+
+class TestL274(unittest.TestCase):
+    x = torch.randint(0, 1000, (2, 64))
+
+    def test_detached_tap_gives_loop_one_no_gradient(self):
+        a, b = SPECS[P + 's1x_r32_sctd'], SPECS[P + 's1x_r32_sct']
+        self.assertEqual(a['dotrec']['tout_tap'], dict(b['dotrec']['tout_tap'], grad=False))
+        m, path = build('s1x_r32_sct')
+        _, calls, _ = core_calls(m, path, self.x, (3, 2))
+        self.assertEqual(calls, sorted(list(range(6)) * 3))  # the window's 2 loops + loop 1's own graph
+        m2, path2 = build('s1x_r32_sctd')
+        m2.load_state_dict(m.state_dict())
+        _, calls2, _ = core_calls(m2, path2, self.x, (3, 2))
+        self.assertEqual(calls2, sorted(list(range(6)) * 2))  # the window only
+        m.eval(), m2.eval()
+        m.eval_mode = m2.eval_mode = dict(steps=4)
+        with torch.no_grad():
+            self.assertTrue(torch.allclose(m.token_losses(self.x, path), m2.token_losses(self.x, path2), atol=1e-6))

@@ -2813,6 +2813,10 @@ SPECS[f'{_P50}s1x_r32_sctg'] = dict(_R32, steps=17536, dotrec=dict(_R32['dotrec'
 # L271 (22 Dec, after reading ELR 2610.12582 in full): ELR's adaptive-delta state update on the plain Huginn-depth recipe,
 # 1x, equal time with s1x_r32 (steps set from the measured step time)
 SPECS[f'{_P50}s1x_r32_elrd'] = dict(_R32, steps=17792, dotrec=dict(_R32['dotrec'], elr_delta=True))
+# L274 (23 Dec, mechanism of sct): the same loop-1 tap into T_out, but detached - loop 1 gets no gradient from the tap,
+# so only the readout learns to read s_1 (forward path); costs as plain r32 on the A100 (0.936 / 0.941 s vs 0.931 / 0.938)
+SPECS[f'{_P50}s1x_r32_sctd'] = dict(_R32, steps=18240, dotrec=dict(_R32['dotrec'],
+                                                                   tout_tap=dict(alpha=1., min_depth=2, grad=False)))
 # L269 (22 Dec; the goal: low loops good AND the 8 -> 32 gain kept). Training at depth 1 through shared parts made every
 # model flat after ~8 loops. Which part carries the conflict? (fx1ri) the fused one-loop loss with a separate depth-1
 # T_out whose loss reaches only the readout (r1_iso: the loop-1 state and e detached for that branch) - the core learns
