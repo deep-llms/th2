@@ -75,3 +75,64 @@ class TestL267(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestL269(unittest.TestCase):
+    x = torch.randint(0, 1000, (2, 64))
+
+    def test_r1_iso_keeps_the_one_loop_loss_out_of_the_core(self):
+        m, path = build('s1x_r32_fx1ri')
+        m.train()
+        m.train_steps = (3, 2)
+        m._fuse_r1 = True
+        tl = m.token_losses(torch.cat([self.x, self.x], 0), path)
+        m._fuse_r1 = False
+        m.train_steps = None
+        m.zero_grad(set_to_none=True)
+        tl[:self.x.shape[0]].mean().backward()  # the one-loop half only
+        core = [m.blocks[0], m.blocks[1], m.blocks[2], *m.core_extra]
+        self.assertTrue(all(p_.grad is None or float(p_.grad.abs().sum()) == 0. for b in core for p_ in b.parameters()))
+        self.assertGreater(sum(float(p_.grad.abs().sum()) for p_ in m.tout_r1.parameters() if p_.grad is not None), 0.)
+        base, _ = build('s1x_r32_fx1r')  # without isolation the core does get that gradient
+        base.load_state_dict(m.state_dict())
+        base.train()
+        base.train_steps = (3, 2)
+        base._fuse_r1 = True
+        tl2 = base.token_losses(torch.cat([self.x, self.x], 0), path)
+        base._fuse_r1 = False
+        base.train_steps = None
+        self.assertTrue(torch.allclose(tl, tl2, atol=1e-6))  # same forward
+        tl2[:self.x.shape[0]].mean().backward()
+        self.assertGreater(sum(float(p_.grad.abs().sum()) for p_ in base.blocks[1].parameters() if p_.grad is not None), 0.)
+
+    def test_budget_cond_starts_as_dot_and_separates_depth_buckets(self):
+        base, path = build('s1x_r32_p1q50')
+        m, path2 = build('s1x_q50_bud')
+        m.load_state_dict(base.state_dict(), strict=False)
+        base.eval()
+        m.eval()
+        with torch.no_grad():
+            for r in (1, 3, 8):
+                base.eval_mode = m.eval_mode = dict(steps=r)
+                self.assertTrue(torch.allclose(base.token_losses(self.x, path), m.token_losses(self.x, path2), atol=1e-6))
+            m.bud_in[0].add_(0.3)
+            m.bud_out[0].add_(0.3)
+            base.eval_mode = m.eval_mode = dict(steps=1)
+            self.assertFalse(torch.allclose(base.token_losses(self.x, path), m.token_losses(self.x, path2)))
+            base.eval_mode = m.eval_mode = dict(steps=3)  # bucket 2: unchanged
+            self.assertTrue(torch.allclose(base.token_losses(self.x, path), m.token_losses(self.x, path2), atol=1e-6))
+        loss, calls, g = core_calls(m, path2, self.x, (0, 1))
+        self.assertGreater(float(g['bud_in'][0].abs().sum()), 0.)
+        self.assertEqual(float(g['bud_in'][3:].abs().sum()), 0.)
+
+    def test_tilt_with_separate_depth_one_readout(self):
+        m, path = build('s1x_q50_r1t')
+        m.eval()
+        m.eval_mode = dict(steps=1)
+        with torch.no_grad():
+            a = m.token_losses(self.x, path)
+            for p_ in m.tout_r1.parameters():
+                p_.add_(0.05 * torch.randn_like(p_))
+            self.assertFalse(torch.allclose(a, m.token_losses(self.x, path)))
+        loss, calls, g = core_calls(m, path, self.x, (0, 1))  # a one-loop step trains tout_r1
+        self.assertGreater(sum(float(v.abs().sum()) for k, v in g.items() if k.startswith('tout_r1.')), 0.)

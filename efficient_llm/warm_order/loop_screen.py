@@ -2802,6 +2802,18 @@ SPECS[f'{_P50}s1x_r32_sctinc'] = dict(_R32, steps=17408, dotrec=dict(_R32['dotre
 SPECS[f'{_P50}tr_r32b8_sct_eqt'] = dict(_R32, steps=70144, dotrec=dict(_R32['dotrec'], tout_tap=dict(alpha=1., min_depth=2,
                                                                                                     grad=True)))
 SPECS[f'{_P50}tr_r32b8_tinc_eqt'] = dict(_R32, steps=72960, dotrec=dict(_R32['dotrec'], tin_coda=True))
+# L269 (22 Dec; the goal: low loops good AND the 8 -> 32 gain kept). Training at depth 1 through shared parts made every
+# model flat after ~8 loops. Which part carries the conflict? (fx1ri) the fused one-loop loss with a separate depth-1
+# T_out whose loss reaches only the readout (r1_iso: the loop-1 state and e detached for that branch) - the core learns
+# from deep exits only; (q50_bud) the 50% tilt with ELR-style budget conditioning (offsets on the T_in / T_out anchors
+# per bucket of the total depth); (q50_r1t) the 50% tilt with a separate depth-1 T_out. Equal time: fx1ri as fx1
+# (16,704); the tilt arms as s1x_r32_p1q50 (32,192; < 1% extra).
+SPECS[f'{_P50}s1x_r32_fx1ri'] = dict(SPECS[f'{_P50}s1x_r32_fx1r'], dotrec=dict(SPECS[f'{_P50}s1x_r32_fx1r']['dotrec'],
+                                                                                r1_iso=True))
+SPECS[f'{_P50}s1x_q50_bud'] = dict(SPECS[f'{_P50}s1x_r32_p1q50'], dotrec=dict(SPECS[f'{_P50}s1x_r32_p1q50']['dotrec'],
+                                                                               budget_cond=True))
+SPECS[f'{_P50}s1x_q50_r1t'] = dict(SPECS[f'{_P50}s1x_r32_p1q50'], dotrec=dict(SPECS[f'{_P50}s1x_r32_p1q50']['dotrec'],
+                                                                               tout_r1=True))
 # L258b (user, 20 Dec: "the shortcut / multi-loss ideas are all for deep training"; L257: the shortcut did not keep the
 # low loops, the two-pass window was the cheap win): the deep recipe with the two-pass window (tr_m4b2) plus a direct
 # loss at one loop on a quarter of the rows (depth_aux_r1 0.5, depth_aux_rows 0.25) - every deep step also trains the

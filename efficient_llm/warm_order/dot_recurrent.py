@@ -1602,6 +1602,18 @@ class DotRecurrent(EmbeddingAnchor):
             n, k = self.train_steps if self.train_steps is not None else self.sample_steps(0)
         else:
             n, k = self.eval_mode.get('steps', self.mean_recurrence), 0
+        if getattr(self, 'bud_in', None) is not None:
+            # L269 (ELR-style budget conditioning; 22 Dec, the goal: low loops good AND the deep gain kept): every pass
+            # and the readout know the forward's total depth R through learned offsets (zero-init) on the T_in / T_out
+            # anchors, one per bucket ceil(log2 R) in 0..6 (1, 2, 3-4, 5-8, 9-16, 17-32, 33+)
+            if a is None:
+                raise ValueError('budget_cond needs the we anchor cache')
+            bi = min(int(math.ceil(math.log2(max(n + k, 1)))), self.bud_in.shape[0] - 1)
+            it = len(self.translators) - 1
+            a = list(a)
+            a[0] = a[0] + self.bud_in[bi].to(a[0].dtype)
+            a[it] = a[it] + self.bud_out[bi].to(a[it].dtype)
+            a = tuple(a)
         dt = x.device.type
         # as HuginnLM.hidden: no autocast weight cache in the no-grad recurrences (it would cut later gradients)
         amp = (torch.autocast(dt, dtype=torch.get_autocast_dtype(dt), cache_enabled=False)
@@ -1675,8 +1687,14 @@ class DotRecurrent(EmbeddingAnchor):
             a2 = None if a is None else tuple(None if t is None else torch.cat([t, t], 0) for t in a)
             self._exit_r = int(n + k)
             self._r1_rows = s1.shape[0]  # L267: the first half exits at depth 1
+            # L269 r1_iso: the one-loop loss reaches only the readout (its state and e detached): the core and the
+            # prelude learn from the deep exit alone, as in plain deep training
+            iso = bool(self.f.get('r1_iso'))
+            s1r, e1 = (s1.detach(), e.detach()) if iso else (s1, e)
+            if iso and a2 is not None:
+                a2 = tuple(None if t is None else torch.cat([t[:s1.shape[0]].detach(), t[s1.shape[0]:]], 0) for t in a2)
             try:
-                return self._out(torch.cat([s1, sR], 0), torch.cat([e, e], 0), torch.cat([pos, pos], 0), segments, a2)
+                return self._out(torch.cat([s1r, sR], 0), torch.cat([e1, e], 0), torch.cat([pos, pos], 0), segments, a2)
             finally:
                 self._r1_rows = None
         pk = getattr(self, '_pack_rows', None)
@@ -2787,6 +2805,12 @@ class DotPair(DotRecurrent):
         # L267 (22 Dec; the goal: r1 good AND the deep-loop gain kept): a separate head translator for exits at depth 1
         # (a copy of T_out at init, so the start equals DOT). A fused / shared one-loop loss through the shared T_out made
         # the model flat after ~8 loops; here the depth-1 readout has its own T_out (the coda stays shared)
+        self.bud_in = self.bud_out = None
+        if f.get('budget_cond'):  # L269: depth-budget offsets on the T_in / T_out anchors (zero-init: the start equals DOT)
+            if f.get('t_form') != 'we' or f.get('no_anchor_cache') or len(self.translators) < 2:
+                raise ValueError('budget_cond: the we translators with the anchor cache')
+            self.bud_in = nn.Parameter(torch.zeros(7, self.c.d))
+            self.bud_out = nn.Parameter(torch.zeros(7, self.c.d))
         self.tout_r1 = None
         if f.get('tout_r1'):
             if (f.get('traj_out') or f.get('tout_lens') or f.get('tout_alt') or f.get('bai') or f.get('tout_skip')
