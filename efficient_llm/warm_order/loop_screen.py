@@ -2796,6 +2796,12 @@ SPECS[f'{_P50}s1x_r32_fx1r'] = dict(SPECS[f'{_P50}s1x_r32_fx1'], dotrec=dict(SPE
                                                                               tout_r1=True))
 SPECS[f'{_P50}s1x_r32_sctinc'] = dict(_R32, steps=17408, dotrec=dict(_R32['dotrec'], tin_coda=True,
                                                                      tout_tap=dict(alpha=1., min_depth=2, grad=True)))
+# L268 (user, 22 Dec: "run sct or tinc at 4x if needed"): the two readout fixes that kept the 8 -> 32 gain at 1x, at 4x on
+# the plain Huginn-depth recipe, equal time with tr_r32b8_eqw2 (72,960 steps): sct +4% per step -> 70,144; tinc +0.6%
+# (< 1%) -> 72,960.
+SPECS[f'{_P50}tr_r32b8_sct_eqt'] = dict(_R32, steps=70144, dotrec=dict(_R32['dotrec'], tout_tap=dict(alpha=1., min_depth=2,
+                                                                                                    grad=True)))
+SPECS[f'{_P50}tr_r32b8_tinc_eqt'] = dict(_R32, steps=72960, dotrec=dict(_R32['dotrec'], tin_coda=True))
 # L258b (user, 20 Dec: "the shortcut / multi-loss ideas are all for deep training"; L257: the shortcut did not keep the
 # low loops, the two-pass window was the cheap win): the deep recipe with the two-pass window (tr_m4b2) plus a direct
 # loss at one loop on a quarter of the rows (depth_aux_r1 0.5, depth_aux_rows 0.25) - every deep step also trains the
