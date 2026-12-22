@@ -2802,6 +2802,14 @@ SPECS[f'{_P50}s1x_r32_sctinc'] = dict(_R32, steps=17408, dotrec=dict(_R32['dotre
 SPECS[f'{_P50}tr_r32b8_sct_eqt'] = dict(_R32, steps=70144, dotrec=dict(_R32['dotrec'], tout_tap=dict(alpha=1., min_depth=2,
                                                                                                     grad=True)))
 SPECS[f'{_P50}tr_r32b8_tinc_eqt'] = dict(_R32, steps=72960, dotrec=dict(_R32['dotrec'], tin_coda=True))
+# L270 (user, 22 Dec): three readout variants on the plain Huginn-depth recipe at 1x (equal time with s1x_r32):
+#  tinc1 - tinc switched off at exit depth 1 ("khi R = 1 thì tắt hiệu ứng này đi"); 18,240 steps.
+#  tinT  - the final pass's T_in output added inside T_out like sct: T_out(s_R + u_R, e), alpha 1, depth >= 2; 18,240.
+#  sctg  - the loop-1 state added after T_out like tinc: T_out(s_R, e) + g * s_1, g per channel, zero-init, every depth,
+#          loop 1 with its own graph (sct's +4%) -> 17,536 steps.
+SPECS[f'{_P50}s1x_r32_tinc1'] = dict(_R32, steps=18240, dotrec=dict(_R32['dotrec'], tin_coda=True, tin_coda_min_depth=2))
+SPECS[f'{_P50}s1x_r32_tinT'] = dict(_R32, steps=18240, dotrec=dict(_R32['dotrec'], tin_tap=dict(alpha=1., min_depth=2)))
+SPECS[f'{_P50}s1x_r32_sctg'] = dict(_R32, steps=17536, dotrec=dict(_R32['dotrec'], s1_gate=True))
 # L269 (22 Dec; the goal: low loops good AND the 8 -> 32 gain kept). Training at depth 1 through shared parts made every
 # model flat after ~8 loops. Which part carries the conflict? (fx1ri) the fused one-loop loss with a separate depth-1
 # T_out whose loss reaches only the readout (r1_iso: the loop-1 state and e detached for that branch) - the core learns

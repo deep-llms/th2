@@ -136,3 +136,48 @@ class TestL269(unittest.TestCase):
             self.assertFalse(torch.allclose(a, m.token_losses(self.x, path)))
         loss, calls, g = core_calls(m, path, self.x, (0, 1))  # a one-loop step trains tout_r1
         self.assertGreater(sum(float(v.abs().sum()) for k, v in g.items() if k.startswith('tout_r1.')), 0.)
+
+
+class TestL270(unittest.TestCase):
+    x = torch.randint(0, 1000, (2, 64))
+
+    def _pair(self, t):
+        base, path = build('s1x_r32')
+        m, path2 = build(t)
+        m.load_state_dict(base.state_dict(), strict=False)
+        base.eval()
+        m.eval()
+        return base, path, m, path2
+
+    def _same(self, base, path, m, path2, r):
+        base.eval_mode = m.eval_mode = dict(steps=r)
+        with torch.no_grad():
+            return torch.allclose(base.token_losses(self.x, path), m.token_losses(self.x, path2), atol=1e-6)
+
+    def test_tinc_off_at_depth_one(self):
+        base, path, m, path2 = self._pair('s1x_r32_tinc1')
+        with torch.no_grad():
+            m.tin_coda_g.fill_(0.5)
+        self.assertTrue(self._same(base, path, m, path2, 1))
+        self.assertFalse(self._same(base, path, m, path2, 3))
+
+    def test_tin_tap_inside_tout(self):
+        base, path, m, path2 = self._pair('s1x_r32_tinT')
+        self.assertTrue(self._same(base, path, m, path2, 1))
+        self.assertFalse(self._same(base, path, m, path2, 3))
+        loss, calls, g = core_calls(m, path2, self.x, (2, 3))
+        self.assertTrue(loss == loss)
+
+    def test_s1_gate_after_tout(self):
+        base, path, m, path2 = self._pair('s1x_r32_sctg')
+        for r in (1, 3):
+            self.assertTrue(self._same(base, path, m, path2, r))  # zero-init gate
+        with torch.no_grad():
+            m.s1_gate_g.fill_(0.5)
+        for r in (1, 3):
+            self.assertFalse(self._same(base, path, m, path2, r))
+        with torch.no_grad():
+            m.s1_gate_g.zero_()
+        loss, calls, g = core_calls(m, path2, self.x, (3, 2))  # loop 1 before the window keeps its own graph
+        self.assertEqual(calls, sorted(list(range(6)) * 3))
+        self.assertGreater(float(g['s1_gate_g'].abs().sum()), 0.)

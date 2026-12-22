@@ -1663,7 +1663,7 @@ class DotRecurrent(EmbeddingAnchor):
         # state entering every later loop (before its T_in), g a learned scalar (zero-init: the start equals DOT); the
         # loop-1 state keeps its own graph as for tout_tap
         tt, se, self._tt = self.f.get('tout_tap'), bool(self.f.get('s1_every')), None
-        cap = tt is not None or se
+        cap = tt is not None or se or getattr(self, 's1_gate_g', None) is not None  # L270 s1_gate reads s_1 too
         tt_grad = cap and bool((tt or {}).get('grad', True)) and self.training and torch.is_grad_enabled()
         if cap and (fuse or sc or traj is not None or fbk or self.f.get('full_backprop') or getattr(self, '_pack_rows', None)
                     or getattr(self, 'tout_lens', None) is not None or not self.final_t):
@@ -1774,10 +1774,17 @@ class DotRecurrent(EmbeddingAnchor):
             raise NotImplementedError('the token-mixing translator assumes single-document rows (segments=None)')
         lens, r = getattr(self, 'tout_lens', None), getattr(self, '_exit_r', 1)
         tt = getattr(self, '_tt', None)
+        s1v = tt
         if tt is not None:  # L262b: + alpha x the loop-1 state, at exit depth >= min_depth
             self._tt = None
             if self.f.get('tout_tap') and r >= int(self.f['tout_tap'].get('min_depth', 2)):
                 s = s + float(self.f['tout_tap']['alpha']) * tt.to(s.dtype)
+        tit = self.f.get('tin_tap')
+        if tit and r >= int(tit.get('min_depth', 2)):  # L270: + alpha x the final pass's T_in output, inside T_out
+            tin_ = getattr(self, '_tin_last', None)
+            if tin_ is None or tin_.shape != s.shape:
+                raise RuntimeError('tin_tap: no T_in output of this forward')
+            s = s + float(tit['alpha']) * tin_.to(s.dtype)
         traj = getattr(self, '_traj_states', None)
         if traj:  # L226: trajectory readout at T_out
             h = self._traj_mix(traj, e, a, getattr(self, '_traj_t', None) if self.f.get('traj_keep') else None)
@@ -1820,7 +1827,13 @@ class DotRecurrent(EmbeddingAnchor):
                 tin, self._tin_last = self._tin_last, None
                 if tin is None or tin.shape != h.shape:
                     raise RuntimeError('tin_coda: no T_in output of this forward')
-                h = h + g_.to(h.dtype) * tin.to(h.dtype)
+                if r >= int(self.f.get('tin_coda_min_depth', 1)):  # L270: optionally off below a depth
+                    h = h + g_.to(h.dtype) * tin.to(h.dtype)
+            g1 = getattr(self, 's1_gate_g', None)
+            if g1 is not None:  # L270: + g1 * (the loop-1 state) after T_out, at every depth (tinc's form for s_1)
+                if s1v is None or s1v.shape != h.shape:
+                    raise RuntimeError('s1_gate: no loop-1 state of this forward')
+                h = h + g1.to(h.dtype) * s1v.to(h.dtype)
         if not self.coda:
             return h
         h = self.blocks[3](h, pos, segments)
@@ -2802,6 +2815,9 @@ class DotPair(DotRecurrent):
         # (so the start equals DOT); the plain readout only
         self.tin_coda_g = nn.Parameter(torch.zeros(self.c.d)) if f.get('tin_coda') else None
         self.s1_every_g = nn.Parameter(torch.zeros(())) if f.get('s1_every') else None  # L262c: zero-init scalar
+        self.s1_gate_g = nn.Parameter(torch.zeros(self.c.d)) if f.get('s1_gate') else None  # L270: zero-init per channel
+        if (self.s1_gate_g is not None or f.get('tin_tap')) and (f.get('traj_out') or f.get('tout_lens') or not self.coda):
+            raise ValueError('s1_gate / tin_tap: plain readout with a coda only')
         # L267 (22 Dec; the goal: r1 good AND the deep-loop gain kept): a separate head translator for exits at depth 1
         # (a copy of T_out at init, so the start equals DOT). A fused / shared one-loop loss through the shared T_out made
         # the model flat after ~8 loops; here the depth-1 readout has its own T_out (the coda stays shared)
@@ -3134,7 +3150,7 @@ class DotPair(DotRecurrent):
             g, b = dsig.to(s.dtype).chunk(2, -1)
             h = self._tx(0, s, e, a) * (1 + g) + b
         h_in = h
-        if getattr(self, 'tin_coda_g', None) is not None:  # L262: the coda also reads the last pass's T_in output
+        if getattr(self, 'tin_coda_g', None) is not None or self.f.get('tin_tap'):  # L262 / L270: the last pass's T_in output
             self._tin_last = h_in
         mids = dict(zip(self.t_mid_at, range(len(self._mids()))))
         core_blocks = (self.blocks[1], self.blocks[2], *self.core_extra)
