@@ -2750,6 +2750,13 @@ SPECS[f'{_P50}s1x_eqw2'] = dict(SPECS[f'{_P50}eqw2'], steps=18240)
 # log-uniform mixture at 4x, equal time with plain tr_r32b8 from the B200 1x step times (log-uniform 38,784 steps in
 # 8,760 s, plain 18,240 in 8,913 s -> x0.4622 per step) -> 35,750 s / (0.4622 x 0.490 s) = 157,824 steps.
 SPECS[f'{_P50}tr_r32b8_loguni_eqt'] = dict(SPECS[f'{_P50}s1x_loguni32'], steps=157824)
+# L266 (22 Dec, after L262 / L262b: tinc and sct passed on the plain r32 recipe): stacked on the 50% one-loop tilt at
+# 1x (control s1x_r32_p1q50 of L261s, 32,192 steps). sct costs +4% on deep steps only (a one-loop exit adds nothing):
+# 0.852 of the tilt's step time is deep -> +3.4% -> 31,104 steps; tinc +0.5% -> equal steps.
+_Q50 = SPECS[f'{_P50}s1x_r32_p1q50']
+SPECS[f'{_P50}s1x_q50_sct'] = dict(_Q50, steps=31104, dotrec=dict(_Q50['dotrec'], tout_tap=dict(alpha=1., min_depth=2,
+                                                                                               grad=True)))
+SPECS[f'{_P50}s1x_q50_tinc'] = dict(_Q50, dotrec=dict(_Q50['dotrec'], tin_coda=True))
 # L262 (user, 21 Dec): at the Huginn-depth recipe, 1x screen with the same budget as s1x_r32 (equal time; local A100,
 # batch 16, depth 33, backprop 8: plain 0.930 s, shortcut with tap gradient 0.945 s (+1.6% -> 17,920 steps), shortcut
 # detached 0.934 s, T_in -> coda 0.936 s, no T_out 0.935 s (< 1%: 18,240 steps)).
@@ -2775,6 +2782,11 @@ SPECS[f'{_P50}s1x_r32_sct'] = dict(_R32, steps=17536, dotrec=dict(_R32['dotrec']
 # (zero-init), loop 1 with its own graph. A100 batch 16 depth 33: 0.974 / 0.977 s vs 0.935 s (+4.3-4.6%) -> 17,472 steps.
 SPECS[f'{_P50}s1x_r32_traj'] = dict(_R32, steps=17472, dotrec=dict(_R32['dotrec'], traj_out=True))
 SPECS[f'{_P50}s1x_r32_s1e'] = dict(_R32, steps=17472, dotrec=dict(_R32['dotrec'], s1_every=True))
+# L262d (22 Dec: s1x_r32_traj OOMed at the long tail of Huginn's depth sampler, both seeds near the end; user's wording:
+# "the last loop attends to the hidden states of the first few loops"): attention over (anchor, s_1..s_4, s_R) only.
+# A100 batch 16 depth 33: 0.941 s vs 0.932 s (+0.9%), peak 28.7 GB -> equal steps with s1x_r32.
+SPECS[f'{_P50}s1x_r32_traj4'] = dict(SPECS[f'{_P50}s1x_r32_traj'], steps=18240, dotrec=dict(
+    SPECS[f'{_P50}s1x_r32_traj']['dotrec'], traj_keep=4))
 # L258b (user, 20 Dec: "the shortcut / multi-loss ideas are all for deep training"; L257: the shortcut did not keep the
 # low loops, the two-pass window was the cheap win): the deep recipe with the two-pass window (tr_m4b2) plus a direct
 # loss at one loop on a quarter of the rows (depth_aux_r1 0.5, depth_aux_rows 0.25) - every deep step also trains the

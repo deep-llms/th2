@@ -178,3 +178,39 @@ class TestL262(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestL262d(unittest.TestCase):
+    x = torch.randint(0, 1000, (2, 64))
+
+    def test_traj_keep_equals_full_when_it_keeps_every_state(self):
+        full, path = build('s1x_r32_traj')
+        kept, _ = build('s1x_r32_traj', traj_keep=64)
+        kept.load_state_dict(full.state_dict())
+        for m in (full, kept):
+            m.eval()
+        with torch.no_grad():
+            for r in (1, 3, 6):
+                full.eval_mode = kept.eval_mode = dict(steps=r)
+                self.assertTrue(torch.allclose(full.token_losses(self.x, path), kept.token_losses(self.x, path), atol=1e-6))
+        l1, _, _ = core_calls(full, path, self.x, (3, 3))
+        l2, _, _ = core_calls(kept, path, self.x, (3, 3))
+        self.assertAlmostEqual(l1, l2, places=5)
+
+    def test_traj_keep_subset_trains_and_matches_eval(self):
+        m, path = build('s1x_r32_traj', traj_keep=2)
+        full, _ = build('s1x_r32_traj')
+        m.load_state_dict(full.state_dict())
+        with torch.no_grad():
+            for x in (m, full):
+                x.eval()
+                x.eval_mode = dict(steps=1)
+            self.assertTrue(torch.allclose(m.token_losses(self.x, path), full.token_losses(self.x, path), atol=1e-6))
+            m.eval_mode = full.eval_mode = dict(steps=6)
+            self.assertFalse(torch.allclose(m.token_losses(self.x, path), full.token_losses(self.x, path)))
+        loss, calls, g = core_calls(m, path, self.x, (4, 2))  # depth 6: keeps s_1, s_2 and s_6
+        self.assertEqual(m._traj_t, [1, 2, 6])
+        m.eval()
+        m.eval_mode = dict(steps=6)
+        with torch.no_grad():
+            self.assertAlmostEqual(float(m.token_losses(self.x, path).mean()), loss, places=4)

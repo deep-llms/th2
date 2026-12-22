@@ -1619,6 +1619,9 @@ class DotRecurrent(EmbeddingAnchor):
               else (lambda i: {}))  # L145 / L155 / L164: loop index
         fbk, fb = bool(self.f.get('feedback')), None
         traj = [] if getattr(self, 'traj_wq', None) is not None else None  # L226: every recurrence's state
+        # L262d (22 Dec: the full trajectory OOMed at Huginn depth's long tail; user: "the last loop attends to the hidden
+        # states of the first few loops"): traj_keep = k keeps only s_1..s_k and the final state, with their loop indices
+        tk, traj_t = self.f.get('traj_keep'), []
         # L257 (docs/DOT_DIRECT_SHORTCUTS_20261220.md, variant A; user, 20 Dec: train deep like Huginn while the early
         # passes stay good): at total depth R >= min_depth, the outputs of selected (pass, core block) applications are
         # kept with their own graph and alpha * their mean is added to the detached state entering pass R (training and
@@ -1707,8 +1710,9 @@ class DotRecurrent(EmbeddingAnchor):
                     if cap and i == 0:
                         self._tt = s
                 self._tap_at = None
-                if traj is not None:
+                if traj is not None and (tk is None or i + 1 <= tk or i + 1 == n + k):
                     traj.append(s)
+                    traj_t.append(i + 1)
                 if fbk and i + 1 < n + k:  # L187: the draft readout of this recurrence (no gradient)
                     fb = self._out(s, e, pos, segments, a)
         # full_backprop (A') keeps every recurrence on the gradient path (up to 20 in Huginn's sequence): checkpoint
@@ -1729,13 +1733,15 @@ class DotRecurrent(EmbeddingAnchor):
             self._tap_at = None
             if cap and n + j == 0:  # L262b: loop 1 inside the backprop window - its state, graph shared
                 self._tt = s
-            if traj is not None:
+            if traj is not None and (tk is None or n + j + 1 <= tk or j + 1 == k):
                 traj.append(s)
+                traj_t.append(n + j + 1)
             if fbk and j + 1 < k:
                 with torch.no_grad():
                     fb = self._out(s, e, pos, segments, a)
         self._exit_r = int(n + k)  # L186: the exit depth (the lens reads it; _out is never checkpointed)
         self._traj_states = traj
+        self._traj_t = traj_t
         try:
             return self._out(s, e, pos, segments, a)
         finally:
@@ -1752,7 +1758,7 @@ class DotRecurrent(EmbeddingAnchor):
                 s = s + float(self.f['tout_tap']['alpha']) * tt.to(s.dtype)
         traj = getattr(self, '_traj_states', None)
         if traj:  # L226: trajectory readout at T_out
-            h = self._traj_mix(traj, e, a)
+            h = self._traj_mix(traj, e, a, getattr(self, '_traj_t', None) if self.f.get('traj_keep') else None)
             if not self.coda:
                 return h
             h = self.blocks[3](h, pos, segments)
@@ -1793,7 +1799,7 @@ class DotRecurrent(EmbeddingAnchor):
             h = block(h, pos, segments)
         return h
 
-    def _traj_mix(self, states, e, a=None):
+    def _traj_mix(self, states, e, a=None, ts=None):
         """L226: depth attention of every token and head group over (a_1, s_1, ..., s_r), normalised by T_out's norm."""
         i = len(self.translators) - 1
         u = self.translators[i].anchor(e) if a is None else a[i]
@@ -1807,7 +1813,11 @@ class DotRecurrent(EmbeddingAnchor):
         logits = torch.einsum('btgd,btrgd->btrg', q, k) / math.sqrt(dg)
         delta, gamma = self.traj_bias.float()
         t = torch.arange(1, R + 1, device=u.device, dtype=torch.float32)
-        prior = gamma.unsqueeze(0) * ((t - R) / R).unsqueeze(-1)  # (R, G), <= 0, 0 at t = r
+        Rd = R
+        if ts is not None:  # L262d: a subset of the loops - their own indices, the exit depth as the reference
+            t = torch.tensor(ts, device=u.device, dtype=torch.float32)
+            Rd = float(ts[-1])
+        prior = gamma.unsqueeze(0) * ((t - Rd) / Rd).unsqueeze(-1)  # (R, G), <= 0, 0 at t = r
         anchor_bias = delta + torch.logsumexp(prior, 0)  # (G,): the anchor's prior weight stays 1/2 at every r
         bias = torch.cat([anchor_bias.unsqueeze(0), prior], 0)  # (R + 1, G)
         w = torch.softmax(logits + bias, dim=2)
