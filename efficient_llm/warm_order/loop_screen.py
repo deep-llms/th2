@@ -2810,6 +2810,9 @@ SPECS[f'{_P50}tr_r32b8_tinc_eqt'] = dict(_R32, steps=72960, dotrec=dict(_R32['do
 SPECS[f'{_P50}s1x_r32_tinc1'] = dict(_R32, steps=18240, dotrec=dict(_R32['dotrec'], tin_coda=True, tin_coda_min_depth=2))
 SPECS[f'{_P50}s1x_r32_tinT'] = dict(_R32, steps=18240, dotrec=dict(_R32['dotrec'], tin_tap=dict(alpha=1., min_depth=2)))
 SPECS[f'{_P50}s1x_r32_sctg'] = dict(_R32, steps=17536, dotrec=dict(_R32['dotrec'], s1_gate=True))
+# L271 (22 Dec, after reading ELR 2610.12582 in full): ELR's adaptive-delta state update on the plain Huginn-depth recipe,
+# 1x, equal time with s1x_r32 (steps set from the measured step time)
+SPECS[f'{_P50}s1x_r32_elrd'] = dict(_R32, steps=17792, dotrec=dict(_R32['dotrec'], elr_delta=True))
 # L269 (22 Dec; the goal: low loops good AND the 8 -> 32 gain kept). Training at depth 1 through shared parts made every
 # model flat after ~8 loops. Which part carries the conflict? (fx1ri) the fused one-loop loss with a separate depth-1
 # T_out whose loss reaches only the readout (r1_iso: the loop-1 state and e detached for that branch) - the core learns

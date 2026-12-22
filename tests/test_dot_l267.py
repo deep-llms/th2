@@ -181,3 +181,39 @@ class TestL270(unittest.TestCase):
         loss, calls, g = core_calls(m, path2, self.x, (3, 2))  # loop 1 before the window keeps its own graph
         self.assertEqual(calls, sorted(list(range(6)) * 3))
         self.assertGreater(float(g['s1_gate_g'].abs().sum()), 0.)
+
+
+class TestL271(unittest.TestCase):
+    x = torch.randint(0, 1000, (2, 64))
+
+    def test_spec_and_params(self):
+        a, b = SPECS[P + 's1x_r32_elrd'], SPECS[P + 's1x_r32']
+        self.assertEqual({k for k in set(a['dotrec']) | set(b['dotrec']) if a['dotrec'].get(k) != b['dotrec'].get(k)},
+                         {'elr_delta'})
+        base, _ = build('s1x_r32')
+        m, _ = build('s1x_r32_elrd')
+        d = m.c.d
+        extra = sum(p.numel() for p in m.parameters()) - sum(p.numel() for p in base.parameters())
+        self.assertEqual(extra, d * d + 2 * d)
+
+    def test_update_rule_at_init(self):
+        m, path = build('s1x_r32_elrd')
+        m.eval()
+        s = torch.randn(2, 64, m.c.d)
+        e = torch.randn(2, 64, m.c.d)
+        pos = torch.arange(64).expand(2, 64)
+        wb, m.elr_wb = m.elr_wb, None
+        with torch.no_grad():
+            h = m._recur(s, e, pos, None, loop=1)  # 'replace' (the plain update)
+            m.elr_wb = wb
+            y = m._recur(s, e, pos, None, loop=1)
+        beta = float(torch.nn.functional.softplus(torch.zeros(()))) * 0.5
+        self.assertAlmostEqual(beta, 0.34657, places=4)
+        self.assertTrue(torch.allclose(y, s + beta * (h - s), atol=1e-4))
+
+    def test_gate_trains_in_the_window(self):
+        m, path = build('s1x_r32_elrd')
+        loss, calls, g = core_calls(m, path, self.x, (3, 2))
+        self.assertEqual(calls, sorted(list(range(6)) * 2))
+        for n in ('elr_wb.weight', 'elr_wb.bias', 'elr_gamma'):
+            self.assertGreater(float(g[n].abs().sum()), 0., n)

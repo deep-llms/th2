@@ -2816,6 +2816,19 @@ class DotPair(DotRecurrent):
         self.tin_coda_g = nn.Parameter(torch.zeros(self.c.d)) if f.get('tin_coda') else None
         self.s1_every_g = nn.Parameter(torch.zeros(())) if f.get('s1_every') else None  # L262c: zero-init scalar
         self.s1_gate_g = nn.Parameter(torch.zeros(self.c.d)) if f.get('s1_gate') else None  # L270: zero-init per channel
+        # L271 (ELR, arXiv 2610.12582 Eq. 2, read in full 22 Dec): the adaptive-delta state update in place of 'replace' -
+        # s_i = s_(i-1) + beta_i * (core(h_i) - s_(i-1)), beta_i = sigmoid(W_b h_i + b_b) * softplus(gamma) per token and
+        # channel, h_i the core's input (here T_in(s_(i-1), e), ELR's s~_i); W_b, b_b, gamma zero-init (beta = 0.35),
+        # shared by every loop, d^2 + 2d parameters (W_b is a linear map -> Muon, like the other core matrices)
+        self.elr_wb = self.elr_gamma = None
+        if f.get('elr_delta'):
+            if any(f.get(k_) for k_ in ('highway', 'multires', 'loop_layers', 't_roles', 'bai', 'bo', 'tout_every',
+                                         'full_backprop', 'shortcut')) or self.sand is not None:
+                raise ValueError('elr_delta: plain core loop only')
+            self.elr_wb = nn.Linear(self.c.d, self.c.d, bias=True)
+            nn.init.zeros_(self.elr_wb.weight)
+            nn.init.zeros_(self.elr_wb.bias)
+            self.elr_gamma = nn.Parameter(torch.zeros(self.c.d))
         if (self.s1_gate_g is not None or f.get('tin_tap')) and (f.get('traj_out') or f.get('tout_lens') or not self.coda):
             raise ValueError('s1_gate / tin_tap: plain readout with a coda only')
         # L267 (22 Dec; the goal: r1 good AND the deep-loop gain kept): a separate head translator for exits at depth 1
@@ -3286,6 +3299,9 @@ class DotPair(DotRecurrent):
             g = (torch.sigmoid(h_in.float() @ self.hw_w.float() + self.hw_beta.float()).unsqueeze(-1)
                  if self.f['highway'] == 'tokgate' else torch.sigmoid(self.hw_beta.float()))
             return (s.float() + 2. ** -(loop - 2) * g * (h.float() - h_in.float())).to(h.dtype)
+        if getattr(self, 'elr_wb', None) is not None:  # L271: ELR adaptive delta (every loop, loop 1 included)
+            beta = torch.sigmoid(self.elr_wb(h_in).float()) * F.softplus(self.elr_gamma.float())
+            return (s.float() + beta * (h.float() - s.float())).to(h.dtype)
         return h
 
     @staticmethod
