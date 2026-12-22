@@ -1,5 +1,5 @@
 #1 +60+a
-#th2-wbpa-dot-pool-health-20261221-a29
+#th2-wbpa-dot-pool-health-20261221-a30
 set -uo pipefail
 printf 'READ_ONLY_POOL_HEALTH (never signals a process)\n'
 date -u
@@ -9,7 +9,7 @@ pool=$pooldir/state
 "$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" 2>&1 | head -n 70 | cut -c1-260
 tail -n 12 "$pooldir/daemon.log" | cut -c1-300
 for f in failure.json handoff-failure.json terminal.json; do test -e "$pool/$f" && { printf 'POOL %s: ' "$f"; head -c 600 "$pool/$f"; printf '\n'; }; done
-for out in /mnt/local/_outputs/deep-llms_th2/dot_wbpa_l26[1-9]*_2026122[2-9]; do
+for out in /mnt/local/_outputs/deep-llms_th2/dot_wbpa_l268_2026122[2-9] /mnt/local/_outputs/deep-llms_th2/dot_wbpa_l27[0-9]*_202612[23][0-9]; do
   test -d "$out/run" || continue
   base=$out/run
   printf '== %s\n' "${out##*/}"
