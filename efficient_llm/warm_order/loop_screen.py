@@ -2728,6 +2728,14 @@ for _t, _st, _p, _fr in (('lt125h', 76928, .5, .875), ('lt125f', 81344, 1., .875
                          ('p1q10', 79488, .1, 0.)):
     SPECS[f'{_P50}tr_r32b8_{_t}_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=_st, dotrec=dict(
         SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], depth_p1=_p, **({'depth_p1_from': _fr} if _fr else {})))
+# L277 (user, 23 Dec: "sct / tinc but with weight 0.1 when combined with T_out, only in the last phase, only 10-20% of the
+# steps"): the plain Huginn-depth recipe; the readout branch is off for the first 87.5% of the steps (the same window as
+# L275) and on, scaled by 0.1, for the last 12.5% and at evaluation. sct keeps loop 1's own graph while on (+4% per
+# step on the A100) -> 72,960 / (1 + 0.04 x 0.125) = 72,576 steps; tinc costs as plain -> 72,960.
+SPECS[f'{_P50}tr_r32b8_sctL_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=72576, dotrec=dict(
+    SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], tout_tap=dict(alpha=.1, min_depth=2, grad=True, **{'from': .875})))
+SPECS[f'{_P50}tr_r32b8_tincL_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=72960, dotrec=dict(
+    SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], tin_coda=True, tin_coda_scale=.1, tin_coda_from=.875))
 # L264 (22 Dec, prior check: ELR 2610.12582 and Dory 2611.03998 mix loop counts within each update, with forced
 # one-loop replicas): the within-update form at the same 50% one-loop share as tr_r32b8_p1q50_eqt - every step, half
 # the rows at depth 1 and half at the sampled Huginn depth (L259 pack, rows weighted equally). Local A100, batch 16,

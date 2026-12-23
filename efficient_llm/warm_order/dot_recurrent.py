@@ -1663,6 +1663,8 @@ class DotRecurrent(EmbeddingAnchor):
         # state entering every later loop (before its T_in), g a learned scalar (zero-init: the start equals DOT); the
         # loop-1 state keeps its own graph as for tout_tap
         tt, se, self._tt = self.f.get('tout_tap'), bool(self.f.get('s1_every')), None
+        if tt and not self._late_on(tt.get('from')):  # L277: sct only in the last part of training (and after it)
+            tt = None
         cap = tt is not None or se or getattr(self, 's1_gate_g', None) is not None  # L270 s1_gate reads s_1 too
         tt_grad = cap and bool((tt or {}).get('grad', True)) and self.training and torch.is_grad_enabled()
         if cap and (fuse or sc or traj is not None or fbk or self.f.get('full_backprop') or getattr(self, '_pack_rows', None)
@@ -1835,8 +1837,9 @@ class DotRecurrent(EmbeddingAnchor):
                 tin, self._tin_last = self._tin_last, None
                 if tin is None or tin.shape != h.shape:
                     raise RuntimeError('tin_coda: no T_in output of this forward')
-                if r >= int(self.f.get('tin_coda_min_depth', 1)):  # L270: optionally off below a depth
-                    h = h + g_.to(h.dtype) * tin.to(h.dtype)
+                if r >= int(self.f.get('tin_coda_min_depth', 1)) and self._late_on(self.f.get('tin_coda_from')):
+                    # L270: optionally off below a depth; L277: optionally only late in training, scaled
+                    h = h + float(self.f.get('tin_coda_scale', 1.)) * g_.to(h.dtype) * tin.to(h.dtype)
             g1 = getattr(self, 's1_gate_g', None)
             if g1 is not None:  # L270: + g1 * (the loop-1 state) after T_out, at every depth (tinc's form for s_1)
                 if s1v is None or s1v.shape != h.shape:
@@ -1848,6 +1851,11 @@ class DotRecurrent(EmbeddingAnchor):
         for block in getattr(self, 'coda_extra', ()):  # L98: a 2-layer coda
             h = block(h, pos, segments)
         return h
+
+    def _late_on(self, frac):
+        """L277: a readout branch switched on only from training progress `frac` (the trainer sets train_progress =
+        step / total before every step); a model loaded after training (no train_progress) has it on."""
+        return not frac or float(getattr(self, 'train_progress', 1.)) >= float(frac)
 
     def _traj_mix(self, states, e, a=None, ts=None):
         """L226: depth attention of every token and head group over (a_1, s_1, ..., s_r), normalised by T_out's norm."""

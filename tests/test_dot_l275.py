@@ -65,3 +65,70 @@ class TestL276(unittest.TestCase):
             b1 = m.token_losses(x, path)
             m.eval_mode = dict(steps=1, extrap=.5)
             self.assertTrue(torch.allclose(b1, m.token_losses(x, path), atol=1e-6))  # r = 1 unchanged
+
+
+class TestL277(unittest.TestCase):
+    x = torch.randint(0, 1000, (2, 48))
+
+    def _pair(self, t):
+        base, path = build(B)
+        m, path2 = build(t)
+        m.load_state_dict(base.state_dict(), strict=False)
+        return base, path, m, path2
+
+    def _eq(self, base, path, m, path2, r, prog):
+        base.eval(), m.eval()
+        base.eval_mode = m.eval_mode = dict(steps=r)
+        m.train_progress = prog
+        with torch.no_grad():
+            return torch.allclose(base.token_losses(self.x, path), m.token_losses(self.x, path2), atol=1e-6)
+
+    def test_specs(self):
+        b = SPECS[P + B]['dotrec']
+        a = SPECS[P + 'tr_r32b8_sctL_eqt']
+        self.assertEqual(a['dotrec']['tout_tap'], {'alpha': .1, 'min_depth': 2, 'grad': True, 'from': .875})
+        self.assertEqual({k for k in set(a['dotrec']) | set(b) if a['dotrec'].get(k) != b.get(k)}, {'tout_tap'})
+        c = SPECS[P + 'tr_r32b8_tincL_eqt']
+        self.assertEqual({k for k in set(c['dotrec']) | set(b) if c['dotrec'].get(k) != b.get(k)},
+                         {'tin_coda', 'tin_coda_scale', 'tin_coda_from'})
+        self.assertEqual((a['steps'], c['steps']), (72576, 72960))
+
+    def test_sct_late_off_before_the_window_on_after(self):
+        base, path, m, path2 = self._pair('tr_r32b8_sctL_eqt')
+        self.assertTrue(self._eq(base, path, m, path2, 3, .5))  # off before 87.5%
+        self.assertFalse(self._eq(base, path, m, path2, 3, .9))  # on after
+        self.assertTrue(self._eq(base, path, m, path2, 1, .9))  # R = 1 unchanged (min_depth 2)
+        del m.train_progress
+        self.assertFalse(self._eq(base, path, m, path2, 3, 1.))  # a loaded model (no progress) has it on
+        from tests.test_dot_l262 import core_calls
+        m.train_progress = .5
+        _, calls, _ = core_calls(m, path2, self.x, (3, 2))
+        self.assertEqual(calls, sorted(list(range(6)) * 2))  # off: no own graph for loop 1
+        m.train_progress = .9
+        _, calls, _ = core_calls(m, path2, self.x, (3, 2))
+        self.assertEqual(calls, sorted(list(range(6)) * 3))  # on: loop 1 keeps its own graph
+
+    def test_tinc_late_scaled(self):
+        base, path, m, path2 = self._pair('tr_r32b8_tincL_eqt')
+        with torch.no_grad():
+            m.tin_coda_g.fill_(.5)
+        self.assertTrue(self._eq(base, path, m, path2, 3, .5))  # off before the window
+        self.assertFalse(self._eq(base, path, m, path2, 3, .9))
+        full, pf = build('s1x_r32_tinc')  # scale 1 with g = 0.05 must equal scale 0.1 with g = 0.5
+        full.load_state_dict(base.state_dict(), strict=False)
+        with torch.no_grad():
+            full.tin_coda_g.fill_(.05)
+        full.eval(), m.eval()
+        full.eval_mode = m.eval_mode = dict(steps=3)
+        m.train_progress = .9
+        with torch.no_grad():
+            self.assertTrue(torch.allclose(full.token_losses(self.x, pf), m.token_losses(self.x, path2), atol=1e-5))
+        from tests.test_dot_l262 import core_calls
+        with torch.no_grad():
+            m.tin_coda_g.zero_()
+        m.train_progress = .5
+        _, _, g = core_calls(m, path2, self.x, (3, 2))
+        self.assertNotIn('tin_coda_g', g)  # no gradient before the window
+        m.train_progress = .9
+        _, _, g = core_calls(m, path2, self.x, (3, 2))
+        self.assertGreater(float(g['tin_coda_g'].abs().sum()), 0.)
