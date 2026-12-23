@@ -1,27 +1,35 @@
-#1 +90+a
-#th2-wbpa-dot-eval-extrap-l276-20261223-a01
+#1 +60+a
+#th2-wbpa-dot-pool-health-20261221-a36
 set -uo pipefail
-printf 'CPU-ONLY EVALUATION (no GPU, no training, never signals a process): L260 plain r32 4x s4/s5 at r2/r4/r8 with last-step extrapolation\n'
+printf 'READ_ONLY_POOL_HEALTH (never signals a process)\n'
 date -u
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
-out=/mnt/local/_outputs/deep-llms_th2/dot_eval_extrap_l276_20261223
-if [ -e "$out" ]; then echo ALREADY_STARTED; tail -n 20 "$out/log.txt" 2>/dev/null; exit 0; fi
-mkdir -p "$out/src"
-cp -r efficient_llm scripts eval resources run_experiments.py "$out/src/"
-P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
-B=/mnt/local/_outputs/deep-llms_th2/dot_wbpa_l260_20261221/run
-for s in 4 5; do test -f "$B/s$s/${P}tr_r32b8_eqw2/terminal.pt" && echo "found s$s" || echo "MISSING s$s"; done
-cat > "$out/job.sh" <<JOB
-cd "$out/src"
-for s in 4 5; do
-  CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=16 nice -n 10 "$PY" -u scripts/node_eval_override.py --rows "$data/norm/local_rows_e2x" \
-    --run "$B/s\$s/${P}tr_r32b8_eqw2" --arm ${P}tr_r32b8_eqw2 --seed \$s --steps 2 4 8 --extrap 0.5 1 --device cpu --threads 16 \
-    --output "$out/plain4x_s\$s.json"
+pooldir=/mnt/local/_outputs/deep-llms_th2/dot_pool_20261223
+pool=$pooldir/state
+"$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" 2>&1 | head -n 70 | cut -c1-260
+tail -n 12 "$pooldir/daemon.log" | cut -c1-300
+for f in failure.json handoff-failure.json terminal.json; do test -e "$pool/$f" && { printf 'POOL %s: ' "$f"; head -c 600 "$pool/$f"; printf '\n'; }; done
+for out in /mnt/local/_outputs/deep-llms_th2/dot_wbpa_l268_2026122[2-9] /mnt/local/_outputs/deep-llms_th2/dot_wbpa_l27[0-9]*_202612[23][0-9]; do
+  test -d "$out/run" || continue
+  base=$out/run
+  printf '== %s\n' "${out##*/}"
+  python3 -c "import json,sys;j=json.load(open(sys.argv[1]));print('pending',len(j['pending']),'running',j['running'])" "$base/jobs.json" 2>&1 | cut -c1-900
+  for d in "$base"/s*/*; do
+    test -d "$d" || continue
+    case "$d" in *qualification-*) continue;; esac
+    printf '%s ' "${d#$base/}"
+    python3 -c "import json,sys;p=json.load(open(sys.argv[1]));print('step',p.get('step'),'/',p.get('total'),'tok/s',round(p.get('tokens_per_s',0)))" "$d/progress.json" 2>/dev/null || printf 'no progress\n'
+    test -f "$d/summary.json" && python3 -c "import json,sys;v=json.load(open(sys.argv[1]))['nll'];j=json.load(open(sys.argv[1]));print('  SUMMARY', ' '.join(f'{k}:{v[k]:.4f}' for k in ('native','r1','r2','r4','r8','r16','r32') if k in v), 'train_s', round(j.get('train_seconds',0)))" "$d/summary.json"
+  done
+  grep -l -E "Traceback|Error" "$base"/logs/*.log 2>/dev/null || printf 'no errors in job logs\n'
+  tail -n 4 "$out/supervisor.log" 2>/dev/null | cut -c1-200
+  for f in failure.json handoff-failure.json terminal.json; do test -e "$base/$f" && { printf '%s: ' "$f"; head -c 400 "$base/$f"; printf '\n'; }; done
 done
-echo EVAL_EXTRAP_ALL_DONE
-JOB
-tmux new-session -d -s evalex_20261223 "bash $out/job.sh > $out/log.txt 2>&1"
-sleep 60
-tmux ls 2>&1 | grep evalex
-tail -n 8 "$out/log.txt"
+tmux ls 2>&1
+tail -n 8 /mnt/local/_outputs/deep-llms_th2/dot_eval_extrap_l276_20261223/log.txt 2>/dev/null
+ls -la /mnt/local/_gpu_guard/ | tail -n +2
+cat /mnt/local/_gpu_guard/DISABLED 2>/dev/null | cut -c1-300; echo
+nvidia-smi --query-gpu=index,memory.used,utilization.gpu,power.draw --format=csv,noheader
+nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader
+sha256sum /tmp/llm_pretrain_burn.py /mnt/local/_gpu_guard/gpu_guard.sh /mnt/local/_gpu_guard/polite_burn.py 2>&1
+uptime
