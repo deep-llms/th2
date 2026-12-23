@@ -308,7 +308,7 @@ class HuginnLM(_Base):
         L196: with depth_p1 (our r = 1 tilt) the step trains at (n, k) = (0, 1) with probability p1 (seeded by the step,
         as DotPair / ParcaeOfficialLM)."""
         p1 = self.f.get('depth_p1')
-        if p1:
+        if p1 and not getattr(self, '_p1_block', False):  # L275: DotRecurrent.train_loss blocks it before depth_p1_from
             g1 = torch.Generator().manual_seed(271828 + int(step))
             if float(torch.rand(1, generator=g1)) < float(p1):
                 return 0, 1

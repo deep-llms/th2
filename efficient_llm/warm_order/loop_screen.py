@@ -2719,6 +2719,15 @@ for _p, _st in ((.25, 93184), (.5, 128768)):
 # step; 50%: 128,768 in 37,030 s -> 0.0851 s per one-loop step): 0.75 x 0.0851 + 0.25 x 0.490 = 0.1863 s -> 191,872 steps.
 SPECS[f'{_P50}tr_r32b8_p1q75_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=191872, dotrec=dict(
     SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], depth_p1=.75))
+# L275 (user, 23 Dec: "idea 2 is worth more - tilt only at the end, 10-15%, maybe only in the LR anneal"; "and a 5-10%
+# one-loop tilt instead of 25 / 50%"): the plain Huginn-depth recipe with the one-loop step tilt (a) only in the last 12.5%
+# of the steps (inside Parcae's 50% linear cool-down, LR below 25% of peak), half or all of those steps at one loop, and
+# (b) through the whole run at 5% / 10%. Equal time from the B200 step times of L260 (0.490 s per deep step, 0.0851 s per
+# one-loop step): N = 35,750 s / (0.490 - 0.4049 x share), rounded down to a multiple of 64.
+for _t, _st, _p, _fr in (('lt125h', 76928, .5, .875), ('lt125f', 81344, 1., .875), ('p1q5', 76096, .05, 0.),
+                         ('p1q10', 79488, .1, 0.)):
+    SPECS[f'{_P50}tr_r32b8_{_t}_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=_st, dotrec=dict(
+        SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], depth_p1=_p, **({'depth_p1_from': _fr} if _fr else {})))
 # L264 (22 Dec, prior check: ELR 2610.12582 and Dory 2611.03998 mix loop counts within each update, with forced
 # one-loop replicas): the within-update form at the same 50% one-loop share as tr_r32b8_p1q50_eqt - every step, half
 # the rows at depth 1 and half at the sampled Huginn depth (L259 pack, rows weighted equally). Local A100, batch 16,

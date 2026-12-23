@@ -24,6 +24,8 @@ def main():
     p.add_argument('--seed', type=int, required=True)
     p.add_argument('--steps', type=int, nargs='+', default=[1])
     p.add_argument('--tap-min-depth', type=int, default=1)
+    p.add_argument('--extrap', type=float, nargs='*', default=None,
+                   help='L276: instead of the tap override, evaluation-only extrapolation s_R + lam (s_R - s_(R-1))')
     p.add_argument('--device', default='cpu', choices=('cpu', 'cuda'))
     p.add_argument('--limit', type=int, default=None, help='first N measurement rows (default: all)')
     p.add_argument('--threads', type=int, default=8)
@@ -35,7 +37,7 @@ def main():
     from efficient_llm.warm_order.loop_screen import SPECS, config_for, native_path
     from scripts.anchor_long_study import score
     from scripts.local_screen import load
-    if not (SPECS[a.arm].get('dotrec') or {}).get('tout_tap'):
+    if a.extrap is None and not (SPECS[a.arm].get('dotrec') or {}).get('tout_tap'):
         raise SystemExit('the arm has no tout_tap (sct) readout')
     rows, ids, _ = load(Path(a.rows))
     meas = ids['measurement'][:a.limit] if a.limit else ids['measurement']
@@ -48,6 +50,20 @@ def main():
     model.passes = SPECS[a.arm].get('passes', 3)
     path = native_path(a.arm)
     base_f = dict(model.f)
+    if a.extrap is not None:  # L276: plain evaluation and each extrapolation factor, same rows and weights
+        out = dict(arm=a.arm, seed=a.seed, rows=len(meas), device=a.device, extrap=a.extrap, nll={})
+        for lam in [None] + list(a.extrap):
+            for k in a.steps:
+                model.eval_mode = dict(steps=k) if lam is None else dict(steps=k, extrap=lam)
+                t0 = time.time()
+                v = score(model, rows, meas, {'v': dict(path=path, skip=None)}, a.device)['v']
+                key = f'plain_r{k}' if lam is None else f'extrap{lam:g}_r{k}'
+                out['nll'][key] = float(v.mean())
+                print(key, '%.4f' % v.mean(), '%.0fs' % (time.time() - t0), flush=True)
+        model.eval_mode = {}
+        Path(a.output).write_text(json.dumps(out, indent=1))
+        print('EVAL_OVERRIDE', json.dumps(out['nll']), flush=True)
+        return
     out = dict(arm=a.arm, seed=a.seed, rows=len(meas), device=a.device, trained_min_depth=base_f['tout_tap'].get('min_depth', 2),
                override_min_depth=a.tap_min_depth, nll={})
     for label, md in (('as_trained', base_f['tout_tap'].get('min_depth', 2)), ('override', a.tap_min_depth)):

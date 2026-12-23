@@ -1715,8 +1715,12 @@ class DotRecurrent(EmbeddingAnchor):
             s = self._recur(torch.cat([s[:pk], sB], 0), e, pos, segments, a)
             self._exit_r = int(n + k)
             return self._out(s, e, pos, segments, a)
+        ex = None if (self.training and torch.is_grad_enabled()) else self.eval_mode.get('extrap')
+        prev_s = None
         with torch.no_grad(), amp:
             for i in range(n):
+                if ex is not None:  # L276: evaluation-only - keep the state entering the last pass
+                    prev_s = s
                 if sc_on and i + 1 == R:  # evaluation: the final pass is the last no-grad pass
                     with torch.enable_grad() if self._tap_grad else nullcontext():
                         s = _merge(s)
@@ -1761,6 +1765,10 @@ class DotRecurrent(EmbeddingAnchor):
             if fbk and j + 1 < k:
                 with torch.no_grad():
                     fb = self._out(s, e, pos, segments, a)
+        if ex is not None and prev_s is not None and k == 0 and n >= 2:
+            # L276 (idea 4, user 23 Dec: "try 4 too"): evaluation-only linear extrapolation of the last step,
+            # s_R + lam (s_R - s_(R-1)); no training, no parameters; R = 1 is unchanged
+            s = (s.float() + float(ex) * (s.float() - prev_s.float())).to(s.dtype)
         self._exit_r = int(n + k)  # L186: the exit depth (the lens reads it; _out is never checkpointed)
         self._traj_states = traj
         self._traj_t = traj_t
@@ -2003,8 +2011,13 @@ class DotRecurrent(EmbeddingAnchor):
                 *(m for _, m in getattr(self, '_block_moes', ())))
 
     def train_loss(self, x, path, step, total):
-        n, k = self.sample_steps(step)
-        p1 = self.f.get('depth_p1')
+        # L275 (user, 23 Dec): the one-loop tilt only in the last part of training (inside the LR cool-down)
+        self._p1_block = bool(self.f.get('depth_p1')) and step < float(self.f.get('depth_p1_from', 0.)) * int(total)
+        try:
+            n, k = self.sample_steps(step)
+        finally:
+            blocked, self._p1_block = self._p1_block, False
+        p1 = None if blocked else self.f.get('depth_p1')
         if p1:  # L158 (2a): with probability p1 (seeded by the step) the step trains at r = 1 (one loop, with gradient)
             g = torch.Generator().manual_seed(271828 + int(step))
             if float(torch.rand(1, generator=g)) < float(p1):
