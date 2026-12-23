@@ -2736,6 +2736,11 @@ SPECS[f'{_P50}tr_r32b8_sctL_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=72
     SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], tout_tap=dict(alpha=.1, min_depth=2, grad=True, **{'from': .875})))
 SPECS[f'{_P50}tr_r32b8_tincL_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=72960, dotrec=dict(
     SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], tin_coda=True, tin_coda_scale=.1, tin_coda_from=.875))
+# L278 (23 Dec, after L275: 5% one-loop steps already cut the 8 -> 32 gain from 0.023 to 0.0035 - find the knee): the
+# whole-run one-loop tilt at 1% / 2%; equal time as L275 (N = 35,750 s / (0.490 - 0.4049 p)).
+for _p, _st in ((.01, 73536), (.02, 74176)):
+    SPECS[f'{_P50}tr_r32b8_p1q{round(_p * 100)}_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=_st, dotrec=dict(
+        SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], depth_p1=_p))
 # L264 (22 Dec, prior check: ELR 2610.12582 and Dory 2611.03998 mix loop counts within each update, with forced
 # one-loop replicas): the within-update form at the same 50% one-loop share as tr_r32b8_p1q50_eqt - every step, half
 # the rows at depth 1 and half at the sampled Huginn depth (L259 pack, rows weighted equally). Local A100, batch 16,
