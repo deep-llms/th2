@@ -3109,6 +3109,12 @@ for _t, _iso in (('p1q5iso1', 's1'), ('p1q5isop', 'pre')):
 # a + b (n + 3k) on the two measured recipes) -> 74,944 steps (the measured time is reported after the run)
 SPECS[f'{_P50}tr_m4b2_eqt_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqw2'], steps=159104)
 SPECS[f'{_P50}tr_r8b8_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=74944, dotrec=dict(_R32D, mean_recurrence=8))
+# SCM (25 Dec; agreed by the Codex / Gemini / Claude council): plain r32 2x with signed critical momentum between loops
+# (dot_recurrent.hidden: start 3, clip 0.75, fit weight c, floor 1e-4 |s|^2, g = tanh(theta) zero-init); the SAME STEPS
+# as plain r32 2x (36,480; the added per-token reductions are cheap) - the measured time per step is reported (rule: <= +3%)
+SPECS[f'{_P50}tr_r32b8_scm_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2_2x'], dotrec=dict(_R32D, scm=dict()))
+# the same at 4x (user, 25 Dec: "if it looks promising, consider SCM at 4x"), vs plain r32 4x (72,960 steps)
+SPECS[f'{_P50}tr_r32b8_scm'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], dotrec=dict(_R32D, scm=dict()))
 STEPS = {a: s['steps'] for a, s in SPECS.items()}
 VAR_PASSES = (3, 1, 3, 2, 3, 4, 3, 5)  # P(3)=1/2, P(1|2|4|5)=1/8 each, mean 3
 NATIVE4 = (0, 1, 2, 3)

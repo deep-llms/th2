@@ -1725,6 +1725,56 @@ class DotRecurrent(EmbeddingAnchor):
             return self._out(s, e, pos, segments, a)
         ex = None if (self.training and torch.is_grad_enabled()) else self.eval_mode.get('extrap')
         prev_s = None
+        # SCM, signed critical momentum (25 Dec; Codex / Gemini / Claude council): pass t maps x_(t-1) to s_t = F(x_(t-1)).
+        # From t = start (3) on, per token: the secant gain along the last step lam = <u, v> / |u|^2 (u = x_(t-1) - x_(t-2),
+        # v = s_t - s_(t-1)), clipped to +-clip, its fit c = cos^2(u, v), and the critically damped momentum
+        # mu = g c lam / (1 + sqrt(1 - lam))^2 (Nesterov-like for lam > 0, averaging for lam < 0, none at lam = 0) give the next
+        # input x_t = s_t + mu (s_t - s_(t-1)); T_out reads s_R. lam, c carry no gradient; |u|^2 and |v|^2 get the floor
+        # eps_rel |s_t|^2 (Gemini: steps below ~1% of the state are rounding noise, mu -> 0 there). g = tanh(theta), theta a
+        # zero-init scalar (the start equals DOT). eval_mode: scm_g fixes g (0 = off; also on a plain checkpoint), scm_mu
+        # fixes mu, scm_noconf drops c, scm_rule 'abs' / 'aitken' (ablations), scm_record keeps (t, lam, c) in self._scm_rec
+        scm_cfg = self.f.get('scm')
+        ev = {} if (self.training and torch.is_grad_enabled()) else self.eval_mode
+        scm = None
+        if scm_cfg is not None or ev.get('scm_g') is not None:
+            if (sc_on or cap or fbk or traj is not None or ex is not None or fuse or pk
+                    or getattr(self, 'elr_wb', None) is not None):
+                raise ValueError('scm: plain core loop only')
+            sp = dict(start=3, clip=.75, conf=True, eps_rel=1e-4, **(scm_cfg or {}))
+            g_scm = float(ev['scm_g']) if ev.get('scm_g') is not None else torch.tanh(self.scm_theta.float())
+            mu_fix, conf = ev.get('scm_mu'), sp['conf'] and not ev.get('scm_noconf')
+            rule = ev.get('scm_rule', 'critical')
+            if rule not in ('critical', 'abs', 'aitken'):
+                raise ValueError(f'scm_rule {rule}')
+            rec = [] if ev.get('scm_record') else None
+            self._scm_rec = rec
+            hist, R_scm = {'t': 0, 'x': None, 's': None}, n + k
+
+            def scm(x_in, s_out):
+                hist['t'] += 1
+                t, x_p, s_p = hist['t'], hist['x'], hist['s']
+                hist['x'], hist['s'] = x_in, s_out
+                if t < sp['start'] or x_p is None or (t == R_scm and rec is None):
+                    return s_out
+                with torch.no_grad():
+                    u, v, so = x_in.float() - x_p.float(), s_out.float() - s_p.float(), s_out.float()
+                    ref = sp['eps_rel'] * so.pow(2).sum(-1, keepdim=True) + 1e-12
+                    uv = (u * v).sum(-1, keepdim=True)
+                    uu = u.pow(2).sum(-1, keepdim=True) + ref
+                    lam = (uv / uu).clamp(-sp['clip'], sp['clip'])
+                    c = uv.pow(2) / (uu * (v.pow(2).sum(-1, keepdim=True) + ref)) if conf else torch.ones_like(lam)
+                    if rule == 'aitken':  # ablation (eval): per-token Aitken / Irons-Tuck step, mu = c lam / (1 - lam)
+                        base = c * lam / (1 - lam)
+                    else:
+                        base = c * lam / (1 + torch.sqrt(1 - lam)).pow(2)
+                        if rule == 'abs':  # ablation (Codex): the same size without the sign
+                            base = base.abs()
+                    if rec is not None:
+                        rec.append((t, lam.squeeze(-1).cpu(), c.squeeze(-1).cpu()))
+                if t == R_scm:  # the final state is read out as it is
+                    return s_out
+                mu = torch.full_like(base, float(mu_fix)) if mu_fix is not None else g_scm * base
+                return s_out + (mu * (s_out.float() - s_p.float())).to(s_out.dtype)
         with torch.no_grad(), amp:
             for i in range(n):
                 if ex is not None:  # L276: evaluation-only - keep the state entering the last pass
@@ -1735,6 +1785,7 @@ class DotRecurrent(EmbeddingAnchor):
                 self._tap_at = ({b - 1 for t, b in sc['taps'] if t == i + 1} or None) if sc_on else None
                 if g1 is not None and i >= 1:  # L262c (no gradient here: these loops lie before the window)
                     s = s + g1.to(s.dtype) * self._tt.to(s.dtype)
+                x_in = s
                 if cap and i == 0 and tt_grad:  # L262b: loop 1 keeps its own graph for the T_out tap
                     with torch.enable_grad():
                         y = self._recur(s, e, pos, segments, a, *self._depth(1), **lk(1))
@@ -1743,6 +1794,8 @@ class DotRecurrent(EmbeddingAnchor):
                     s = self._recur(s, e, pos, segments, a, *self._depth(i + 1), **lk(i + 1), **({'fb': fb} if fbk else {}))
                     if cap and i == 0:
                         self._tt = s
+                if scm is not None:
+                    s = scm(x_in, s)
                 self._tap_at = None
                 if traj is not None and (tk is None or i + 1 <= tk or i + 1 == n + k):
                     traj.append(s)
@@ -1770,8 +1823,11 @@ class DotRecurrent(EmbeddingAnchor):
             self._tap_at = ({b - 1 for t, b in sc['taps'] if t == n + j + 1} or None) if sc_on else None
             if self._tap_at and ckpt:
                 raise ValueError('shortcut taps inside checkpointed passes are not supported')
+            x_in = s
             s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
                  else self._recur(s, e, pos, segments, a, *dsig, **lk(n + j + 1), **({'fb': fb} if fbk else {})))
+            if scm is not None:
+                s = scm(x_in, s)
             self._tap_at = None
             if cap and n + j == 0:  # L262b: loop 1 inside the backprop window - its state, graph shared
                 self._tt = s
@@ -2929,6 +2985,7 @@ class DotPair(DotRecurrent):
         # (so the start equals DOT); the plain readout only
         self.tin_coda_g = nn.Parameter(torch.zeros(self.c.d)) if f.get('tin_coda') else None
         self.s1_every_g = nn.Parameter(torch.zeros(())) if f.get('s1_every') else None  # L262c: zero-init scalar
+        self.scm_theta = nn.Parameter(torch.zeros(())) if f.get('scm') is not None else None  # SCM: g = tanh(theta)
         self.s1_gate_g = nn.Parameter(torch.zeros(self.c.d)) if f.get('s1_gate') else None  # L270: zero-init per channel
         # L271 (ELR, arXiv 2610.12582 Eq. 2, read in full 22 Dec): the adaptive-delta state update in place of 'replace' -
         # s_i = s_(i-1) + beta_i * (core(h_i) - s_(i-1)), beta_i = sigmoid(W_b h_i + b_b) * softplus(gamma) per token and
