@@ -2020,7 +2020,9 @@ class DotRecurrent(EmbeddingAnchor):
 
     def train_loss(self, x, path, step, total):
         # L275 (user, 23 Dec): the one-loop tilt only in the last part of training (inside the LR cool-down)
-        self._p1_block = bool(self.f.get('depth_p1')) and step < float(self.f.get('depth_p1_from', 0.)) * int(total)
+        self._p1_block = bool(self.f.get('depth_p1')) and (
+            step < float(self.f.get('depth_p1_from', 0.)) * int(total)
+            or step >= float(self.f.get('depth_p1_until', 1.)) * int(total))  # L282: optionally only early in training
         try:
             n, k = self.sample_steps(step)
         finally:
@@ -2074,6 +2076,16 @@ class DotRecurrent(EmbeddingAnchor):
         if self.f.get('fixed_r'):  # L25 diagnostic (as Huginn's f22 'fixed_r'): r = mean_recurrence, full backprop
             self.train_steps = (0, self.mean_recurrence)
         self._last_r = int((self.train_steps or (n, k))[0] + (self.train_steps or (n, k))[1])  # L243 log_pgrad
+        # L281 (idea A, 24 Dec): a one-loop step does not train the loop map (the shared core blocks and T_in), so only the
+        # deep steps shape the recurrence; the prelude, T_out, coda and head still learn from it (the gradient still
+        # flows through the frozen core to the prelude). requires_grad is off only while this step's graph is built.
+        frozen = []
+        if self.f.get('p1_freeze_loop') and self._last_r == 1 and self.training and torch.is_grad_enabled():
+            for mod in (self.blocks[1], self.blocks[2], *self.core_extra, self.translators[0]):
+                for prm in mod.parameters():
+                    if prm.requires_grad:
+                        prm.requires_grad_(False)
+                        frozen.append(prm)
         try:
             fw = self.f.get('aux_r1_fused')
             if fw and sum(self.train_steps) > 1 and not self.f.get('full_backprop'):
@@ -2124,6 +2136,8 @@ class DotRecurrent(EmbeddingAnchor):
                         loss = loss + t
             return loss
         finally:
+            for prm in frozen:
+                prm.requires_grad_(True)
             self.train_steps = None
             self._mode_override = self._order_override = None
 

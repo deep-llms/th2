@@ -163,3 +163,31 @@ class TestL279(unittest.TestCase):
             lb, lm, lf = base.token_losses(x, path), m.token_losses(x, path2), full.token_losses(x, pf)
         self.assertFalse(torch.allclose(lb, lm))  # on at progress 0
         self.assertFalse(torch.allclose(lm, lf))  # 0.1 differs from 1
+
+
+class TestL281L282(unittest.TestCase):
+    def test_frozen_loop_map_on_one_loop_steps(self):
+        m, path = build('tr_r32b8_p1q5fz_eqt')
+        x = torch.randint(0, 1000, (2, 48))
+        loop = [p_ for mod in (m.blocks[1], m.blocks[2], *m.core_extra, m.translators[0]) for p_ in mod.parameters()]
+        rest = [p_ for p_ in m.blocks[0].parameters()] + [p_ for p_ in m.translators[-1].parameters()]
+        m.train()
+        one = next(st for st in range(2000) if __import__('torch').rand(1, generator=__import__('torch').Generator().manual_seed(271828 + st)).item() < .05)
+        deep = next(st for st in range(2000) if __import__('torch').rand(1, generator=__import__('torch').Generator().manual_seed(271828 + st)).item() >= .05)
+        for st, expect_loop in ((one, False), (deep, True)):
+            m.zero_grad(set_to_none=True)
+            loss = m.train_loss(x, path, st, 10000)
+            loss.backward()
+            self.assertEqual(m._last_r == 1, not expect_loop)
+            has_loop = any(p_.grad is not None and float(p_.grad.abs().sum()) > 0 for p_ in loop)
+            self.assertEqual(has_loop, expect_loop, st)
+            self.assertTrue(any(p_.grad is not None and float(p_.grad.abs().sum()) > 0 for p_ in rest))
+            self.assertTrue(all(p_.requires_grad for p_ in loop))  # restored
+
+    def test_early_tilt_only(self):
+        m, path = build('tr_r32b8_p1q5e50_eqt')
+        from tests.test_dot_l275 import sampled_depths
+        early = sampled_depths(m, path, range(0, 400), 1000)
+        late = sampled_depths(m, path, range(500, 900), 1000)
+        self.assertTrue(8 < sum(r == 1 for r in early) < 40)
+        self.assertLess(sum(r == 1 for r in late), 3)

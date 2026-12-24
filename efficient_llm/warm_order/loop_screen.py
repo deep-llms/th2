@@ -2758,6 +2758,18 @@ SPECS[f'{_P50}tr_r32b8_lt125q5_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps
 # L280 (24 Dec, after L278: 8 -> 32 gain 0.0227 / 0.013 / 0.0083 / 0.0035 at 0 / 1 / 2 / 5% one-loop steps, r1 6.19 /
 # 4.12 / 3.95 / 3.78): the knee - 0.5% one-loop steps through the whole run; equal time as L275.
 SPECS[f'{_P50}tr_r32b8_p1q05_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=73216, dotrec=dict(_R32D, depth_p1=.005))
+# L281 (idea A): the 5% one-loop tilt, but a one-loop step does not train the loop map (core blocks + T_in); same steps
+# as p1q5 (the frozen step is slightly cheaper, ignored).
+SPECS[f'{_P50}tr_r32b8_p1q5fz_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_p1q5_eqt'], dotrec=dict(
+    SPECS[f'{_P50}tr_r32b8_p1q5_eqt']['dotrec'], p1_freeze_loop=True))
+# L281 on the best base (user, 24 Dec: "the 1% tilt is already better but still needs improving"): 1% with the loop map
+# frozen on one-loop steps; same steps as p1q1.
+SPECS[f'{_P50}tr_r32b8_p1q1fz_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_p1q1_eqt'], dotrec=dict(
+    SPECS[f'{_P50}tr_r32b8_p1q1_eqt']['dotrec'], p1_freeze_loop=True))
+# L282 (idea B): the 5% one-loop tilt only in the first half of the steps, then plain deep training; 2.5% overall ->
+# N = 35,750 / (0.490 - 0.4049 x 0.025) = 74,486 -> 74,432.
+SPECS[f'{_P50}tr_r32b8_p1q5e50_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=74432, dotrec=dict(
+    _R32D, depth_p1=.05, depth_p1_until=.5))
 # L264 (22 Dec, prior check: ELR 2610.12582 and Dory 2611.03998 mix loop counts within each update, with forced
 # one-loop replicas): the within-update form at the same 50% one-loop share as tr_r32b8_p1q50_eqt - every step, half
 # the rows at depth 1 and half at the sampled Huginn depth (L259 pack, rows weighted equally). Local A100, batch 16,
