@@ -3092,6 +3092,10 @@ LOOP_ARMS = tuple(a for a, s in SPECS.items() if s['loop'])
 for _t in ('tr_r32b8_eqw2', 'tr_r32b8_sct_eqt', 'tr_r32b8_tinc_eqt', 'tr_r32b8_p1q1_eqt', 'tr_r32b8_p1q5_eqt', 'eqw2',
            'tr_r32b8_p1q05_eqt', 'tr_r32b8_p1q1fz_eqt', 'tr_r32b8_p1q5fz_eqt'):  # + L280 / L281 at 2x (user: 2x first)
     SPECS[f'{_P50}{_t}_2x'] = dict(SPECS[f'{_P50}{_t}'], steps=SPECS[f'{_P50}{_t}']['steps'] // 2 // 64 * 64)
+# 3x check (24 Dec; user: "focus on the original sct / tinc at 2x - is 2x enough to see the reversal - or 3x"): plain r32,
+# sct and tinc at three quarters of their 4x step counts (same rows prefix, same parsched shape)
+for _t in ('tr_r32b8_eqw2', 'tr_r32b8_sct_eqt', 'tr_r32b8_tinc_eqt'):
+    SPECS[f'{_P50}{_t}_3x'] = dict(SPECS[f'{_P50}{_t}'], steps=SPECS[f'{_P50}{_t}']['steps'] * 3 // 4 // 64 * 64)
 STEPS = {a: s['steps'] for a, s in SPECS.items()}
 VAR_PASSES = (3, 1, 3, 2, 3, 4, 3, 5)  # P(3)=1/2, P(1|2|4|5)=1/8 each, mean 3
 NATIVE4 = (0, 1, 2, 3)
