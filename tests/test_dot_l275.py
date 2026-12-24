@@ -132,3 +132,34 @@ class TestL277(unittest.TestCase):
         m.train_progress = .9
         _, _, g = core_calls(m, path2, self.x, (3, 2))
         self.assertGreater(float(g['tin_coda_g'].abs().sum()), 0.)
+
+
+class TestL279(unittest.TestCase):
+    def test_each_change_on_its_own(self):
+        b = SPECS[P + B]['dotrec']
+        want = {'tr_r32b8_sct01_eqt': ({'tout_tap'}, 70144), 'tr_r32b8_tinc01_eqt': ({'tin_coda', 'tin_coda_scale'}, 72960),
+                'tr_r32b8_sctW_eqt': ({'tout_tap'}, 72576), 'tr_r32b8_tincW_eqt': ({'tin_coda', 'tin_coda_from'}, 72960),
+                'tr_r32b8_lt125q5_eqt': ({'depth_p1', 'depth_p1_from'}, 73280)}
+        for t, (keys, st) in want.items():
+            a = SPECS[P + t]
+            self.assertEqual({k for k in set(a['dotrec']) | set(b) if a['dotrec'].get(k) != b.get(k)}, keys, t)
+            self.assertEqual(a['steps'], st, t)
+        self.assertEqual(SPECS[P + 'tr_r32b8_sct01_eqt']['dotrec']['tout_tap'], {'alpha': .1, 'min_depth': 2, 'grad': True})
+        self.assertEqual(SPECS[P + 'tr_r32b8_sctW_eqt']['dotrec']['tout_tap']['alpha'], 1.)
+        self.assertNotIn('tin_coda_scale', SPECS[P + 'tr_r32b8_tincW_eqt']['dotrec'])
+
+    def test_sct01_on_from_the_start_and_scaled(self):
+        base, path = build(B)
+        m, path2 = build('tr_r32b8_sct01_eqt')
+        m.load_state_dict(base.state_dict(), strict=False)
+        full, pf = build('tr_r32b8_sct_eqt')
+        full.load_state_dict(base.state_dict(), strict=False)
+        x = torch.randint(0, 1000, (2, 48))
+        for mm in (base, m, full):
+            mm.eval()
+            mm.eval_mode = dict(steps=3)
+        m.train_progress = 0.
+        with torch.no_grad():
+            lb, lm, lf = base.token_losses(x, path), m.token_losses(x, path2), full.token_losses(x, pf)
+        self.assertFalse(torch.allclose(lb, lm))  # on at progress 0
+        self.assertFalse(torch.allclose(lm, lf))  # 0.1 differs from 1

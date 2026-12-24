@@ -2741,6 +2741,20 @@ SPECS[f'{_P50}tr_r32b8_tincL_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=7
 for _p, _st in ((.01, 73536), (.02, 74176)):
     SPECS[f'{_P50}tr_r32b8_p1q{round(_p * 100)}_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=_st, dotrec=dict(
         SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec'], depth_p1=_p))
+# L279 (user, 24 Dec: "the lowered-weight sct / tinc must run the full training"; "the 12.5% idea must be tested on its
+# own, not merged with the lowered weight"; "for the late tilt try only 5%"): each change on its own, plain Huginn-depth
+# recipe, 4x equal time.
+_R32D = SPECS[f'{_P50}tr_r32b8_eqw2']['dotrec']
+SPECS[f'{_P50}tr_r32b8_sct01_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=70144, dotrec=dict(  # alpha 0.1, whole run
+    _R32D, tout_tap=dict(alpha=.1, min_depth=2, grad=True)))
+SPECS[f'{_P50}tr_r32b8_tinc01_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=72960, dotrec=dict(  # scale 0.1, whole run
+    _R32D, tin_coda=True, tin_coda_scale=.1))
+SPECS[f'{_P50}tr_r32b8_sctW_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=72576, dotrec=dict(  # alpha 1, last 12.5%
+    _R32D, tout_tap=dict(alpha=1., min_depth=2, grad=True, **{'from': .875})))
+SPECS[f'{_P50}tr_r32b8_tincW_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=72960, dotrec=dict(  # scale 1, last 12.5%
+    _R32D, tin_coda=True, tin_coda_from=.875))
+SPECS[f'{_P50}tr_r32b8_lt125q5_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=73280, dotrec=dict(  # 5% one-loop, last 12.5%
+    _R32D, depth_p1=.05, depth_p1_from=.875))
 # L264 (22 Dec, prior check: ELR 2610.12582 and Dory 2611.03998 mix loop counts within each update, with forced
 # one-loop replicas): the within-update form at the same 50% one-loop share as tr_r32b8_p1q50_eqt - every step, half
 # the rows at depth 1 and half at the sampled Huginn depth (L259 pack, rows weighted equally). Local A100, batch 16,
