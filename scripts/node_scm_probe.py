@@ -6,7 +6,8 @@
   lam < 0, share clipped, mean lam / c / m, median / p90 / p99 of |m|), lam / c arrays [rows, scored positions] float16
   for the kept passes (scm_lam_c.npz) and the plain per-token NLL at --depth (nll_off_r{depth}.npy).
 --mode nll: per-token NLL with UNTRAINED SCM at fixed g (and the ablation rules) at --steps loops.
-  Config strings: g0.5 | g0.5:noconf | g0.5:abs | g0.5:aitken (abs = |mu|, aitken = c lam / (1 - lam)).
+  Config strings: g0.5 | g0.5:noconf | g0.5:abs | g0.5:aitken (abs = |mu|, aitken = c lam / (1 - lam)); on an SCM
+  fit gL = its learned g (gL:noconf, gL:abs, gL:aitken; g0 = momentum off on the same weights).
   python scripts/node_scm_probe.py --rows ROWS --run RUN_DIR --arm ARM --seed S --mode nll --configs g0.25 g0.5 \
       --steps 4 8 32 --device cpu --output OUT_DIR
 """
@@ -25,7 +26,7 @@ def parse_cfg(s):
     parts = s.split(':')
     if not parts[0].startswith('g'):
         raise ValueError(s)
-    ev = dict(scm_g=float(parts[0][1:]))
+    ev = {} if parts[0] == 'gL' else dict(scm_g=float(parts[0][1:]))  # gL: the learned g of an SCM fit
     for p_ in parts[1:]:
         if p_ == 'noconf':
             ev['scm_noconf'] = True
@@ -69,8 +70,12 @@ def main():
         raise SystemExit(f"checkpoint is {state.get('arm')} seed {state.get('seed')}")
     model.load_state_dict(state['model'])
     del state
+    if model.f.get('scm') is not None and a.mode == 'record':
+        raise SystemExit('record mode reads a plain fit')
+    if model.f.get('scm') is None and any(c == 'gL' or c.startswith('gL:') for c in a.configs):
+        raise SystemExit('gL (learned g) needs an SCM fit')
     if model.f.get('scm') is not None:
-        raise SystemExit('step 0 reads a plain fit')
+        print('learned g = tanh(theta) = %.4f' % float(torch.tanh(model.scm_theta.detach())), flush=True)
     path = native_path(a.arm)
     out = Path(a.output)
     out.mkdir(parents=True, exist_ok=True)

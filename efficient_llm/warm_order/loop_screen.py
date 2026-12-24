@@ -3115,6 +3115,13 @@ SPECS[f'{_P50}tr_r8b8_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=74944
 SPECS[f'{_P50}tr_r32b8_scm_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2_2x'], dotrec=dict(_R32D, scm=dict()))
 # the same at 4x (user, 25 Dec: "if it looks promising, consider SCM at 4x"), vs plain r32 4x (72,960 steps)
 SPECS[f'{_P50}tr_r32b8_scm'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], dotrec=dict(_R32D, scm=dict()))
+# M16 (25 Dec; user: "loop 12 or 16 as Parcae suggests - then sct / tinc or the one-loop tilt may help without harm";
+# Codex / Gemini agreed on the direction): the plain recipe at mean R 16 (mean_recurrence 15, P(R = 1) 0.06%), backprop 8,
+# 2x, EQUAL TIME with plain r32 2x (18,366 s): step ~0.342 s (fit a + b E[n + 3k] on plain / E3, x1.027 as E4 measured)
+# -> 53,696 steps; + the 1% tilt with the loop frozen on one-loop steps (cheaper steps: x1.0084) -> 54,144 steps
+SPECS[f'{_P50}tr_m16b8_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=53696, dotrec=dict(_R32D, mean_recurrence=15))
+SPECS[f'{_P50}tr_m16b8_p1q1fz_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=54144, dotrec=dict(
+    _R32D, mean_recurrence=15, depth_p1=.01, p1_freeze_loop=True))
 STEPS = {a: s['steps'] for a, s in SPECS.items()}
 VAR_PASSES = (3, 1, 3, 2, 3, 4, 3, 5)  # P(3)=1/2, P(1|2|4|5)=1/8 each, mean 3
 NATIVE4 = (0, 1, 2, 3)
