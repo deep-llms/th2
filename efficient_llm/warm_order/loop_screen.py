@@ -2770,6 +2770,15 @@ SPECS[f'{_P50}tr_r32b8_p1q1fz_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_p1q1_eqt'], do
 # N = 35,750 / (0.490 - 0.4049 x 0.025) = 74,486 -> 74,432.
 SPECS[f'{_P50}tr_r32b8_p1q5e50_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=74432, dotrec=dict(
     _R32D, depth_p1=.05, depth_p1_until=.5))
+# L283 (24 Dec; user: "a fancy method, with math, novel, that works"): the depth-orthogonal one-loop update - on a one-loop
+# step the gradient is projected, tensor by tensor, off the same batch's gradients at depths 8 and 32 (first-order
+# neutral for L_8, L_32 and their gap). A one-loop step then costs a depth-8 and a depth-32 gradient too: estimated
+# 0.0851 + 0.25 + 0.46 = 0.80 s -> 1%: N = 35,750 / (0.99 x 0.490 + 0.01 x 0.80) = 72,500 -> 72,448;
+# 5%: 35,750 / (0.95 x 0.490 + 0.05 x 0.80) = 70,722 -> 70,656 (the measured times are checked after the run).
+SPECS[f'{_P50}tr_r32b8_p1q1pj_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=72448, dotrec=dict(
+    _R32D, depth_p1=.01, p1_project=(8, 32)))
+SPECS[f'{_P50}tr_r32b8_p1q5pj_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=70656, dotrec=dict(
+    _R32D, depth_p1=.05, p1_project=(8, 32)))
 # L264 (22 Dec, prior check: ELR 2610.12582 and Dory 2611.03998 mix loop counts within each update, with forced
 # one-loop replicas): the within-update form at the same 50% one-loop share as tr_r32b8_p1q50_eqt - every step, half
 # the rows at depth 1 and half at the sampled Huginn depth (L259 pack, rows weighted equally). Local A100, batch 16,
@@ -3078,6 +3087,11 @@ def config_for(arm):
     return Config(**SPECS[arm].get('config', {}))
 
 LOOP_ARMS = tuple(a for a, s in SPECS.items() if s['loop'])
+# 2x check (24 Dec; user: "measure 2x first", one seed): does a 2x-token run give the same verdicts as 4x? Each arm at half
+# of its 4x step count (same rows prefix, the same parsched shape over the shorter run); DOT goc as the r1 reference.
+for _t in ('tr_r32b8_eqw2', 'tr_r32b8_sct_eqt', 'tr_r32b8_tinc_eqt', 'tr_r32b8_p1q1_eqt', 'tr_r32b8_p1q5_eqt', 'eqw2',
+           'tr_r32b8_p1q05_eqt', 'tr_r32b8_p1q1fz_eqt', 'tr_r32b8_p1q5fz_eqt'):  # + L280 / L281 at 2x (user: 2x first)
+    SPECS[f'{_P50}{_t}_2x'] = dict(SPECS[f'{_P50}{_t}'], steps=SPECS[f'{_P50}{_t}']['steps'] // 2 // 64 * 64)
 STEPS = {a: s['steps'] for a, s in SPECS.items()}
 VAR_PASSES = (3, 1, 3, 2, 3, 4, 3, 5)  # P(3)=1/2, P(1|2|4|5)=1/8 each, mean 3
 NATIVE4 = (0, 1, 2, 3)

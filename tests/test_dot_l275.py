@@ -191,3 +191,39 @@ class TestL281L282(unittest.TestCase):
         late = sampled_depths(m, path, range(500, 900), 1000)
         self.assertTrue(8 < sum(r == 1 for r in early) < 40)
         self.assertLess(sum(r == 1 for r in late), 3)
+
+
+class TestL283(unittest.TestCase):
+    def test_projected_one_loop_gradient(self):
+        import torch as T
+        m, path = build('tr_r32b8_p1q5pj_eqt')
+        m.train()
+        x = T.randint(0, 1000, (2, 48))
+        one = next(st for st in range(2000) if T.rand(1, generator=T.Generator().manual_seed(271828 + st)).item() < .05)
+        params = [q for q in m.parameters() if q.requires_grad]
+        m.zero_grad(set_to_none=True)
+        loss = m.train_loss(x, path, one, 10000)
+        self.assertEqual(m._last_r, 1)
+        loss.backward()
+        g = [q.grad.detach().clone() if q.grad is not None else T.zeros_like(q) for q in params]
+        self.assertGreater(m._proj_frac, 0.)
+        self.assertLess(m._proj_frac, 1.)
+
+        def grad_at(R):
+            m.train_steps = (max(0, R - 8), min(R, 8))
+            l = m.token_losses(x, path).mean()
+            out = T.autograd.grad(l, params, allow_unused=True)
+            m.train_steps = None
+            return float(l), [T.zeros_like(q) if t is None else t for q, t in zip(params, out)]
+        l1, g1 = grad_at(1)
+        self.assertAlmostEqual(float(loss), l1, places=4)
+        for R in (8, 32):
+            _, gR = grad_at(R)
+            for gi, gr in zip(g, gR):  # per tensor: orthogonal to the protected gradient
+                self.assertLess(abs(float((gi * gr).sum())), 1e-4 * float(gi.norm() * gr.norm()) + 1e-12)
+        self.assertGreater(sum(float((a * b).sum()) for a, b in zip(g, g1)), 0.)  # still a descent direction for L_1
+        # deep steps: the same objective as the plain tilt
+        deep = next(st for st in range(2000) if T.rand(1, generator=T.Generator().manual_seed(271828 + st)).item() >= .05)
+        m2, _ = build('tr_r32b8_p1q5_eqt')
+        m2.load_state_dict(m.state_dict()); m2.train()
+        self.assertAlmostEqual(float(m.train_loss(x, path, deep, 10000)), float(m2.train_loss(x, path, deep, 10000)), places=5)

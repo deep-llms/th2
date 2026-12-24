@@ -2087,6 +2087,11 @@ class DotRecurrent(EmbeddingAnchor):
                         prm.requires_grad_(False)
                         frozen.append(prm)
         try:
+            pj = self.f.get('p1_project')
+            if pj and self._last_r == 1 and self.training and torch.is_grad_enabled():
+                if self.f.get('p1_freeze_loop'):
+                    raise ValueError('p1_project and p1_freeze_loop are alternatives')
+                return self._projected_r1_loss(x, path, tuple(int(r) for r in pj))
             fw = self.f.get('aux_r1_fused')
             if fw and sum(self.train_steps) > 1 and not self.f.get('full_backprop'):
                 # L258e: the one-loop loss from the same forward on every row: (1 - w) L(sampled depth) + w L(1)
@@ -2140,6 +2145,59 @@ class DotRecurrent(EmbeddingAnchor):
                 prm.requires_grad_(True)
             self.train_steps = None
             self._mode_override = self._order_override = None
+
+    def _projected_r1_loss(self, x, path, depths):
+        """L283 (24 Dec; user: a principled, novel method for the anytime goal): the depth-orthogonal one-loop update.
+        On a one-loop step the gradient g_1 is replaced, tensor by tensor, by its part orthogonal to the gradients of
+        the same batch's losses at the protected depths (default 8 and 32, each with the run's backprop window):
+        P g_1 = g_1 - sum_j <g_1, q_j> q_j, q_j an orthonormal basis of span{g_8, g_32} within the tensor. To first order
+        the update then leaves L_8 and L_32 (so the 8 -> 32 gain) unchanged on the batch, under any per-tensor step size,
+        and still lowers L_1 by eta |P g_1|^2. The returned loss has the value of L_1 and the gradient P g_1."""
+        params = [q for q in self.parameters() if q.requires_grad]
+        bp = int(self.f.get('backprop', 8))
+        G = []
+        for R in depths:
+            self.train_steps = (max(0, R - bp), min(R, bp))
+            lr_ = self.token_losses(x, path).mean()
+            for m in self._aux_mods():
+                m.pop_aux()
+            G.append([None if g is None else g.detach().float()
+                      for g in torch.autograd.grad(lr_, params, allow_unused=True)])
+            del lr_
+        self.train_steps = (0, 1)
+        l1 = self.token_losses(x, path).mean()
+        for m in self._aux_mods():
+            m.pop_aux()
+        g1 = torch.autograd.grad(l1, params, allow_unused=True)
+        sur = l1.new_zeros((), dtype=torch.float32)
+        tot = rem = l1.new_zeros((), dtype=torch.float32)
+        for i, q in enumerate(params):
+            if g1[i] is None:
+                continue
+            # float64 Gram-Schmidt, twice (g_8 and g_32 are often nearly parallel: a float32 single pass leaves a
+            # 1e-3 relative residual); a direction already inside the span (residual < 1e-6 of its norm) is dropped
+            v = g1[i].detach().double()
+            n0 = (v * v).sum()
+            basis = []
+            for Gk in G:
+                if Gk[i] is None:
+                    continue
+                u = Gk[i].double()
+                n_u = u.norm()
+                for _ in range(2):
+                    for b in basis:
+                        u = u - (u * b).sum() * b
+                nu = u.norm()
+                if float(nu) > 1e-6 * float(n_u) and float(nu) > 0.:
+                    basis.append(u / nu)
+            for _ in range(2):
+                for b in basis:
+                    v = v - (v * b).sum() * b
+            tot, rem = tot + n0.float(), rem + (n0 - (v * v).sum()).float()
+            sur = sur + (q.float() * v.float()).sum()
+            del basis, v
+        self._proj_frac = float(rem / tot.clamp_min(1e-30))  # share of |g_1|^2 removed (logged by tests / probes)
+        return sur - sur.detach() + l1.detach().float()
 
     def eval_variants(self):
         r = sorted({1, 2, 3, 4, 6, 8, 16, 32, 2 * self.mean_recurrence} - {self.mean_recurrence})

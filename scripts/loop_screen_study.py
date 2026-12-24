@@ -8,6 +8,7 @@ handoff supervisor from the completed anchor studies.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import time
@@ -39,6 +40,12 @@ ROUNDS = {
 }
 BATCH = 32
 CALIBRATION_EVERY = 512
+# 24 Dec (user: "every checkpoint should be kept during training"): model-only snapshots at every 1/KEEP_PARTS of the run
+# (ckpt/stepNNNNNN.pt; terminal.pt stays the full state), and the calibration NLL at several test depths every
+# DEPTH_CAL_EVERY steps for looped models (calibration.jsonl 'nll_r'), so a run can be read at 1x / 2x of its tokens
+KEEP_PARTS = 8
+DEPTH_CAL_EVERY = 2048
+DEPTH_CAL = (1, 2, 4, 8, 16, 32)
 DEVICE = 'cuda'  # tests switch this to 'cpu' with tiny fixtures
 
 
@@ -363,6 +370,15 @@ def fit(base, seed, arm, meta, config, rows, ids, cal, measurement):
     def calibration(step):
         with (out/'calibration.jsonl').open('a') as f:
             rec = dict(step=step, nll=float(evaluate(cal).mean()), block_applications=step*block_applications(arm))
+            if (DEPTH_CAL_EVERY and step % DEPTH_CAL_EVERY == 0 and hasattr(model, 'eval_variants')
+                    and hasattr(model, 'eval_mode') and hasattr(model, 'mean_recurrence')):
+                rec['nll_r'] = {}
+                for d in DEPTH_CAL:
+                    model.eval_mode = dict(steps=d)
+                    try:
+                        rec['nll_r'][str(d)] = float(evaluate(cal).mean())
+                    finally:
+                        model.eval_mode = {}
             router = model.router_stats() if hasattr(model, 'router_stats') else None
             if router is not None:  # L232: sparse MoE-T router load / entropy / aux (running averages)
                 rec['router'] = router
@@ -373,6 +389,8 @@ def fit(base, seed, arm, meta, config, rows, ids, cal, measurement):
                     v.zero_()
             print(json.dumps(rec), file=f)
 
+    parts = int(SPECS[arm].get('keep_parts', KEEP_PARTS) or 0)
+    keep_at = {int(round(total * k / parts)) for k in range(1, parts)} if parts > 1 else set()
     calibration(0)
     started = time.time()
     with training_runtime(DEVICE, fast_attention=bool(SPECS[arm].get('fast_attn'))), anchor_runtime(DEVICE):
@@ -405,6 +423,11 @@ def fit(base, seed, arm, meta, config, rows, ids, cal, measurement):
             if rand is not None:
                 model.test_depth = None  # every evaluation runs at the native depth unless it says otherwise
             done = step + 1
+            if done in keep_at:  # model-only snapshot (KEEP_PARTS)
+                (out/'ckpt').mkdir(exist_ok=True)
+                tmp = out/'ckpt'/f'step{done:06d}.tmp'
+                torch.save(dict(model=model.state_dict(), step=done, total=total, arm=arm, seed=seed), tmp)
+                os.replace(tmp, out/'ckpt'/f'step{done:06d}.pt')
             if done % 128 == 0:
                 elapsed = time.time() - started
                 write_json(out/'progress.json', dict(step=done, total=total, last_batch=float(loss.detach()),
