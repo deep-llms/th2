@@ -2755,6 +2755,9 @@ SPECS[f'{_P50}tr_r32b8_tincW_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=7
     _R32D, tin_coda=True, tin_coda_from=.875))
 SPECS[f'{_P50}tr_r32b8_lt125q5_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=73280, dotrec=dict(  # 5% one-loop, last 12.5%
     _R32D, depth_p1=.05, depth_p1_from=.875))
+# L280 (24 Dec, after L278: 8 -> 32 gain 0.0227 / 0.013 / 0.0083 / 0.0035 at 0 / 1 / 2 / 5% one-loop steps, r1 6.19 /
+# 4.12 / 3.95 / 3.78): the knee - 0.5% one-loop steps through the whole run; equal time as L275.
+SPECS[f'{_P50}tr_r32b8_p1q05_eqt'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=73216, dotrec=dict(_R32D, depth_p1=.005))
 # L264 (22 Dec, prior check: ELR 2610.12582 and Dory 2611.03998 mix loop counts within each update, with forced
 # one-loop replicas): the within-update form at the same 50% one-loop share as tr_r32b8_p1q50_eqt - every step, half
 # the rows at depth 1 and half at the sampled Huginn depth (L259 pack, rows weighted equally). Local A100, batch 16,
