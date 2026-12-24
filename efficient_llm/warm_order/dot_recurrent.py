@@ -1591,6 +1591,12 @@ class DotRecurrent(EmbeddingAnchor):
             e = block(e, pos, segments)
         if getattr(self, 'pre_mlp', None) is not None:  # L84 analysis: extra e-side capacity, once per forward
             e = e + self.pre_mlp(self.pre_norm(e))
+        # L285 (24 Dec, Codex / Gemini / Claude discussion): on a one-loop training step, p1_iso 's1' runs the loop without
+        # gradient (the prelude learns from that step only through e entering T_out); 'pre' also detaches e (the prelude and
+        # the input side of the tied embedding learn nothing from that step; T_out, coda, final norm and head still learn)
+        iso1 = getattr(self, '_iso1', None) if (self.training and torch.is_grad_enabled()) else None
+        if iso1 == 'pre':
+            e = e.detach()
         s = torch.zeros_like(e) if self.f.get('s0') == 'zero' else e  # L52 analysis: zero initial state (Huginn-like)
         s0s = None if (self.training and torch.is_grad_enabled()) else self.eval_mode.get('s0_scale')
         if s0s is not None:  # 19 Dec (docs/DOT_RESEARCH_IDEAS_20261219.md section 1): evaluation-only initial-state scale
@@ -1746,7 +1752,15 @@ class DotRecurrent(EmbeddingAnchor):
         # full_backprop (A') keeps every recurrence on the gradient path (up to 20 in Huginn's sequence): checkpoint
         # each recurrence so activations fit (same values and gradients, one extra forward per recurrence)
         ckpt = self.f.get('full_backprop') and self.training and torch.is_grad_enabled() and self._checkpoint(k)
-        for j in range(k):
+        if iso1:
+            if (n + k != 1 or sc_on or cap or fbk or traj is not None or fuse or lk(1) or self._depth(1)
+                    or self.f.get('s0') == 'zero' or getattr(self, 'tin_coda_g', None) is not None
+                    or getattr(self, 'anc_cfg', None) is not None):
+                raise ValueError('p1_iso supports one-loop steps of the plain recipe only')
+            a_ng = None if a is None else tuple(None if t is None else t.detach() for t in a)
+            with torch.no_grad(), amp:
+                s = self._recur(s.detach(), e.detach(), pos, segments, a_ng)
+        for j in range(0 if iso1 else k):
             if sc_on and n + j + 1 == R:  # L257: training - merge the kept outputs into the input of the final pass
                 s = _merge(s)
             dsig = self._depth(n + j + 1)  # L96: the depth signal is an explicit argument (checkpoint recomputes)
@@ -2080,6 +2094,12 @@ class DotRecurrent(EmbeddingAnchor):
         # deep steps shape the recurrence; the prelude, T_out, coda and head still learn from it (the gradient still
         # flows through the frozen core to the prelude). requires_grad is off only while this step's graph is built.
         frozen = []
+        iso = self.f.get('p1_iso')
+        if iso and self.f.get('p1_freeze_loop'):
+            raise ValueError('p1_iso and p1_freeze_loop are alternatives (p1_iso already runs the loop without gradient)')
+        if iso not in (None, 's1', 'pre'):
+            raise ValueError(f'p1_iso must be s1 or pre, not {iso!r}')
+        self._iso1 = iso if (iso and self._last_r == 1 and self.training and torch.is_grad_enabled()) else None
         if self.f.get('p1_freeze_loop') and self._last_r == 1 and self.training and torch.is_grad_enabled():
             for mod in (self.blocks[1], self.blocks[2], *self.core_extra, self.translators[0]):
                 for prm in mod.parameters():
@@ -2143,6 +2163,7 @@ class DotRecurrent(EmbeddingAnchor):
         finally:
             for prm in frozen:
                 prm.requires_grad_(True)
+            self._iso1 = None
             self.train_steps = None
             self._mode_override = self._order_override = None
 

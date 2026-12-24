@@ -227,3 +227,46 @@ class TestL283(unittest.TestCase):
         m2, _ = build('tr_r32b8_p1q5_eqt')
         m2.load_state_dict(m.state_dict()); m2.train()
         self.assertAlmostEqual(float(m.train_loss(x, path, deep, 10000)), float(m2.train_loss(x, path, deep, 10000)), places=5)
+
+
+class TestL285(unittest.TestCase):
+    def _grads(self, arm, st):
+        import torch as T
+        m, path = build(arm)
+        m.train()
+        T.manual_seed(0)
+        x = T.randint(0, 1000, (2, 48))
+        m.zero_grad(set_to_none=True)
+        loss = m.train_loss(x, path, st, 10000)
+        loss.backward()
+        g = lambda mods: [p_.grad for mod in mods for p_ in mod.parameters()]
+        return m, float(loss), g
+
+    def test_iso_paths(self):
+        import torch as T
+        one = next(st for st in range(3000) if T.rand(1, generator=T.Generator().manual_seed(271828 + st)).item() < .05)
+        _, l_ref, _ = self._grads('tr_r32b8_p1q5_eqt_2x', one)
+        for arm, prelude_learns in (('tr_r32b8_p1q5iso1_eqt_2x', True), ('tr_r32b8_p1q5isop_eqt_2x', False)):
+            m, l, g = self._grads(arm, one)
+            self.assertEqual(m._last_r, 1)
+            self.assertAlmostEqual(l, l_ref, places=5)  # same forward value as the plain tilt step
+            loop = g((m.blocks[1], m.blocks[2], *m.core_extra))
+            self.assertTrue(all(t is None for t in loop), arm)  # core: no gradient
+            tin = [p_.grad for n_, p_ in m.translators[0].named_parameters()]
+            self.assertTrue(all(t is None for t in tin), arm)  # T_in: no gradient
+            pre = g((m.blocks[0],))
+            self.assertEqual(any(t is not None and float(t.abs().sum()) > 0 for t in pre), prelude_learns, arm)
+            for mods in ((m.translators[-1],), (m.blocks[3],)):
+                self.assertTrue(any(t is not None and float(t.abs().sum()) > 0 for t in g(mods)), arm)  # T_out, coda learn
+            self.assertIsNotNone(m.embed.weight.grad)  # the tied head still learns
+            self.assertIsNone(m._iso1)
+
+    def test_deep_steps_unchanged(self):
+        import torch as T
+        deep = next(st for st in range(3000) if T.rand(1, generator=T.Generator().manual_seed(271828 + st)).item() >= .05)
+        _, l_ref, _ = self._grads('tr_r32b8_p1q5_eqt_2x', deep)
+        for arm in ('tr_r32b8_p1q5iso1_eqt_2x', 'tr_r32b8_p1q5isop_eqt_2x'):
+            m, l, g = self._grads(arm, deep)
+            self.assertGreater(m._last_r, 1)
+            self.assertAlmostEqual(l, l_ref, places=5)
+            self.assertTrue(any(t is not None for t in g((m.blocks[1],))))

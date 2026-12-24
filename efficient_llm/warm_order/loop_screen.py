@@ -3096,6 +3096,19 @@ for _t in ('tr_r32b8_eqw2', 'tr_r32b8_sct_eqt', 'tr_r32b8_tinc_eqt', 'tr_r32b8_p
 # sct and tinc at three quarters of their 4x step counts (same rows prefix, same parsched shape)
 for _t in ('tr_r32b8_eqw2', 'tr_r32b8_sct_eqt', 'tr_r32b8_tinc_eqt'):
     SPECS[f'{_P50}{_t}_3x'] = dict(SPECS[f'{_P50}{_t}'], steps=SPECS[f'{_P50}{_t}']['steps'] * 3 // 4 // 64 * 64)
+# L285 (24 Dec; Codex / Gemini / Claude discussion of the p1q5fz result): two ways to cut the prelude's learning from the
+# one-loop steps of the 5% tilt, 2x, the same steps and one-loop schedule as p1q5fz_2x. 's1': the loop runs without
+# gradient (core, T_in and the s0 = e path learn nothing), the prelude learns only through e -> T_out (Codex); 'pre': e
+# detached too (Gemini). Head / T_out / coda / final norm learn in both.
+for _t, _iso in (('p1q5iso1', 's1'), ('p1q5isop', 'pre')):
+    SPECS[f'{_P50}tr_r32b8_{_t}_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_p1q5_eqt_2x'], dotrec=dict(
+        SPECS[f'{_P50}tr_r32b8_p1q5_eqt_2x']['dotrec'], p1_iso=_iso))
+# L285 E3 / E4 (24 Dec, agreed plan of Codex / Gemini / Claude): train shallower at the SAME TIME as plain r32 2x
+# (18,366 s measured): E3 = mean 4 (mean R 5.0, 5.8% one-loop steps), backprop 2 (the tr_m4b2 recipe, 0.1154 s / step
+# measured at 4x) -> 159,104 steps; E4 = mean 8 (mean R 9.0, 0.9% one-loop), backprop 8 -> step ~0.245 s (fit
+# a + b (n + 3k) on the two measured recipes) -> 74,944 steps (the measured time is reported after the run)
+SPECS[f'{_P50}tr_m4b2_eqt_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqw2'], steps=159104)
+SPECS[f'{_P50}tr_r8b8_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=74944, dotrec=dict(_R32D, mean_recurrence=8))
 STEPS = {a: s['steps'] for a, s in SPECS.items()}
 VAR_PASSES = (3, 1, 3, 2, 3, 4, 3, 5)  # P(3)=1/2, P(1|2|4|5)=1/8 each, mean 3
 NATIVE4 = (0, 1, 2, 3)
