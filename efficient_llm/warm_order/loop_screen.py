@@ -3122,6 +3122,11 @@ SPECS[f'{_P50}tr_r32b8_scm'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], dotrec=dict(_
 SPECS[f'{_P50}tr_m16b8_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=53696, dotrec=dict(_R32D, mean_recurrence=15))
 SPECS[f'{_P50}tr_m16b8_p1q1fz_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=54144, dotrec=dict(
     _R32D, mean_recurrence=15, depth_p1=.01, p1_freeze_loop=True))
+# M12 (agreed second step, opened only if E4 shows L8 - L16 >= 0.005): mean R 12 (mean_recurrence 11, P(R = 1) 0.28%),
+# backprop 8, equal time: step ~0.294 s (same fit, x1.027) -> 62,464 steps; + 1% tilt with frozen loop -> 62,912 steps
+SPECS[f'{_P50}tr_m12b8_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=62464, dotrec=dict(_R32D, mean_recurrence=11))
+SPECS[f'{_P50}tr_m12b8_p1q1fz_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=62912, dotrec=dict(
+    _R32D, mean_recurrence=11, depth_p1=.01, p1_freeze_loop=True))
 STEPS = {a: s['steps'] for a, s in SPECS.items()}
 VAR_PASSES = (3, 1, 3, 2, 3, 4, 3, 5)  # P(3)=1/2, P(1|2|4|5)=1/8 each, mean 3
 NATIVE4 = (0, 1, 2, 3)
