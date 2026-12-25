@@ -63,5 +63,14 @@ class TestHelix(unittest.TestCase):
             self.assertEqual(kinds[id(d)], 'adamw')
 
 
+class TestTrainLossPath(unittest.TestCase):
+    def test_train_loss(self):  # the pool's qualification calls train_loss, which collects pop_aux from loop_mods
+        m, path = build(HX)
+        m.train()
+        loss = m.train_loss(torch.randint(0, 1000, (2, 40)), path, 0, 100)
+        loss.backward()
+        self.assertTrue(torch.isfinite(loss))
+
+
 if __name__ == '__main__':
     unittest.main()

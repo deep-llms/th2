@@ -51,5 +51,14 @@ class TestCQP(unittest.TestCase):
         self.assertTrue(all(kinds[id(t)] == 'adamw' for t in thetas(m)))
 
 
+class TestTrainLossPath(unittest.TestCase):
+    def test_train_loss(self):  # the pool's qualification calls train_loss, which collects pop_aux from loop_mods
+        m, path = build(CQ)
+        m.train()
+        loss = m.train_loss(torch.randint(0, 1000, (2, 40)), path, 0, 100)
+        loss.backward()
+        self.assertTrue(torch.isfinite(loss))
+
+
 if __name__ == '__main__':
     unittest.main()

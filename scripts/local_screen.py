@@ -107,7 +107,8 @@ def run(rows_dir, base, seed, arm):
     base.mkdir(parents=True, exist_ok=True)
     own, full, pin = seed_rows_ext(ids, manifest['files'], seed)
     from efficient_llm.warm_order.loop_screen import STEPS
-    need = STEPS[arm] * loop.BATCH  # follow-up review 2: check the data budget before qualification
+    from efficient_llm.warm_order.loop_screen import SPECS
+    need = (STEPS[arm] + int((SPECS[arm].get('ft') or {}).get('row_offset', 0))) * loop.BATCH  # review 2 (+ fine-tune offset)
     if need > max(len(own), len(full)):
         raise ValueError(f'{arm} seed {seed}: needs {need} training rows, {max(len(own), len(full))} available')
     pins = {0: manifest['files']['train_s0'], 1: manifest['files']['train_s1'], seed: pin}

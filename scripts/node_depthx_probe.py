@@ -13,6 +13,9 @@ Configurations (comma-free strings):
   iso<R>_<a>_<b>_<beta>  rotation fits: the YaRN angles with one isotropic retraction step (R / depth)^beta (control)
   aff<R>               rotation fits: Codex's A - the fractional power h = (R - 1) / (depth - 1) of the affine map A s + a_in
   (each takes @<B> for the budget control, as pi / yarn)
+  ev:<key>=<value>[,...] any evaluation override of the fit, e.g. ev:clpc_ablate=zero_pred, ev:flt_mode=yarn/8/0.25/1,
+                       ev:flt_mode=yarn/8/0.25/1,flt_budget=32, ev:rer_freeze=8, ev:ia_memless=true, ev:cqp_dir=true,
+                       ev:helix_mode=pi/8 (values: int / float / true / false / text; '/' separates a tuple)
   dy<g>                plain fits: Gemini's Depth-YaRN retraction, gamma g, R0 6, channels ranked by |s_6 - s_1| on the
                        calibration rows (slow half interpolated)
   dyi<g>               the same with the channel index as the rank (k / d)
@@ -48,7 +51,27 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
+def _atom(v):
+    if v in ('true', 'True'):
+        return True
+    if v in ('false', 'False'):
+        return False
+    try:
+        return int(v)
+    except ValueError:
+        try:
+            return float(v)
+        except ValueError:
+            return v
+
+
 def parse_cfg(s, rank):
+    if s.startswith('ev:'):  # generic evaluation overrides: ev:key=value,key2=a/b/c (a '/' list becomes a tuple)
+        ev = {}
+        for item in s[3:].split(','):
+            k_, v_ = item.split('=', 1)
+            ev[k_] = tuple(_atom(x) for x in v_.split('/')) if '/' in v_ else _atom(v_)
+        return ev
     m = re.fullmatch(r'(pi|yarn)(\d+)((?:_[0-9.]+){0,2})(?:@(\d+))?', s)
     if s == 'base':
         return {}
@@ -384,7 +407,7 @@ def main():
             for k in a.steps:
                 t0 = time.time()
                 arr, _ = run(dict(steps=k, **ev0), sel)
-                tag = f'{c}_{setname[:4]}_r{k}'.replace('@', 'at')
+                tag = f'{c}_{setname[:4]}_r{k}'.replace('@', 'at').replace(':', '-').replace('/', '~').replace(',', '+').replace('=', '-')
                 np.save(out / f'nll_{tag}.npy', arr.astype(np.float16))
                 meta['mean_nll'][tag] = float(arr.astype(np.float64).mean(-1).mean())
                 print(c, setname[:4], 'r%d' % k, '%.4f' % meta['mean_nll'][tag], '%.0fs' % (time.time() - t0), flush=True)

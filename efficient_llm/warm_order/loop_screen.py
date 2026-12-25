@@ -3181,6 +3181,24 @@ SPECS[f'{_P50}tr_m4b2_cqp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], step
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], cqp=dict()))
 SPECS[f'{_P50}tr_m4b2_lat_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=129536, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], lateral=dict()))
+# R08 fine-tunes (council, 26 Dec; pending the FLT gate for B / C): 3,072 steps on fresh rows (row_offset 139,712), the
+# source optimizer state, LR restarted at 5% of the plateau peak (warm-up 64, linear decay over the last 50%), backprop 2
+_FT = dict(row_offset=139712, lr_frac=.05, warmup=64, decay=.5)
+_FT_MIX = ((.1, 1), (.1, 4), (.1, 8), (.35, 16), (.35, 32))  # R08 decision: low-depth anchors incl. R8, 70% at 16 / 32
+_E3X = f'{_P50}tr_m4b2_eqtx_2x'
+_FLTX = f'{_P50}tr_m4b2_flt_eqtx_2x'
+SPECS[f'{_P50}tr_m4b2_ftS_eqtx_2x'] = dict(SPECS[_E3X], steps=3072, ft=dict(
+    _FT, from_arm=_E3X, from_batches=('dot_wbpa_e3x_20261225', 'dot_wbpa_seeds_20261225')))  # S: E3, shallow sampler
+SPECS[f'{_P50}tr_m4b2_ftA_eqtx_2x'] = dict(SPECS[_E3X], steps=3072, ft=dict(
+    _FT, from_arm=_E3X, from_batches=('dot_wbpa_e3x_20261225', 'dot_wbpa_seeds_20261225')),
+    dotrec=dict(SPECS[_E3X]['dotrec'], depth_mix=_FT_MIX))  # A: E3, the deep mix
+SPECS[f'{_P50}tr_m4b2_flt_ftB_eqtx_2x'] = dict(SPECS[_FLTX], steps=3072, ft=dict(
+    _FT, from_arm=_FLTX, from_batches=('dot_wbpa_slate7_20261225',)),
+    dotrec=dict(SPECS[_FLTX]['dotrec'], depth_mix=_FT_MIX))  # B: FLT, the deep mix, its own spectrum
+SPECS[f'{_P50}tr_m4b2_flt_ftC_eqtx_2x'] = dict(SPECS[_FLTX], steps=3072, ft=dict(
+    _FT, from_arm=_FLTX, from_batches=('dot_wbpa_slate7_20261225',)),
+    dotrec=dict(SPECS[_FLTX]['dotrec'], depth_mix=_FT_MIX,
+                flt=dict(SPECS[_FLTX]['dotrec']['flt'], dynamic=('yarnamp', 8, .25, 1.))))  # C: + dynamic yarnamp
 SPECS[f'{_P50}tr_m4b2_snbp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=138368, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], snbp=dict()))
 # G3 / CLPC-Tin (Gemini, 25 Dec; latent predictive coding, rank 64, eta_R = min(1, 8 / R)) on E3 exact, with the council's

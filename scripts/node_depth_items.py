@@ -84,15 +84,22 @@ def compact(scores, meta_path):
 def node_score(a):
     import numpy as np
     from scripts.local_downstream import score
-    score(Path(a.base), a.seed, a.arm, a.requests, a.steps)
+    ev, tx = None, ''
+    if getattr(a, 'cfg', None):  # 26 Dec: a test-time scheme (node_depthx_probe config syntax), files tagged _<cfg>
+        from scripts.node_depthx_probe import parse_cfg
+        ev = parse_cfg(a.cfg, None)
+        if ev.get('_wrap') is not None or (ev.get('dyarn') is not None):
+            raise SystemExit('--cfg: wrapper / rank configs are not supported for downstream')
+        tx = '_' + a.cfg.replace('@', 'at').replace(':', '-').replace('/', '~').replace(',', '+').replace('=', '-')
+    score(Path(a.base), a.seed, a.arm, a.requests, a.steps, ev=ev, tag_extra=tx)
     run = Path(a.base)/f's{a.seed}'/a.arm
-    f = run/f'downstream_scores_r{a.steps}.json'
+    f = run/f'downstream_scores_r{a.steps}{tx}.json'
     arrays, summary = compact(json.loads(f.read_text()), a.meta)
     # without the per-choice ll (downstream_pairs reads only {task}_correct): ~10x smaller
-    np.savez_compressed(run/f'downstream_items_r{a.steps}.npz', **{k: v for k, v in arrays.items() if not k.endswith('_ll')})
-    (run/f'downstream_summary_r{a.steps}.json').write_text(json.dumps(dict(arm=a.arm, seed=a.seed, tasks=summary), indent=1) + '\n')
+    np.savez_compressed(run/f'downstream_items_r{a.steps}{tx}.npz', **{k: v for k, v in arrays.items() if not k.endswith('_ll')})
+    (run/f'downstream_summary_r{a.steps}{tx}.json').write_text(json.dumps(dict(arm=a.arm, seed=a.seed, cfg=getattr(a, 'cfg', None), tasks=summary), indent=1) + '\n')
     f.unlink()
-    print('DEPTH_ITEMS', a.seed, a.arm, a.steps, json.dumps({t: round(x['accuracy'], 4) for t, x in summary.items()}), flush=True)
+    print('DEPTH_ITEMS', a.seed, a.arm, a.steps, getattr(a, 'cfg', None), json.dumps({t: round(x['accuracy'], 4) for t, x in summary.items()}), flush=True)
 
 
 def verify(a):
@@ -120,6 +127,7 @@ def main():
         q.add_argument(k, required=True)
     q.add_argument('--seed', type=int, required=True)
     q.add_argument('--steps', type=int, required=True)
+    q.add_argument('--cfg', default=None, help='optional test-time scheme, node_depthx_probe syntax (pi8, yarn8_0.25_1, ev:...)')
     q = sub.add_parser('verify')
     for k in ('--meta', '--scores', '--items'):
         q.add_argument(k, required=True)

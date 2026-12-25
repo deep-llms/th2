@@ -36,7 +36,7 @@ def load_requests(path, suite=''):
     return json.loads(Path(path).read_text())
 
 
-def score(base, seed, arm, requests, steps=None, suite=''):
+def score(base, seed, arm, requests, steps=None, suite='', ev=None, tag_extra=''):
     import torch
     from efficient_llm.warm_order.adaptation_runtime import measurement_runtime
     from efficient_llm.warm_order.embedding_anchor_runtime import anchor_runtime
@@ -53,7 +53,7 @@ def score(base, seed, arm, requests, steps=None, suite=''):
     model = model.to('cuda').eval()
     model.passes = SPECS[arm].get('passes', 3)
     if steps is not None:  # user (1 Dec): downstream at another test-time depth; results go to *_r<steps> files
-        model.eval_mode = dict(steps=steps)
+        model.eval_mode = dict(steps=steps, **(ev or {}))  # 26 Dec: optional test-time scheme (node_depth_items --cfg)
     for p in model.parameters():
         p.requires_grad_(False)
     torch.set_num_threads(4)
@@ -62,7 +62,7 @@ def score(base, seed, arm, requests, steps=None, suite=''):
     out = dict(prepared_sha256=digest(prepared), request_sha256=prepared['request_sha256'],
                max_length=prepared['protocol']['max_length'], precision='fp32_no_autocast_no_tf32',
                likelihood_requests=len(prepared['requests']), scores=scores, meta=meta)
-    tag = ('' if steps is None else f'_r{steps}') + (f'_{suite}' if suite else '')
+    tag = ('' if steps is None else f'_r{steps}') + (f'_{suite}' if suite else '') + tag_extra
     (run/f'downstream_scores{tag}.json').write_text(json.dumps(out) + '\n')
     print('SCORED', seed, arm, tag, json.dumps(meta), flush=True)
 

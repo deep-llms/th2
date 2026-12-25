@@ -1870,8 +1870,16 @@ class DotRecurrent(EmbeddingAnchor):
             # evaluation only: None (absolute), ('pi', R_ref) or ('yarn', R_ref, alpha, beta); rot_budget sets the depth the
             # scaling is computed for (default: this forward's depth) - Codex's control L_{8 | A_32} runs 8 passes with A_32
             mode = ev_r.get('rot_scale')
+            R_static = None
+            st_ = (self.f.get('loop_rot') or {}).get('static')  # 26 Dec: a fixed (YaRN fine-tune style) angle scaling,
+            if mode is None and st_ is not None and not ev_r.get('rot_nostatic'):  # in training and evaluation alike
+                mode, R_static = tuple(st_[:-1]), float(st_[-1])
+            dy_ = (self.f.get('loop_rot') or {}).get('dynamic')  # Gemini (R08): dynamic scaling in training and
+            if mode is None and dy_ is not None and not ev_r.get('rot_nostatic'):  # evaluation, s = max(1, R / R_ref)
+                mode = tuple(dy_)
             if mode is not None:
-                R_ref, R_now = float(mode[1]), float(ev_r.get('rot_budget', n + k))
+                R_ref = float(mode[1])
+                R_now = float(R_static if R_static is not None else ev_r.get('rot_budget', n + k))
                 s_fac = max(1.0, R_now / R_ref)
                 if mode[0] == 'pi':  # position interpolation: every angle compressed into the trained range
                     rot_ang = rot_ang / s_fac
@@ -2055,6 +2063,8 @@ class DotRecurrent(EmbeddingAnchor):
             r_f = torch.exp(-om_f / math.pi)
             amp_f = torch.ones_like(om_f)
             fm, R_f = ev_f.get('flt_mode'), float(ev_f.get('flt_budget', n + k))
+            if fm is None and flt.get('dynamic') is not None and not ev_f.get('flt_nodynamic'):
+                fm = tuple(flt['dynamic'])  # R08: the scaling in training too (a YaRN-style fine-tune), s = max(1, R / R_ref)
             if fm is not None and R_f > float(fm[1]):
                 R_ref = float(fm[1])
                 if fm[0] == 'pi':

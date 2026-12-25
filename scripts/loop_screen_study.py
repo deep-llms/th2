@@ -326,8 +326,22 @@ def make_optimizer(model, arm):
     return torch.optim.AdamW(model.parameters(), lr=lr_at(0, STEPS[arm]), betas=(.9, .95), eps=1e-8, weight_decay=0)
 
 
+def ft_lr(step, total, peak, warmup, decay):
+    """Fine-tune schedule: linear warm-up to peak, constant, linear decay to 0 over the last `decay` fraction."""
+    start = int(total * (1 - decay))
+    if step < warmup:
+        return peak * (step + 1) / warmup
+    if step < start:
+        return peak
+    return peak * (total - step) / max(total - start, 1)
+
+
 def step_lr(model, arm, step, total):
     scale = SPECS[arm].get('lr_scale', 1.)  # per-arm peak-lr scale (f07)
+    ft = SPECS[arm].get('ft')
+    if ft:  # 26 Dec: the fine-tune phase restarts at a fraction of the pretraining peak
+        return ft_lr(step, total, lr_at(500_000, 1_000_000) * scale * float(ft.get('lr_frac', .1)),  # the plateau peak
+                     int(ft.get('warmup', 64)), float(ft.get('decay', .5)))
     if hasattr(model, 'lr'):  # f19: the method's own schedule shape at peak = our peak * scale
         return model.lr(step, total, lr_at(total // 2, total) * scale)
     return lr_at(step, total) * scale
@@ -350,12 +364,42 @@ def train_objective(model, x, path, step, total):
 def fit(base, seed, arm, meta, config, rows, ids, cal, measurement):
     out = base/f's{seed}'/arm
     out.mkdir(parents=True, exist_ok=False)
-    ids = rows_for(seed, ids, STEPS[arm] * BATCH)
+    ft = SPECS[arm].get('ft')  # 26 Dec: a short fine-tune phase from a finished fit (YaRN-style depth extension)
+    off = int(ft.get('row_offset', 0)) if ft else 0  # fresh rows: skip the ones the source fit trained on
+    ids = rows_for(seed, ids, (off + STEPS[arm]) * BATCH)[off * BATCH:]
     model = build(config, arm, DEVICE, seed)
+    ft_src, ft_opt_loaded = None, False
+    if ft:
+        cands = [base.parents[1]/b/'run'/f's{seed}'/ft['from_arm']/'terminal.pt' for b in ft['from_batches']]
+        ft_src = next((c for c in cands if c.exists()), None)
+        if ft_src is None:
+            raise FileNotFoundError(f'fine-tune source missing: {[str(c) for c in cands]}')
+        state = torch.load(ft_src, map_location='cpu', weights_only=False)
+        if state.get('arm') != ft['from_arm'] or state.get('seed') not in (None, seed):
+            raise ValueError(f"fine-tune source is {state.get('arm')} seed {state.get('seed')}")
+        missing, unexpected = model.load_state_dict(state['model'], strict=False)
+        allowed = tuple(ft.get('new_params', ()))
+        if unexpected or any(not k_.startswith(allowed) or not allowed for k_ in missing):
+            raise ValueError(f'fine-tune load: missing {missing} unexpected {unexpected}')
+        src_opt = state.get('optimizer') if not missing else None
+        del state
     opt = make_optimizer(model, arm)
+    if ft:
+        # Gemini (R08): a fresh optimizer (zero moments, Muon decay back at full, momentum warm-up) jolts a decayed
+        # checkpoint (the L102 lesson: +0.008 NLL within 24 steps). Load the source optimizer state when the parameters
+        # match, and start the scheduler past its warm-up and decay (Muon weight decay 0, momentum at its final value).
+        if src_opt is not None:
+            opt.load_state_dict(src_opt)
+            ft_opt_loaded = True
+        if hasattr(opt, 't'):
+            opt.t = max(int(STEPS[arm]), 300)  # past the 300-step momentum warm-up even for short runs (Gemini R08)
+        del src_opt
     total = STEPS[arm]
     path = native_path(arm)
     binding = dict(rows_sha256=ROW_PINS[seed], seed=seed, arm=arm, steps=total)
+    if ft:
+        binding.update(ft_source=str(ft_src), ft_source_sha256=sha(ft_src), ft_row_offset=off,
+                       ft_optimizer_loaded=ft_opt_loaded)
 
     def evaluate(data, order=path, passes=None):
         model.passes = passes or SPECS[arm].get('passes', 3)
