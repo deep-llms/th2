@@ -37,6 +37,9 @@ class TestSCM(unittest.TestCase):
         self.assertEqual(m12['dotrec'], dict(b['dotrec'], mean_recurrence=11))
         self.assertEqual(m12p['dotrec'], dict(b['dotrec'], mean_recurrence=11, depth_p1=.01, p1_freeze_loop=True))
         self.assertEqual((m12['steps'], m12p['steps']), (62464, 62912))
+        e3, e3x = SPECS[P + 'tr_m4b2_eqt_2x'], SPECS[P + 'tr_m4b2_eqtx_2x']
+        self.assertEqual(e3x['dotrec'], e3['dotrec'])
+        self.assertEqual((e3['steps'], e3x['steps']), (159104, 139712))
 
     def test_critical_damping(self):
         # z^2 - lam (1 + mu) z + lam mu = 0 has a double root of modulus |1 - sqrt(1 - lam)| < |lam| for lam in (-1, 1)

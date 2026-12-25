@@ -3127,6 +3127,9 @@ SPECS[f'{_P50}tr_m16b8_p1q1fz_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], ste
 SPECS[f'{_P50}tr_m12b8_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=62464, dotrec=dict(_R32D, mean_recurrence=11))
 SPECS[f'{_P50}tr_m12b8_p1q1fz_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], steps=62912, dotrec=dict(
     _R32D, mean_recurrence=11, depth_p1=.01, p1_freeze_loop=True))
+# E3 at EXACT equal time (25 Dec; Codex / Gemini: E3 ran 20,914 s = +13.9% over plain r32 2x's 18,366 s; its own LR
+# schedule over the shorter run): measured 0.13145 s / step -> 139,712 steps
+SPECS[f'{_P50}tr_m4b2_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqw2'], steps=139712)
 STEPS = {a: s['steps'] for a, s in SPECS.items()}
 VAR_PASSES = (3, 1, 3, 2, 3, 4, 3, 5)  # P(3)=1/2, P(1|2|4|5)=1/8 each, mean 3
 NATIVE4 = (0, 1, 2, 3)
