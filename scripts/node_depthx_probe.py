@@ -20,6 +20,14 @@ Configurations (comma-free strings):
                        keys / values detached, so g_j carries only position j's label), K the causal softmax of the cosine
                        of the pass-8 states (tau 0.1); scale makes |d| = |a0| (eta is a step relative to the anchor);
                        cefperm: the kernel of another row (the same causal structure, unrelated content)
+  pc<eta> / pcre<eta> / pcperm<eta>   plain fits: predictive-coding injection - after pass 8 (pcre: also 16, 24) the
+                       loop anchor is recomputed from e + eta * scale * u, u_i = E[x_i] - E^T p_{i-1} (the tied-head
+                       prediction residual of the previous position at that pass; causal), scale makes |u| = |e|;
+                       pcperm: u of another row
+  hs / hsall           plain fits: Codex's head selection - per-head attention log-scales from pass 9 on, chosen from
+                       the gradients of L9 and L12 w.r.t. them on the two calibration halves (hs: heads whose effect after
+                       4 passes is stable in sign, not tiny and at least twice the effect after 1 pass; b = -0.05 sign(g12));
+                       hsall: every stable head (the ratio filter removed)
 Rows: the calibration rows choose (ranks; the probe prints both sets), the measurement rows report.
   python scripts/node_depthx_probe.py --rows ROWS --run RUN_DIR --arm ARM --seed S --configs base dy0.5 rdc0.1 \
       --steps 4 8 16 32 --sets calibration measurement --device cuda --output OUT_DIR
@@ -63,9 +71,11 @@ def parse_cfg(s, rank):
     m = re.fullmatch(r'(atl|at)(-?[0-9.]+)', s)
     if m:
         return dict(_wrap=(m.group(1), float(m.group(2))))
-    m = re.fullmatch(r'(cefre|cefperm|cef)(-?[0-9.]+)', s)
+    m = re.fullmatch(r'(cefre|cefperm|cef|pcre|pcperm|pc)(-?[0-9.]+)', s)
     if m:
         return dict(_wrap=(m.group(1), float(m.group(2))))
+    if s in ('hs', 'hsall'):
+        return dict(_wrap=(s, 0.))
     raise ValueError(s)
 
 
@@ -97,6 +107,40 @@ def install_wrapper(model):
         def rotary(z):
             return z * cos + torch.cat([-z[..., c.head_dim // 2:], z[..., :c.head_dim // 2]], -1) * sin
         return self.o_proj(attend(rotary(q), rotary(k), v, segments, c.backend))
+
+    head_of = {id(b.self_attn): i for i, b in enumerate(core)}
+
+    def hb_forward(self, x, pos, segments):  # per-head query scale exp(b) on the core blocks, from pass 9 on
+        b, t, _ = x.shape
+        c = self.c
+        q = self.q_norm(self.q_proj(x).view(b, t, c.heads, c.head_dim))
+        hb = st.get('hb_now')
+        if hb is not None:
+            q = (q.float() * torch.exp(hb[head_of[id(self)]].float())[None, None, :, None]).to(q.dtype)
+        k = self.k_norm(self.k_proj(x).view(b, t, c.kv_heads, c.head_dim))
+        v = self.v_proj(x).view(b, t, c.kv_heads, c.head_dim)
+        angles = pos.float()[..., None] * self.inv
+        angles = torch.cat([angles, angles], -1)[:, :, None, :]
+        cos, sin = angles.cos().to(q.dtype), angles.sin().to(q.dtype)
+
+        def rotary(z):
+            return z * cos + torch.cat([-z[..., c.head_dim // 2:], z[..., :c.head_dim // 2]], -1) * sin
+        return self.o_proj(attend(rotary(q), rotary(k), v, segments, c.backend))
+
+    def pc_anchor(y, e, pos, segments, a, perm):
+        h = model._out(y, e, pos, segments, a)
+        W = model.embed.weight
+        logits = F.linear(model.readout_hidden(h), W).float()
+        ep = torch.softmax(logits, -1) @ W.float()  # E^T p at every position
+        u = torch.zeros_like(ep)
+        u[:, 1:] = W.float()[st['x'][:, 1:]] - ep[:, :-1]  # u_i = E[x_i] - E^T p_{i-1}; u_0 = 0
+        if perm:
+            u = torch.roll(u, 1, 0)
+        ef = e.float()
+        sc = ef.pow(2).mean().sqrt() / u.pow(2).mean().sqrt().clamp_min(1e-12)
+        tr0 = model.translators[0]
+        a0n = tr0.mlp(tr0.norm_e((ef + st['pc_eta'] * sc * u).to(e.dtype)))
+        return tr0.norm_a(a0n) if getattr(tr0, 'anorm', False) else a0n
 
     def cef_grad(s_in, e, pos, segments, a, args, kw):
         with torch.enable_grad():
@@ -148,11 +192,28 @@ def install_wrapper(model):
                 with torch.no_grad():
                     for w, w0 in zip(qw, qw0):
                         w.copy_(w0)
+        if kind in ('hs', 'hsall', 'hsgrad'):
+            if t < 9:
+                st['hb_now'] = None
+                return orig(s, e, pos, segments, a, *args, **kw)
+            st['hb_now'] = st['hb_param'] if kind == 'hsgrad' else st['hb'][kind]
+            try:
+                if kind == 'hsgrad':
+                    with torch.enable_grad():
+                        return orig(s, e, pos, segments, a, *args, **kw)
+                return orig(s, e, pos, segments, a, *args, **kw)
+            finally:
+                st['hb_now'] = None
         if t == 1:
             st['a0'] = a[0]
         if st['a_corr'] is not None:
             a = (st['a_corr'], *a[1:])
         y = orig(s, e, pos, segments, a, *args, **kw)
+        if kind.startswith('pc'):
+            if t in ((8, 16, 24) if kind == 'pcre' else (8,)) and t < st['R']:
+                st['pc_eta'] = val
+                st['a_corr'] = pc_anchor(y, e, pos, segments, a, kind == 'pcperm')
+            return y
         points = (8, 16, 24) if kind == 'cefre' else (8,)
         if t in points and t < st['R']:
             if t == 8:
@@ -165,6 +226,9 @@ def install_wrapper(model):
         return y
 
     model._recur = wrapped
+    for b_ in core:
+        b_.self_attn.forward = types.MethodType(hb_forward, b_.self_attn)  # identical to Attention.forward while hb_now is None
+    st['n_core'], st['heads'] = len(core), model.c.heads
     return st
 
 
@@ -217,21 +281,26 @@ def main():
         print('ANGLES', json.dumps(meta['angles']), flush=True)
         np.save(out / 'theta.npy', th.numpy())
 
-    wst = install_wrapper(model) if any(re.match(r'(at|cef)', c) for c in a.configs) else None
+    wst = install_wrapper(model) if any(re.match(r'(at|cef|pc|hs)', c) for c in a.configs) else None
 
     def run(ev, sel, keep_states=False):
         ev = dict(ev)
         wcfg = ev.pop('_wrap', None)
         model.eval_mode = ev
         chunks, recs = [], []
-        bs = a.batch if wcfg is None or not wcfg[0].startswith('cef') else max(2, a.batch // 2)
-        ctx = torch.inference_mode() if wcfg is None or not wcfg[0].startswith('cef') else torch.no_grad()
+        heavy = wcfg is not None and wcfg[0].startswith(('cef', 'pc', 'hsgrad'))
+        bs = max(2, a.batch // 2) if heavy else a.batch
+        ctx = (torch.enable_grad() if wcfg is not None and wcfg[0] == 'hsgrad' else torch.no_grad() if heavy
+               else torch.inference_mode())
         with ctx, measurement_runtime(a.device), anchor_runtime(a.device):
             for start in range(0, len(sel), bs):
                 tokens = rows.batch(sel[start:start + bs], a.device)
                 if wst is not None:
                     wst.update(t=0, cfg=wcfg, R=ev.get('steps'), x=tokens, a0=None, a_corr=None, s8=None)
-                chunks.append(model.token_losses(tokens, path).float().cpu().numpy())
+                tl = model.token_losses(tokens, path)
+                if wcfg is not None and wcfg[0] == 'hsgrad':
+                    (tl.float().sum() / (len(sel) * tl.shape[1])).backward()
+                chunks.append(tl.detach().float().cpu().numpy())
                 if keep_states:
                     recs.append(model._state_rec)
         model.eval_mode = {}
@@ -254,6 +323,28 @@ def main():
         np.save(out / 'channel_change.npy', change.numpy())
         print('RANKS from %d calibration rows: change median %.3f p10 %.3f p90 %.3f' % (
             len(cal), float(change.median()), float(change.quantile(.1)), float(change.quantile(.9))), flush=True)
+    if any(c in ('hs', 'hsall') for c in a.configs):
+        for p_ in model.parameters():
+            p_.requires_grad_(False)
+        cal = ids['calibration'][:a.limit] if a.limit else ids['calibration']
+        halves = (cal[:len(cal) // 2], cal[len(cal) // 2:])
+        grads = {}
+        for hi, half in enumerate(halves):
+            for R in (9, 12):
+                bp = torch.zeros(wst['n_core'], wst['heads'], device=a.device, requires_grad=True)
+                wst['hb_param'] = bp
+                run(dict(steps=R, _wrap=('hsgrad', 0.)), half)
+                grads[hi, R] = bp.grad.detach().float().cpu().clone()
+        g1 = (grads[0, 9] + grads[1, 9]) / 2
+        g4 = (grads[0, 12] + grads[1, 12]) / 2
+        stable = (torch.sign(grads[0, 12]) == torch.sign(grads[1, 12])) & (g4.abs() > 0.2 * g4.abs().median())
+        ratio = g1 / torch.where(g4.abs() > 0, g4, torch.ones_like(g4))
+        sel_r = stable & (ratio >= 0) & (ratio <= 0.5)
+        hb = {'hs': -0.05 * torch.sign(g4) * sel_r, 'hsall': -0.05 * torch.sign(g4) * stable}
+        wst['hb'] = {k_: v_.to(a.device) for k_, v_ in hb.items()}
+        meta['head_select'] = dict(g9=g1.tolist(), g12=g4.tolist(), stable=int(stable.sum()), selected=int(sel_r.sum()),
+                                   heads=int(g4.numel()))
+        print('HEADS stable %d / %d, selected %d' % (int(stable.sum()), g4.numel(), int(sel_r.sum())), flush=True)
     index_rank = torch.arange(d, dtype=torch.float32) / (d - 1)
     for c in a.configs:
         ev0 = parse_cfg(c, rank)
