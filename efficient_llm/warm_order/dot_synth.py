@@ -147,3 +147,34 @@ def chain24_batch(n, ks, rng):
         out[r, 2 * C24_NODES + 2] = chain[-1]
         k_all[r] = k
     return out, k_all
+
+
+def chain24q_spec(queries):
+    length = 2 * C24_NODES + 1 + 2 * queries
+    return dict(length=length, prefix=2 * C24_NODES + 1)
+
+
+def chain24q_batch(n, ks, rng, queries=8):
+    """chain24 with several (start, answer) pairs per row (council R09 v2, Codex 07): min(queries, 4 x len(ks)) distinct
+    (chain, k) pairs drawn WITHOUT replacement from the 4 chains x the open levels, so no start node repeats (with only
+    k = 1 open there are just 4 valid starts). Training only: every answer is scored; measurement keeps the one-query
+    chain24 rows. Returns (tokens (n, 193 + 2 q), k (n, q)) with q = min(queries, 4 len(ks))."""
+    levels = sorted({int(k) for k in ks})
+    q = min(int(queries), C24_CHAINS * len(levels))
+    out = np.zeros((n, 2 * C24_NODES + 1 + 2 * q), dtype=np.int64)
+    k_all = np.zeros((n, q), dtype=np.int64)
+    base = 2 * C24_NODES + 1
+    combos = [(c, k) for c in range(C24_CHAINS) for k in levels]
+    for r in range(n):
+        labels = (C24_NODE0 + rng.permutation(C24_NODES)).reshape(C24_CHAINS, C24_LEN)
+        succ = np.full(C24_NODES + C24_NODE0, -1, dtype=np.int64)
+        succ[labels[:, :-1].reshape(-1)] = labels[:, 1:].reshape(-1)
+        succ[labels[:, -1]] = END
+        keys = C24_NODE0 + rng.permutation(C24_NODES)
+        out[r, :2 * C24_NODES] = np.stack([keys, succ[keys]], 1).reshape(-1)
+        out[r, 2 * C24_NODES] = SEP
+        for j, ci in enumerate(rng.choice(len(combos), size=q, replace=False)):
+            c, k = combos[int(ci)]
+            out[r, base + 2 * j:base + 2 * j + 2] = (labels[c, C24_LEN - 1 - k], labels[c, -1])
+            k_all[r, j] = k
+    return out, k_all

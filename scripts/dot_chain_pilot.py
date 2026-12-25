@@ -23,7 +23,7 @@ import torch
 from torch.nn import functional as F
 
 from efficient_llm.warm_order.adaptation_runtime import measurement_runtime, training_runtime
-from efficient_llm.warm_order.dot_synth import VOCAB, chain24_batch, chain24_spec
+from efficient_llm.warm_order.dot_synth import C24_NODES, END, VOCAB, chain24_batch, chain24_spec, chain24q_batch, chain24q_spec
 from efficient_llm.warm_order.embedding_anchor_runtime import anchor_runtime
 from efficient_llm.warm_order.loop_screen import SPECS, lr_at, make_model, native_path
 from efficient_llm.warm_order.model import Config
@@ -55,8 +55,16 @@ for _cap in (4, 8):
 SPECS['chain24_apr'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], apr=dict(frac=.25, alpha=.5)))
 
 
+QUERIES = 1  # v2 (council R09, 06): --queries 8 --batch 512 - every answer scored in training, only the first at test
+
+
 def config():
-    return Config(**MODEL, **chain24_spec())
+    return Config(**MODEL, **(chain24_spec() if QUERIES == 1 else chain24q_spec(QUERIES)))
+
+
+def make_batch(n, ks, rng):
+    """Training rows: v1 one query per row; v2 min(QUERIES, 4 len(ks)) distinct (chain, k) queries per row."""
+    return chain24_batch(n, ks, rng)[0] if QUERIES == 1 else chain24q_batch(n, ks, rng, QUERIES)[0]
 
 
 def levels_at(step, steps):
@@ -68,7 +76,7 @@ def eval_sets(rows=EVAL_ROWS):
     out = {}
     for name, seed in SETS.items():
         rng = np.random.default_rng(seed)
-        out[name] = {k: chain24_batch(rows, (k,), rng)[0] for k in TEST_K}
+        out[name] = {k: chain24_batch(rows, (k,), rng)[0] for k in TEST_K}  # one query per row (v1 and v2 alike)
     return out
 
 
@@ -84,43 +92,62 @@ def measure(model, arm, sets, depths, device, bits=None):
                 res[name] = {}
                 for R in depths:
                     model.eval_mode['steps'] = int(R)
-                    row = {}
+                    row, in4 = {}, {}
                     for k, tokens in by_k.items():
-                        hit = []
+                        hit, end = [], []
                         for i in range(0, len(tokens), 512):
                             x = torch.as_tensor(tokens[i:i + 512], device=device)
-                            h = model.readout_hidden(model.hidden(x, native_path(arm)))[:, -2]
+                            # the FIRST query's answer: position prefix + 1, predicted from prefix (its start node)
+                            p0 = 2 * C24_NODES + 1  # the first start node (v1 and v2); its answer follows
+                            h = model.readout_hidden(model.hidden(x, native_path(arm)))[:, p0]
                             pred = F.linear(h, model.embed.weight).float().argmax(-1)
-                            hit.append((pred == x[:, -1]).float())
+                            hit.append((pred == x[:, p0 + 1]).float())
+                            # is the prediction one of the row's four chain ends (uniform guessing: 4 / 96)?
+                            keys, succ = x[:, 0:2 * C24_NODES:2], x[:, 1:2 * C24_NODES:2]
+                            end.append(((keys == pred[:, None]) & (succ == END)).any(1).float())
                         row[str(k)] = float(torch.cat(hit).mean())
+                        in4[str(k)] = float(torch.cat(end).mean())
                         if bits is not None:
                             bits[f'{name}_r{R}_k{k}'] = torch.cat(hit).bool().cpu().numpy()
                     res[name][str(R)] = row
+                    res.setdefault(name + '_in4', {})[str(R)] = in4
     finally:
         model.eval_mode.pop('steps', None)
     return res
 
 
-def train(arm, seed, out, device='cuda', steps=STEPS, eval_rows=EVAL_ROWS, depths=TEST_R, r_train=R_TRAIN):
+def train(arm, seed, out, device='cuda', steps=STEPS, eval_rows=EVAL_ROWS, depths=TEST_R, r_train=R_TRAIN, batch=BATCH,
+          optim='adamw'):
     out.mkdir(parents=True, exist_ok=False)
-    torch.manual_seed(seed)
-    model = make_model(config(), arm).to(device)
+    SPECS[arm] = dict(SPECS[arm], steps=steps)  # the Muon weight-decay schedule length (this process only)
+    if optim == 'muon':  # council R09 v2 (Gemini 08): the DOT's own MuonAdamW + schedule, as the LM and kp192 use
+        import scripts.loop_screen_study as study
+        study.DEVICE = device
+        model = study.build(config(), arm, device, seed)
+        peak = 6e-4 * SPECS[arm].get('lr_scale', 1.)
+        opt = model.optimizer(peak)
+    else:
+        torch.manual_seed(seed)
+        model = make_model(config(), arm).to(device)
+        peak = PEAK_LR
+        opt = torch.optim.AdamW(model.parameters(), lr=PEAK_LR, betas=(.9, .95), eps=1e-8, weight_decay=0)
     params = sum(p.numel() for p in model.parameters())
-    opt = torch.optim.AdamW(model.parameters(), lr=PEAK_LR, betas=(.9, .95), eps=1e-8, weight_decay=0)
     rng = np.random.default_rng(1000 * seed + 24)
     sets = eval_sets(eval_rows)
     log, started = [], time.time()
     with training_runtime(device), anchor_runtime(device):
         for step in range(steps):
             for g in opt.param_groups:
-                g['lr'] = lr_at(step, steps, peak=PEAK_LR, warmup=min(WARMUP, max(1, steps // 4)))
+                g['lr'] = (model.lr(step, steps, peak) if (optim == 'muon' and hasattr(model, 'lr')) else
+                           lr_at(step, steps, peak=peak, warmup=min(WARMUP, max(1, steps // 4))))
             R = int(rng.integers(r_train[0], r_train[1] + 1))  # a hard cap: never more than r_train[1] passes
             model.train()
             model.train_steps = (max(R - 2, 0), min(R, 2))  # backprop 2: R - 2 passes without gradient, then 2 with
-            x = torch.as_tensor(chain24_batch(BATCH, levels_at(step, steps), rng)[0], device=device)
+            x = torch.as_tensor(make_batch(batch, levels_at(step, steps), rng), device=device)
             opt.zero_grad(set_to_none=True)
             with torch.autocast(device, dtype=torch.bfloat16, enabled=device == 'cuda'):
-                loss = model.token_losses(x, native_path(arm))[:, -1].mean()
+                tl = model.token_losses(x, native_path(arm))  # scored suffix: (start, answer) pairs from position prefix
+                loss = tl[:, -1].mean() if QUERIES == 1 else tl[:, 1::2].mean()  # answers only (starts are unpredictable)
                 if getattr(model, 'aux', None) is not None:
                     loss = loss + model.aux
             loss.backward()
@@ -154,7 +181,7 @@ def train(arm, seed, out, device='cuda', steps=STEPS, eval_rows=EVAL_ROWS, depth
             model.eval_mode.pop('cac_tau', None)
     torch.save(dict(model=model.state_dict(), arm=arm, seed=seed), out/'terminal.pt')
     np.savez_compressed(out/'bits.npz', **bits)
-    summary = dict(arm=arm, seed=seed, params=params, steps=steps, batch=BATCH, peak_lr=PEAK_LR, r_train=list(r_train),
+    summary = dict(arm=arm, seed=seed, params=params, steps=steps, batch=batch, queries=QUERIES, peak_lr=peak, optim=optim, r_train=list(r_train),
                    backprop=2, train_k=TRAIN_K, train_seconds=train_seconds, results=results, controls=controls, log=log)
     (out/'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     return summary
@@ -170,8 +197,13 @@ def main():
     p.add_argument('--eval-rows', type=int, default=EVAL_ROWS)
     p.add_argument('--depths', type=int, nargs='+', default=list(TEST_R))
     p.add_argument('--r-train', type=int, nargs=2, default=list(R_TRAIN), help='R drawn uniformly from LO..HI (hard cap HI)')
+    p.add_argument('--queries', type=int, default=1)
+    p.add_argument('--batch', type=int, default=BATCH)
+    p.add_argument('--optim', default='adamw', choices=('adamw', 'muon'))
     a = p.parse_args()
-    s = train(a.arm, a.seed, Path(a.out), a.device, a.steps, a.eval_rows, tuple(a.depths), tuple(a.r_train))
+    global QUERIES
+    QUERIES = a.queries
+    s = train(a.arm, a.seed, Path(a.out), a.device, a.steps, a.eval_rows, tuple(a.depths), tuple(a.r_train), a.batch, a.optim)
     for R in a.depths:
         print('R%-3d' % R, ' '.join('k%s %.3f' % (k, v) for k, v in s['results']['measurement'][str(R)].items()), flush=True)
     print('CHAIN_PILOT_DONE', a.arm, a.seed, round(s['train_seconds']), flush=True)
