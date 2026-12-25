@@ -1733,6 +1733,47 @@ class DotRecurrent(EmbeddingAnchor):
         # eps_rel |s_t|^2 (Gemini: steps below ~1% of the state are rounding noise, mu -> 0 there). g = tanh(theta), theta a
         # zero-init scalar (the start equals DOT). eval_mode: scm_g fixes g (0 = off; also on a plain checkpoint), scm_mu
         # fixes mu, scm_noconf drops c, scm_rule 'abs' / 'aitken' (ablations), scm_record keeps (t, lam, c) in self._scm_rec
+        rot_w = getattr(self, 'loop_rot_w', None)
+        rot_ang = None
+        if rot_w is not None:
+            if sc_on or cap or fbk or traj is not None or ex is not None or fuse or pk or self.f.get('scm') is not None:
+                raise ValueError('loop_rot: plain core loop only')
+            om = getattr(self, 'loop_rot_omega', None)
+            rot_ang = rot_w.float() * om if om is not None else rot_w.float()
+            ev_r = {} if (self.training and torch.is_grad_enabled()) else self.eval_mode
+            # evaluation only: None (absolute), ('pi', R_ref) or ('yarn', R_ref, alpha, beta); rot_budget sets the depth the
+            # scaling is computed for (default: this forward's depth) - Codex's control L_{8 | A_32} runs 8 passes with A_32
+            mode = ev_r.get('rot_scale')
+            if mode is not None:
+                R_ref, R_now = float(mode[1]), float(ev_r.get('rot_budget', n + k))
+                s_fac = max(1.0, R_now / R_ref)
+                if mode[0] == 'pi':  # position interpolation: every angle compressed into the trained range
+                    rot_ang = rot_ang / s_fac
+                elif mode[0] == 'yarn':  # NTK-by-parts: planes that turn fewer than alpha (beta) full turns over R_ref
+                    turns = rot_ang.detach().abs() * R_ref / (2 * math.pi)  # are interpolated (kept)
+                    a_, b_ = float(mode[2]), float(mode[3])
+                    ramp = ((turns - a_) / max(b_ - a_, 1e-6)).clamp(0, 1)  # 0: interpolate, 1: keep
+                    rot_ang = rot_ang * (ramp + (1 - ramp) / s_fac)
+                else:
+                    raise ValueError(f'rot_scale {mode!r}')
+            rot_c, rot_s = torch.cos(rot_ang), torch.sin(rot_ang)
+            z = getattr(self, 'loop_rot_z', None)
+            if z is not None:  # per-group decay, broadcast over the group's contiguous planes
+                dec = torch.sigmoid(z.float()).repeat_interleave(rot_ang.shape[0] // z.shape[0])
+                rot_c, rot_s = rot_c * dec, rot_s * dec
+        rot_pass = {'t': 0}
+
+        def rotate(x):
+            if rot_ang is None:
+                return x
+            rot_pass['t'] += 1
+            if rot_pass['t'] < getattr(self, 'loop_rot_from', 1):
+                return x
+            xf = x.float()
+            x0, x1 = xf[..., 0::2], xf[..., 1::2]
+            out = torch.stack([x0 * rot_c - x1 * rot_s, x0 * rot_s + x1 * rot_c], -1).flatten(-2)
+            return out.to(x.dtype)
+
         scm_cfg = self.f.get('scm')
         ev = {} if (self.training and torch.is_grad_enabled()) else self.eval_mode
         scm = None
@@ -1785,6 +1826,7 @@ class DotRecurrent(EmbeddingAnchor):
                 self._tap_at = ({b - 1 for t, b in sc['taps'] if t == i + 1} or None) if sc_on else None
                 if g1 is not None and i >= 1:  # L262c (no gradient here: these loops lie before the window)
                     s = s + g1.to(s.dtype) * self._tt.to(s.dtype)
+                s = rotate(s)
                 x_in = s
                 if cap and i == 0 and tt_grad:  # L262b: loop 1 keeps its own graph for the T_out tap
                     with torch.enable_grad():
@@ -1823,6 +1865,7 @@ class DotRecurrent(EmbeddingAnchor):
             self._tap_at = ({b - 1 for t, b in sc['taps'] if t == n + j + 1} or None) if sc_on else None
             if self._tap_at and ckpt:
                 raise ValueError('shortcut taps inside checkpointed passes are not supported')
+            s = rotate(s)
             x_in = s
             s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
                  else self._recur(s, e, pos, segments, a, *dsig, **lk(n + j + 1), **({'fb': fb} if fbk else {})))
@@ -2986,6 +3029,32 @@ class DotPair(DotRecurrent):
         self.tin_coda_g = nn.Parameter(torch.zeros(self.c.d)) if f.get('tin_coda') else None
         self.s1_every_g = nn.Parameter(torch.zeros(())) if f.get('s1_every') else None  # L262c: zero-init scalar
         self.scm_theta = nn.Parameter(torch.zeros(())) if f.get('scm') is not None else None  # SCM: g = tanh(theta)
+        # Depth rotation (25 Dec; user: a RoPE / YaRN analogue for loops; cf. Rotate the Loop 2610.14030): before every pass
+        # the carried state is rotated plane-wise, s <- R(omega) s (channel pairs (2i, 2i+1)), so after t passes plane i
+        # has turned t omega_i; omega learned, zero-init (the start equals the plain recurrence)
+        self.loop_rot_w = None
+        if f.get('loop_rot') is not None:
+            lr_cfg = dict(init='zero', base=10000.)
+            lr_cfg.update(f['loop_rot'])
+            if lr_cfg['init'] == 'zero':
+                w0 = torch.zeros(self.c.d // 2)
+            elif lr_cfg['init'] == 'rope':  # RoPE spectrum over depth: omega_i = base^(-2i/d), plane 0 turns 1 rad per pass
+                w0 = float(lr_cfg['base']) ** (-torch.arange(0, self.c.d, 2, dtype=torch.float32) / self.c.d)
+            elif lr_cfg['init'] == 'geo':  # Gemini (25 Dec): theta_i = omega_i delta_i, a fixed geometric spectrum omega_i
+                # from 3 pi / 2 down to pi / 32 times a learned delta_i (zero-init), so AdamW's uniform step sizes still give
+                # fast planes (several turns over the trained depth) and slow ones (the planes YaRN interpolates)
+                hi, lo, npl = 1.5 * math.pi, math.pi / 32, self.c.d // 2
+                self.register_buffer('loop_rot_omega', hi * (lo / hi) ** (torch.arange(npl, dtype=torch.float32) / (npl - 1)),
+                                     persistent=False)
+                w0 = torch.zeros(npl)
+            else:
+                raise ValueError(f"loop_rot init {lr_cfg['init']!r}")
+            self.loop_rot_w = nn.Parameter(w0)
+            # Codex (25 Dec): Rotate the Loop's blockwise conformal map c_g R(theta_i), G groups of contiguous planes with one
+            # learned decay each, c_g = sigmoid(z_g) initialised at 0.99 (G = 0: pure rotation)
+            G = int(lr_cfg.get('groups', 0))
+            self.loop_rot_z = nn.Parameter(torch.full((G,), math.log(0.99 / 0.01))) if G else None
+            self.loop_rot_from = int(lr_cfg.get('from', 1))  # first pass that rotates (2: loop 1 stays plain DOT)
         self.s1_gate_g = nn.Parameter(torch.zeros(self.c.d)) if f.get('s1_gate') else None  # L270: zero-init per channel
         # L271 (ELR, arXiv 2610.12582 Eq. 2, read in full 22 Dec): the adaptive-delta state update in place of 'replace' -
         # s_i = s_(i-1) + beta_i * (core(h_i) - s_(i-1)), beta_i = sigmoid(W_b h_i + b_b) * softplus(gamma) per token and

@@ -3148,6 +3148,19 @@ SPECS[f'{_P50}tr_m8b2_eqt_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqw2'], steps=109504
 # 2,913 s): 0.0799 s / step -> 227,392 steps for 18,168 s, but the E2X rows cap a seed at 215,008 steps -> 214,976 steps
 # (~17,180 s, 5.5% less time than E3 exact; the shortfall is against DOT goc)
 SPECS[f'{_P50}eqw2_eqtx_2x'] = dict(SPECS[f'{_P50}eqw2'], steps=214976)
+# Depth rotation (25 Dec; depth-extrapolation council, Track 2): E3 exact equal time + the plane-wise state rotation before
+# every pass (dot_recurrent 'loop_rot'; omega learned; zero-init = the E3 start, or a RoPE spectrum base 10000); test-time
+# angle schemes (absolute / PI / YaRN) are evaluation overrides
+SPECS[f'{_P50}tr_m4b2_rot_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], loop_rot=dict(init='zero')))
+SPECS[f'{_P50}tr_m4b2_rotr_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], loop_rot=dict(init='rope', base=10000.)))
+# the council-agreed forms (25 Dec): theta_i = omega_i delta_i (geometric omega, delta zero-init; Gemini), loop 1 unrotated
+# (both), and the one detail they split on: G = 2 groups with a learned decay c_g init 0.99 (Codex) or c = 1 (Gemini)
+SPECS[f'{_P50}tr_m4b2_rotg2_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], loop_rot=dict(init='geo', groups=2, **{'from': 2})))
+SPECS[f'{_P50}tr_m4b2_rotgeo_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], loop_rot=dict(init='geo', **{'from': 2})))
 STEPS = {a: s['steps'] for a, s in SPECS.items()}
 VAR_PASSES = (3, 1, 3, 2, 3, 4, 3, 5)  # P(3)=1/2, P(1|2|4|5)=1/8 each, mean 3
 NATIVE4 = (0, 1, 2, 3)
