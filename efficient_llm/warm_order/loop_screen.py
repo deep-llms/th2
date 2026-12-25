@@ -3161,6 +3161,11 @@ SPECS[f'{_P50}tr_m4b2_rotg2_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], do
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], loop_rot=dict(init='geo', groups=2, **{'from': 2})))
 SPECS[f'{_P50}tr_m4b2_rotgeo_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], loop_rot=dict(init='geo', **{'from': 2})))
+# G2 / Helical-RoPE (Gemini, 25 Dec; agreed by Codex / Claude): E3 exact + a learned depth phase on the core query RoPE
+# (delta zero-init, 6 blocks x 6 heads x 64 pairs = 2,304 parameters); equal time: a local A100 step at depth 5 costs
+# 1.049x E3's (202.4 vs 192.9 ms), so 139,712 / 1.049 -> 133,184 steps
+SPECS[f'{_P50}tr_m4b2_helix_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=133184, dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], helix=dict()))
 # G3 / CLPC-Tin (Gemini, 25 Dec; latent predictive coding, rank 64, eta_R = min(1, 8 / R)) on E3 exact, with the council's
 # final form: EMA of the errors, the predictor trained only by its own cosine loss (stop-gradient both ways; the body learns
 # from the NLL alone), no error across documents; equal time (steps below; the B200 time is reported against E3 exact's 18,168 s)

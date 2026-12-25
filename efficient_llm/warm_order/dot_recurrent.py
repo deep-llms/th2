@@ -544,6 +544,60 @@ def _attend_heads(base, x, q, k, v, pos, segments):
     return attend(rotary(q), rotary(k), v, segments, base.c.backend).reshape(b, t, -1)
 
 
+class HelixAttention(nn.Module):
+    """G2 / Helical-RoPE (Gemini, 25 Dec; agreed by Codex / Claude): a depth phase on the query's RoPE in a core block.
+    Pass t turns the query's frequency pair m of head h by i omega_m + (t - 1) delta_{h,m} while the keys keep
+    j omega_m, so the pair (i, j) scores at the relative angle (i - j) omega_m + (t - 1) delta_{h,m}: the same token
+    distance is read differently at each pass (a time-varying loop map) and pass 1 is unchanged. delta zero-init (the
+    start equals the plain recurrence; 2-D, not a '.weight', so AdamW without decay). The loop index arrives through
+    loop_mods (set inside _recur: recompute-safe). Evaluation overrides (the owner's shared dict ev, set by hidden):
+    mode 'pi' (delta / max(1, (R - 1) / (R_ref - 1))) or 'yarn' (that only for the pairs turning fewer than a turns
+    over R_ref - 1 passes, kept above b, a ramp between), 'freeze' (the phase stops growing after pass f), 'off'."""
+
+    def __init__(self, base, ev):
+        super().__init__()
+        c = base.c
+        self.base, self.loop, self.ev = base, 1, ev
+        self.helix_delta = nn.Parameter(torch.zeros(c.heads, c.head_dim // 2))
+
+    def forward(self, x, pos, segments):
+        from efficient_llm.dot_pool.model import attend
+        bse, c = self.base, self.base.c
+        b, t, _ = x.shape
+        q = bse.q_norm(bse.q_proj(x).view(b, t, c.heads, c.head_dim))
+        k = bse.k_norm(bse.k_proj(x).view(b, t, c.kv_heads, c.head_dim))
+        v = bse.v_proj(x).view(b, t, c.kv_heads, c.head_dim)
+        ang = pos.float()[..., None] * bse.inv
+        ang = torch.cat([ang, ang], -1)[:, :, None, :]
+
+        def rot(z, a):
+            cos, sin = a.cos().to(z.dtype), a.sin().to(z.dtype)
+            return z * cos + torch.cat([-z[..., c.head_dim // 2:], z[..., :c.head_dim // 2]], -1) * sin
+        ev = self.ev
+        tt = int(self.loop or 1) - 1
+        if ev.get('freeze') is not None:
+            tt = min(tt, int(ev['freeze']) - 1)
+        if ev.get('off') or tt <= 0:
+            qa = ang
+        else:
+            dl = self.helix_delta.float()
+            mode, R = ev.get('mode'), ev.get('R')
+            if mode is not None and R is not None:
+                R_ref = float(mode[1])
+                if R > R_ref:
+                    sfac = (R - 1) / (R_ref - 1)
+                    if mode[0] == 'pi':
+                        dl = dl / sfac
+                    elif mode[0] == 'yarn':
+                        turns = dl.abs() * (R_ref - 1) / (2 * math.pi)
+                        ramp = ((turns - float(mode[2])) / max(float(mode[3]) - float(mode[2]), 1e-6)).clamp(0, 1)
+                        dl = dl * (ramp + (1 - ramp) / sfac)
+                    else:
+                        raise ValueError(f'helix mode {mode!r}')
+            qa = ang + tt * torch.cat([dl, dl], -1)[None, None]
+        return bse.o_proj(attend(rot(q, qa), rot(k, ang), v, segments, c.backend))
+
+
 class LoopHeadAttention(nn.Module):
     """L151 (user, 5 Dec): attention heads of two kinds in a core block - heads shared by every loop, and heads that belong
     to one loop only. The loop index r (1-based, set by DotPair._recur) picks the head set j = min(r, sets) - 1 ('clamp':
@@ -1733,6 +1787,12 @@ class DotRecurrent(EmbeddingAnchor):
         # eps_rel |s_t|^2 (Gemini: steps below ~1% of the state are rounding noise, mu -> 0 there). g = tanh(theta), theta a
         # zero-init scalar (the start equals DOT). eval_mode: scm_g fixes g (0 = off; also on a plain checkpoint), scm_mu
         # fixes mu, scm_noconf drops c, scm_rule 'abs' / 'aitken' (ablations), scm_record keeps (t, lam, c) in self._scm_rec
+        hev = getattr(self, '_helix_eval', None)
+        if hev is not None and self.f.get('helix') is not None:  # G2: evaluation overrides, cleared in training
+            hev.clear()
+            if not (self.training and torch.is_grad_enabled()):
+                hev.update(R=int(n + k), mode=self.eval_mode.get('helix_mode'), freeze=self.eval_mode.get('helix_freeze'),
+                           off=bool(self.eval_mode.get('helix_off')))
         rot_w = getattr(self, 'loop_rot_w', None)
         rot_ang = None
         if rot_w is not None:
@@ -2931,6 +2991,17 @@ class DotPair(DotRecurrent):
                 if i in at:
                     block.self_attn = cls(block.self_attn, **spec_a)
                     self.loop_mods.append(block.self_attn)
+        # G2 / Helical-RoPE (25 Dec): every core block's attention gets a depth phase on the query RoPE (built last: the base
+        # tensors keep their init; delta zero-init)
+        self._helix_eval = {}
+        if f.get('helix') is not None:
+            if f.get('t_form') in PREV_FORMS or f.get('delta') or f.get('full_backprop'):
+                raise ValueError('helix is defined for the plain pair layout (truncated backprop)')
+            for block in (self.blocks[1], self.blocks[2], *self.core_extra):
+                if type(block.self_attn).__name__ != 'Attention':
+                    raise ValueError('helix wraps the plain core attention only')
+                block.self_attn = HelixAttention(block.self_attn, self._helix_eval)
+                self.loop_mods.append(block.self_attn)
         # L155 (user, 5 Dec: "the same as the shared / loop-owned heads, for layers"): loop-owned core LAYERS. The loop set
         # j (clamp / cycle over `sets`) runs its own list of core blocks:
         #   split    : the blocks at positions `own` get a copy per extra set (set 0 = the block itself; starts as DOT)
