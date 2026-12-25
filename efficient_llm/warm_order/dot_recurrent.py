@@ -1809,6 +1809,64 @@ class DotRecurrent(EmbeddingAnchor):
             dx_prev['u'] = self._tx(0, s_in, e, a)
             return s_in
 
+        clpc = self.f.get('clpc')
+        clpc_q = {'q': None}
+        if clpc is not None:
+            if (rot_w is not None or sc_on or cap or fbk or traj is not None or ex is not None or fuse or pk
+                    or self.f.get('scm') is not None or not isinstance(getattr(self.translators[0], 'mlp', None), nn.Linear)):
+                raise ValueError('clpc: plain loop with the linear we injection only')
+            eta_R = min(1.0, float(clpc.get('eta_ref', 8)) / float(n + k))
+            ne_c = self.translators[0].norm_e(e).float()
+            # evaluation-only ablations (Codex, 25 Dec): 'zero_pred' (prediction 0, the integrated anchor kept),
+            # 'perm_pred' (another row's prediction), 'g0' (gate off); clpc_cos: keep the mean cosine of the prediction
+            # with n_e(e_i) per pass in self._clpc_cos
+            ev_c = {} if (self.training and torch.is_grad_enabled()) else self.eval_mode
+            c_abl = ev_c.get('clpc_ablate')
+            self._clpc_cos = [] if ev_c.get('clpc_cos') else None
+
+        def clpc_a(s_in, t_pass):  # the anchor tuple handed to pass t_pass
+            if clpc is None:
+                return a
+            if t_pass >= 2:
+                # Gemini (25 Dec): the main path uses the predictor without gradient (sg(A), sg(B)); A, B learn only from
+                # their own prediction loss 1 - cos(B A sg(s_{i-1}), sg(n_e(e_i))) at the last pass of a training step,
+                # so the body (prelude, core, T_in, T_out, coda, head) learns from the NLL alone
+                pred = F.rms_norm((s_in[:, :-1].float() @ self.clpc_A.detach().float()) @ self.clpc_B.detach().float(),
+                                  (self.c.d,))
+                if (self.training and torch.is_grad_enabled() and t_pass == n + k
+                        and float(clpc.get('pred_loss', 1.)) > 0):
+                    pa = (s_in[:, :-1].detach().float() @ self.clpc_A.float()) @ self.clpc_B.float()
+                    cosv = F.cosine_similarity(pa, ne_c[:, 1:].detach(), dim=-1)
+                    if segments is not None:
+                        keep = (segments[:, 1:] == segments[:, :-1]).float()
+                        cosv = (cosv * keep).sum() / keep.sum().clamp_min(1.)
+                    else:
+                        cosv = cosv.mean()
+                    self._clpc_aux = float(clpc.get('pred_loss', 1.)) * (1 - cosv)
+                if self._clpc_cos is not None:
+                    self._clpc_cos.append((t_pass, float(F.cosine_similarity(pred, ne_c[:, 1:], dim=-1).mean())))
+                if c_abl == 'zero_pred':
+                    pred = torch.zeros_like(pred)
+                elif c_abl == 'perm_pred':
+                    pred = torch.roll(pred, 1, 0)
+                elif c_abl not in (None, 'g0'):
+                    raise ValueError(f'clpc_ablate {c_abl!r}')
+                eps = torch.cat([torch.zeros_like(ne_c[:, :1]), ne_c[:, 1:] - pred], 1)
+                if segments is not None:  # no error across a document boundary (Gemini)
+                    eps = eps * torch.cat([torch.zeros_like(segments[:, :1]),
+                                           (segments[:, 1:] == segments[:, :-1]).to(segments.dtype)], 1)[..., None].float()
+                # Gemini (25 Dec): an EMA, q <- (1 - eta_R) q + eta_R eps, bounded at any depth; eta_R = 1 at R <= eta_ref
+                # (q = the current error), smaller steps beyond (accum 'sum': the first form, q <- q + eta_R eps)
+                if clpc.get('accum', 'ema') == 'sum':
+                    clpc_q['q'] = eta_R * eps if clpc_q['q'] is None else clpc_q['q'] + eta_R * eps
+                else:
+                    clpc_q['q'] = eta_R * eps if clpc_q['q'] is None else (1 - eta_R) * clpc_q['q'] + eta_R * eps
+            if clpc_q['q'] is None or c_abl == 'g0':
+                return a
+            a0 = self.translators[0].anchor(e) if a is None else a[0]
+            inj = self.translators[0].mlp((self.clpc_g.float() * clpc_q['q']).to(a0.dtype))
+            return (a0 + inj, *(a[1:] if a is not None else (None,)))
+
         scm_cfg = self.f.get('scm')
         ev = {} if (self.training and torch.is_grad_enabled()) else self.eval_mode
         scm = None
@@ -1870,12 +1928,14 @@ class DotRecurrent(EmbeddingAnchor):
                     a0n = tr0.norm_a(a0n) if getattr(tr0, 'anorm', False) else a0n
                     a = (a0n, *a[1:])
                 x_in = s
+                a_use = clpc_a(s, i + 1)
                 if cap and i == 0 and tt_grad:  # L262b: loop 1 keeps its own graph for the T_out tap
                     with torch.enable_grad():
                         y = self._recur(s, e, pos, segments, a, *self._depth(1), **lk(1))
                     self._tt, s = y, y.detach()
                 else:
-                    s = self._recur(s, e, pos, segments, a, *self._depth(i + 1), **lk(i + 1), **({'fb': fb} if fbk else {}))
+                    s = self._recur(s, e, pos, segments, a_use, *self._depth(i + 1), **lk(i + 1),
+                                    **({'fb': fb} if fbk else {}))
                     if cap and i == 0:
                         self._tt = s
                 if scm is not None:
@@ -1911,8 +1971,9 @@ class DotRecurrent(EmbeddingAnchor):
                 raise ValueError('shortcut taps inside checkpointed passes are not supported')
             s = rotate(s)
             x_in = s
-            s = (checkpoint(self._recur, s, e, pos, segments, a, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
-                 else self._recur(s, e, pos, segments, a, *dsig, **lk(n + j + 1), **({'fb': fb} if fbk else {})))
+            a_use = clpc_a(s, n + j + 1)
+            s = (checkpoint(self._recur, s, e, pos, segments, a_use, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
+                 else self._recur(s, e, pos, segments, a_use, *dsig, **lk(n + j + 1), **({'fb': fb} if fbk else {})))
             if scm is not None:
                 s = scm(x_in, s)
             self._tap_at = None
@@ -2284,11 +2345,15 @@ class DotRecurrent(EmbeddingAnchor):
                 # the few one-loop rows dominate under clipping and Muon); default: half the weight on each group
                 loss = tl.mean() if self.f.get('pack_w') == 'rows' else .5 * tl[:n_a].mean() + .5 * tl[n_a:].mean()
             else:
+                self._clpc_aux = None
                 loss = self.token_losses(x, path).mean()
             # L145: router load balancing (gradient recurrences only); L231: the sparse MoE-T routers too
             for m in self._aux_mods():
                 for t in m.pop_aux():
                     loss = loss + t
+            if self._clpc_aux is not None:  # G3: the predictor's own loss (only A, B receive its gradient)
+                loss = loss + self._clpc_aux
+                self._clpc_aux = None
             w1 = self.f.get('depth_aux_r1')
             if w1 and (self.train_steps[0] + self.train_steps[1]) > 1:
                 # L158 (2b): deep supervision at r = 1 - a second forward through one loop (with gradient) and the coda;
@@ -3076,6 +3141,18 @@ class DotPair(DotRecurrent):
         # Depth rotation (25 Dec; user: a RoPE / YaRN analogue for loops; cf. Rotate the Loop 2610.14030): before every pass
         # the carried state is rotated plane-wise, s <- R(omega) s (channel pairs (2i, 2i+1)), so after t passes plane i
         # has turned t omega_i; omega learned, zero-init (the start equals the plain recurrence)
+        # G3 / CLPC-Tin (Gemini, 25 Dec; latent predictive coding): from pass 2 on, position i's normalised prelude
+        # representation is predicted from position i - 1's state entering the pass through a rank-r map,
+        # eps_i = n_e(e_i) - rms(B A s_{i-1}); the errors are integrated over passes, q <- q + eta_R eps with
+        # eta_R = min(1, eta_ref / R), and enter the loop anchor as W (n_e(e) + g * q) = a + W (g * q) (the linear
+        # injection W); g zero-init (the start equals the plain recurrence); names without '.weight' -> AdamW
+        self.clpc_A = self.clpc_B = self.clpc_g = None
+        if f.get('clpc') is not None:
+            rk = int(f['clpc'].get('rank', 64))
+            self.clpc_A = nn.Parameter(torch.randn(self.c.d, rk) * self.c.d ** -0.5)
+            self.clpc_B = nn.Parameter(torch.randn(rk, self.c.d) * rk ** -0.5)
+            self.clpc_g = nn.Parameter(torch.zeros(self.c.d))
+        self._clpc_aux = None
         self.loop_rot_w = None
         if f.get('loop_rot') is not None:
             lr_cfg = dict(init='zero', base=10000.)

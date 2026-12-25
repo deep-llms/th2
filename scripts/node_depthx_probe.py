@@ -18,11 +18,11 @@ Configurations (comma-free strings):
                        also after 16 and 24) the loop anchor becomes a0 - eta * scale * sum_{j<i} K_ij g_j, g_j the gradient
                        of position j's next-token loss w.r.t. its own anchor through one core pass + readout (attention
                        keys / values detached, so g_j carries only position j's label), K the causal softmax of the cosine
-                       of the pass-8 states (tau 0.1); scale makes |d| = |a0| (eta is a step relative to the anchor);
+                       of the pass-8 states (tau 0.1); scale makes |d| = |a0| over the prefix (causal; eta is a step relative to the anchor);
                        cefperm: the kernel of another row (the same causal structure, unrelated content)
   pc<eta> / pcre<eta> / pcperm<eta>   plain fits: predictive-coding injection - after pass 8 (pcre: also 16, 24) the
                        loop anchor is recomputed from e + eta * scale * u, u_i = E[x_i] - E^T p_{i-1} (the tied-head
-                       prediction residual of the previous position at that pass; causal), scale makes |u| = |e|;
+                       prediction residual of the previous position at that pass; causal), scale makes |u| = |e| over the prefix;
                        pcperm: u of another row
   hs / hsall           plain fits: Codex's head selection - per-head attention log-scales from pass 9 on, chosen from
                        the gradients of L9 and L12 w.r.t. them on the two calibration halves (hs: heads whose effect after
@@ -110,6 +110,14 @@ def install_wrapper(model):
 
     head_of = {id(b.self_attn): i for i, b in enumerate(core)}
 
+    def causal_ratio(x, y):
+        """Per row and position i, RMS(x[:, :i+1]) / RMS(y[:, :i+1]) over the prefix only (Codex, 25 Dec: a global RMS
+        over the batch and all positions leaks the future through the normalising constant)."""
+        n = torch.arange(1, x.shape[1] + 1, device=x.device, dtype=torch.float32)[None, :]
+        ex = x.float().pow(2).mean(-1).cumsum(1) / n
+        ey = y.float().pow(2).mean(-1).cumsum(1) / n
+        return (ex / ey.clamp_min(1e-12)).sqrt()[..., None]
+
     def hb_forward(self, x, pos, segments):  # per-head query scale exp(b) on the core blocks, from pass 9 on
         b, t, _ = x.shape
         c = self.c
@@ -137,7 +145,7 @@ def install_wrapper(model):
         if perm:
             u = torch.roll(u, 1, 0)
         ef = e.float()
-        sc = ef.pow(2).mean().sqrt() / u.pow(2).mean().sqrt().clamp_min(1e-12)
+        sc = causal_ratio(ef, u)
         tr0 = model.translators[0]
         a0n = tr0.mlp(tr0.norm_e((ef + st['pc_eta'] * sc * u).to(e.dtype)))
         return tr0.norm_a(a0n) if getattr(tr0, 'anorm', False) else a0n
@@ -221,7 +229,7 @@ def install_wrapper(model):
             g = cef_grad(s, e, pos, segments, a, args, kw)
             d = torch.einsum('bij,bjd->bid', kernel(st['s8'], kind == 'cefperm'), g)
             a0 = st['a0'].float()
-            scale = a0.pow(2).mean().sqrt() / d.pow(2).mean().sqrt().clamp_min(1e-12)
+            scale = causal_ratio(a0, d)
             st['a_corr'] = (a0 - val * scale * d).to(st['a0'].dtype)
         return y
 

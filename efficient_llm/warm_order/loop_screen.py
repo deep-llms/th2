@@ -3161,6 +3161,12 @@ SPECS[f'{_P50}tr_m4b2_rotg2_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], do
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], loop_rot=dict(init='geo', groups=2, **{'from': 2})))
 SPECS[f'{_P50}tr_m4b2_rotgeo_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], loop_rot=dict(init='geo', **{'from': 2})))
+# G3 / CLPC-Tin (Gemini, 25 Dec; latent predictive coding, rank 64, eta_R = min(1, 8 / R)) on E3 exact, with the council's
+# final form: EMA of the errors, the predictor trained only by its own cosine loss (stop-gradient both ways; the body learns
+# from the NLL alone), no error across documents; equal time (steps below; the B200 time is reported against E3 exact's 18,168 s)
+# equal time: a local A100 step at depth 5 costs 1.029x E3's (198.5 vs 192.8 ms), so 139,712 / 1.029 -> 135,680 steps
+SPECS[f'{_P50}tr_m4b2_clpc_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=135680, dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], clpc=dict(rank=64, eta_ref=8, accum='ema', pred_loss=1.)))
 STEPS = {a: s['steps'] for a, s in SPECS.items()}
 VAR_PASSES = (3, 1, 3, 2, 3, 4, 3, 5)  # P(3)=1/2, P(1|2|4|5)=1/8 each, mean 3
 NATIVE4 = (0, 1, 2, 3)
