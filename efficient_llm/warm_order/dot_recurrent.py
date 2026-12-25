@@ -559,6 +559,9 @@ class CQPAttention(nn.Module):
         self.cqp_theta = nn.Parameter(torch.zeros(c.heads))
         self._qbar = None
 
+    def pop_aux(self):  # listed in loop_mods for the recurrence index; no auxiliary loss
+        return []
+
     def forward(self, x, pos, segments):
         from efficient_llm.dot_pool.model import attend
         bse, c = self.base, self.base.c
@@ -609,6 +612,9 @@ class HelixAttention(nn.Module):
         c = base.c
         self.base, self.loop, self.ev = base, 1, ev
         self.helix_delta = nn.Parameter(torch.zeros(c.heads, c.head_dim // 2))
+
+    def pop_aux(self):  # listed in loop_mods for the recurrence index; no auxiliary loss
+        return []
 
     def forward(self, x, pos, segments):
         from efficient_llm.dot_pool.model import attend

@@ -1,13 +1,27 @@
-#1 +40+a
-#th2-wbpa-dot-helixlog-20261225-p02
+#1 +45+a
+#th2-wbpa-dot-fixhxcqp-20261225-a01
 set -uo pipefail
-printf 'READ-ONLY: the failed G2 helix fit log (no process is touched)\n'
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
+printf 'RESUBMIT with the fix (the loop-aware attention wrappers lacked the empty pop_aux hook train_loss calls; G2 failed qualification at 22:36, the queued CQP would fail too): G2 Helical-RoPE and G7 CQP-Attn on E3 exact at equal time, seed 4; qualification passed locally for all 11 new arms; queued; stops nothing\n'
 date -u
+hostname
+PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
+data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
 O=/mnt/local/_outputs/deep-llms_th2
-ls $O/dot_wbpa_helix_20261225/run/logs/ | cut -c1-200
-for L in $O/dot_wbpa_helix_20261225/run/logs/fit-s4-*helix*.log; do
-  echo "== $L"; wc -l "$L"
-  grep -n -E "Error|Traceback|error|File \"" "$L" | tail -n 30 | cut -c1-300
-  tail -n 25 "$L" | cut -c1-300
-done
-head -c 1500 $O/dot_wbpa_helix_20261225/run/failure.json 2>/dev/null; echo
+pooldir=$O/dot_pool_20261223
+pool=$pooldir/state
+out=$O/dot_wbpa_fixhxcqp_20261225
+src=$out/src
+P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
+if [ -e "$out" ]; then echo BATCH_ALREADY_SUBMITTED; "$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" | tail -n 25; exit 0; fi
+test -x "$PY"
+mkdir -p "$src/docs/results/local_rows_20261126"
+cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
+cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
+(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
+wc -l "$out/src.sha256"
+(cd "$src" && "$PY" -u scripts/node_gpu_pool.py submit --pool "$pool" --base "$out/run" --log "$out/supervisor.log" --rows "$data/norm/local_rows_e2x" --requests "$data/downstream/requests.json" --downstream-r1 --downstream-depths 1 2 4 8 16 32 --downstream-meta "$src/resources/downstream_math_20261216/downstream_3task_meta.npz" --env DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 --jobs "4:${P}tr_m4b2_helix_eqtx_2x" "4:${P}tr_m4b2_cqp_eqtx_2x") || echo SUBMIT_FAILED
+sleep 30
+"$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" | head -n 30 | cut -c1-200 || true
+tail -n 6 "$pooldir/daemon.log" | cut -c1-250
+nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
