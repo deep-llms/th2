@@ -116,6 +116,32 @@ class TestLoopRot(unittest.TestCase):
             b = m.token_losses(x, path)
         self.assertFalse(torch.equal(a, b))
 
+    def test_eval_probes_dyarn_rdc(self):
+        m, path = build(E3)
+        m.eval()
+        x = torch.randint(0, 1000, (2, 40))
+        rank = torch.linspace(0, 1, m.c.d)
+        with torch.no_grad():
+            m.eval_mode = dict(steps=5)
+            b5 = m.token_losses(x, path)
+            m.eval_mode = dict(steps=16)
+            b16 = m.token_losses(x, path)
+            for ev in (dict(dyarn=(0.5, 6., rank)), dict(rdc=(0.2, 6))):
+                m.eval_mode = dict(steps=5, **ev)
+                self.assertTrue(torch.equal(m.token_losses(x, path), b5))  # R <= 6 / before pass 7: unchanged
+                m.eval_mode = dict(steps=16, **ev)
+                y = m.token_losses(x, path)
+                self.assertTrue(torch.isfinite(y).all())
+                self.assertFalse(torch.equal(y, b16))
+            m.eval_mode = dict(steps=16, rdc=(0., 6))
+            self.assertTrue(torch.allclose(m.token_losses(x, path), b16, atol=1e-6))  # alpha 0 = the plain anchor
+            m.eval_mode = dict(steps=16, dyarn=(0., 6., rank))  # gamma 0: no stretch
+            self.assertTrue(torch.equal(m.token_losses(x, path), b16))
+        m.train()
+        m.eval_mode = dict(rdc=(0.2, 6))
+        m.train_steps = (2, 2)
+        m.token_losses(x, path).mean().backward()  # training ignores the evaluation-only probes
+
 
 if __name__ == '__main__':
     unittest.main()

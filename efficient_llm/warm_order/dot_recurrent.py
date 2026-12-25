@@ -1774,6 +1774,41 @@ class DotRecurrent(EmbeddingAnchor):
             out = torch.stack([x0 * rot_c - x1 * rot_s, x0 * rot_s + x1 * rot_c], -1).flatten(-2)
             return out.to(x.dtype)
 
+        # Depth-extrapolation council (25 Dec), evaluation-only probes on a trained plain fit (no parameters, no training):
+        #   dyarn = (gamma, R0, rank): Gemini's Depth-YaRN retraction - from pass 2 on, the core input is
+        #     T_in(eta s + (1 - eta)(u_prev - a_in)) = norm_out(u_prev + eta (s - u_prev + a_in)), with u_prev the previous
+        #     T_in output and eta_k = (1 - r_k) + r_k / max(1, (R / R0)^gamma) (r_k = 0 on the fastest half of the channels
+        #     by rank in [0, 1], a linear ramp to 1 on the slowest half); R <= R0 is unchanged
+        #   rdc = (alpha, K): Gemini's re-centred anchor - after every K passes the T_in anchor becomes
+        #     mlp((1 - alpha) n_e(e) + alpha n_e(T_out(s, e))); the head's anchor is kept
+        #   state_rec = set of passes: keep those passes' states (float, CPU) in self._state_rec
+        ev_x = {} if (self.training and torch.is_grad_enabled()) else self.eval_mode
+        dyarn, rdc, srec = ev_x.get('dyarn'), ev_x.get('rdc'), ev_x.get('state_rec')
+        self._state_rec = {} if srec else None
+        eta_dx = None
+        if dyarn is not None or rdc is not None:
+            if rot_w is not None or self.f.get('scm') is not None or sc_on or cap or fbk or ex is not None or fuse or pk:
+                raise ValueError('dyarn / rdc: plain loop only')
+            if k:
+                raise ValueError('dyarn / rdc are evaluation-only (no gradient passes)')
+        if dyarn is not None:
+            gam, R0, rank = float(dyarn[0]), float(dyarn[1]), dyarn[2].to(e.device).float()
+            sfac = max(1.0, (float(n + k) / R0) ** gam)
+            ramp = ((rank - 0.5) / 0.5).clamp(0, 1)
+            eta_dx = (1 - ramp) + ramp / sfac
+            if sfac == 1.0:
+                eta_dx = None
+        dx_prev = {'u': None}
+
+        def dx_pre(s_in, i_pass):  # before pass i_pass (1-based): returns the state handed to _recur
+            if eta_dx is None:
+                return s_in
+            a0 = self.translators[0].anchor(e) if a is None else a[0]
+            if i_pass >= 2 and dx_prev['u'] is not None:
+                s_in = (eta_dx * s_in.float() + (1 - eta_dx) * (dx_prev['u'].float() - a0.float())).to(s_in.dtype)
+            dx_prev['u'] = self._tx(0, s_in, e, a)
+            return s_in
+
         scm_cfg = self.f.get('scm')
         ev = {} if (self.training and torch.is_grad_enabled()) else self.eval_mode
         scm = None
@@ -1827,6 +1862,13 @@ class DotRecurrent(EmbeddingAnchor):
                 if g1 is not None and i >= 1:  # L262c (no gradient here: these loops lie before the window)
                     s = s + g1.to(s.dtype) * self._tt.to(s.dtype)
                 s = rotate(s)
+                s = dx_pre(s, i + 1)
+                if rdc is not None and i >= 1 and i % int(rdc[1]) == 0:  # re-centre the loop anchor on T_out(s)
+                    tr0, al = self.translators[0], float(rdc[0])
+                    tout = self._tx(1, s, e, a)
+                    a0n = tr0.mlp((1 - al) * tr0.norm_e(e) + al * tr0.norm_e(tout))
+                    a0n = tr0.norm_a(a0n) if getattr(tr0, 'anorm', False) else a0n
+                    a = (a0n, *a[1:])
                 x_in = s
                 if cap and i == 0 and tt_grad:  # L262b: loop 1 keeps its own graph for the T_out tap
                     with torch.enable_grad():
@@ -1838,6 +1880,8 @@ class DotRecurrent(EmbeddingAnchor):
                         self._tt = s
                 if scm is not None:
                     s = scm(x_in, s)
+                if srec and i + 1 in srec:
+                    self._state_rec[i + 1] = s.float().cpu()
                 self._tap_at = None
                 if traj is not None and (tk is None or i + 1 <= tk or i + 1 == n + k):
                     traj.append(s)
