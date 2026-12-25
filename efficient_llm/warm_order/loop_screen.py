@@ -3144,6 +3144,10 @@ SPECS[f'{_P50}tr_m2b2_eqt_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqw2'], steps=170752
     SPECS[f'{_P50}tr_m4b2_eqw2']['dotrec'], mean_recurrence=2))
 SPECS[f'{_P50}tr_m8b2_eqt_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqw2'], steps=109504, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqw2']['dotrec'], mean_recurrence=8))
+# DOT goc (eqw2: mean R 1.5, 71% one-loop steps, backprop 1) near equal time with E3 exact (Gemini: the 2x DOT goc ran only
+# 2,913 s): 0.0799 s / step -> 227,392 steps for 18,168 s, but the E2X rows cap a seed at 215,008 steps -> 214,976 steps
+# (~17,180 s, 5.5% less time than E3 exact; the shortfall is against DOT goc)
+SPECS[f'{_P50}eqw2_eqtx_2x'] = dict(SPECS[f'{_P50}eqw2'], steps=214976)
 STEPS = {a: s['steps'] for a, s in SPECS.items()}
 VAR_PASSES = (3, 1, 3, 2, 3, 4, 3, 5)  # P(3)=1/2, P(1|2|4|5)=1/8 each, mean 3
 NATIVE4 = (0, 1, 2, 3)
