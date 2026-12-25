@@ -544,6 +544,56 @@ def _attend_heads(base, x, q, k, v, pos, segments):
     return attend(rotary(q), rotary(k), v, segments, base.c.backend).reshape(b, t, -1)
 
 
+class CQPAttention(nn.Module):
+    """G7 / CQP-Attn, Conjugate Query Pursuit (Gemini, 25 Dec; council-agreed): in a core block, from pass 2 the query
+    (after q_norm, before RoPE) drops a learned share of its projection on the EMA of the earlier passes' queries,
+    q' = q - beta_h <q, qbar> / (|qbar|^2 + eps) qbar, beta_h = tanh(theta_h) (zero-init: the plain recurrence), then
+    qbar <- (1 - mu_R) qbar + mu_R q (the raw query; mu_R = min(0.5, 4 / R); pass 1 sets qbar = q). Evaluation overrides
+    through the owner's shared dict ev: 'off' (beta 0), 'freeze' f (qbar fixed after pass f), 'mu' (a fixed mu), 'dir'
+    (q' rescaled to |q|: direction only), 'scale' (q rescaled to |q'|: magnitude only) - Codex's controls."""
+
+    def __init__(self, base, ev):
+        super().__init__()
+        c = base.c
+        self.base, self.loop, self.ev = base, 1, ev
+        self.cqp_theta = nn.Parameter(torch.zeros(c.heads))
+        self._qbar = None
+
+    def forward(self, x, pos, segments):
+        from efficient_llm.dot_pool.model import attend
+        bse, c = self.base, self.base.c
+        b, t, _ = x.shape
+        q = bse.q_norm(bse.q_proj(x).view(b, t, c.heads, c.head_dim))
+        k = bse.k_norm(bse.k_proj(x).view(b, t, c.kv_heads, c.head_dim))
+        v = bse.v_proj(x).view(b, t, c.kv_heads, c.head_dim)
+        r_, ev = int(self.loop or 1), self.ev
+        if r_ <= 1 or self._qbar is None or self._qbar.shape != q.shape:
+            self._qbar = q
+        else:
+            qb = self._qbar.to(q.dtype)
+            beta = 0. if ev.get('off') else torch.tanh(self.cqp_theta.float())[None, None, :, None]
+            qf, qbf = q.float(), qb.float()
+            proj = (qf * qbf).sum(-1, keepdim=True) / (qbf.pow(2).sum(-1, keepdim=True) + 1e-6)
+            qn = qf - beta * proj * qbf
+            if ev.get('dir'):
+                qn = qn * (qf.norm(dim=-1, keepdim=True) / (qn.norm(dim=-1, keepdim=True) + 1e-6))
+            elif ev.get('scale'):
+                qn = qf * (qn.norm(dim=-1, keepdim=True) / (qf.norm(dim=-1, keepdim=True) + 1e-6))
+            fz = ev.get('freeze')
+            if fz is None or r_ <= int(fz):
+                R = ev.get('R') or r_
+                mu = float(ev['mu']) if ev.get('mu') is not None else min(0.5, 4.0 / float(R))
+                self._qbar = (1 - mu) * qb + mu * q
+            q = qn.to(q.dtype)
+        angles = pos.float()[..., None] * bse.inv
+        angles = torch.cat([angles, angles], -1)[:, :, None, :]
+        cos, sin = angles.cos().to(q.dtype), angles.sin().to(q.dtype)
+
+        def rotary(z):
+            return z * cos + torch.cat([-z[..., c.head_dim // 2:], z[..., :c.head_dim // 2]], -1) * sin
+        return bse.o_proj(attend(rotary(q), rotary(k), v, segments, c.backend))
+
+
 class HelixAttention(nn.Module):
     """G2 / Helical-RoPE (Gemini, 25 Dec; agreed by Codex / Claude): a depth phase on the query's RoPE in a core block.
     Pass t turns the query's frequency pair m of head h by i omega_m + (t - 1) delta_{h,m} while the keys keep
@@ -1655,6 +1705,8 @@ class DotRecurrent(EmbeddingAnchor):
         s0s = None if (self.training and torch.is_grad_enabled()) else self.eval_mode.get('s0_scale')
         if s0s is not None:  # 19 Dec (docs/DOT_RESEARCH_IDEAS_20261219.md section 1): evaluation-only initial-state scale
             s = e * float(s0s)
+        if self.f.get('c1') is not None and self.training and torch.is_grad_enabled():
+            self._c1_e = e.detach()  # C1: the prelude output, for the token groups (no gradient through the grouping)
         a = self._anchors(e)
         if getattr(self, 'anc_cfg', None) is not None:  # L251: prelude key / value anchors, once per forward
             self._anc_set(e)
@@ -1787,6 +1839,14 @@ class DotRecurrent(EmbeddingAnchor):
         # eps_rel |s_t|^2 (Gemini: steps below ~1% of the state are rounding noise, mu -> 0 there). g = tanh(theta), theta a
         # zero-init scalar (the start equals DOT). eval_mode: scm_g fixes g (0 = off; also on a plain checkpoint), scm_mu
         # fixes mu, scm_noconf drops c, scm_rule 'abs' / 'aitken' (ablations), scm_record keeps (t, lam, c) in self._scm_rec
+        cev = getattr(self, '_cqp_eval', None)
+        if cev is not None and self.f.get('cqp') is not None:  # G7: evaluation overrides, cleared in training; R for mu_R
+            cev.clear()
+            cev['R'] = int(n + k)
+            if not (self.training and torch.is_grad_enabled()):
+                cev.update(off=bool(self.eval_mode.get('cqp_off')), freeze=self.eval_mode.get('cqp_freeze'),
+                           mu=self.eval_mode.get('cqp_mu'), dir=bool(self.eval_mode.get('cqp_dir')),
+                           scale=bool(self.eval_mode.get('cqp_scale')))
         hev = getattr(self, '_helix_eval', None)
         if hev is not None and self.f.get('helix') is not None:  # G2: evaluation overrides, cleared in training
             hev.clear()
@@ -2031,6 +2091,57 @@ class DotRecurrent(EmbeddingAnchor):
                 return s_in
             return (s_in.float() + g_f * flt_st['q']).to(s_in.dtype)
 
+        self._lat_st = None
+        if getattr(self, 'lat_g', None) is not None:
+            if (rot_w is not None or clpc is not None or flt is not None or iad is not None or sc_on or cap or fbk
+                    or traj is not None or ex is not None or fuse or pk or self.f.get('scm') is not None or self.sand is not None
+                    or self.t_mid is not None or (self.f.get('full_backprop') and self.training)):
+                raise ValueError('lateral: plain loop only')
+            self._lat_st = dict(t=0, dbar=[None] * (2 + len(self.core_extra)), eta=min(1.0, 8.0 / float(n + k)),
+                                off=bool(ev_f.get('lat_off')), freeze=ev_f.get('lat_freeze'))
+        rer = self.f.get('rer') if getattr(self, 'rer_Wq', None) is not None else None
+        rer_st = {'r': None, 'm': None, 'q1': None, 'r1': None}
+        if rer is not None:
+            if (rot_w is not None or clpc is not None or flt is not None or iad is not None or sc_on or cap or fbk
+                    or traj is not None or ex is not None or fuse or pk or self.f.get('scm') is not None):
+                raise ValueError('rer: plain loop only')
+            ne_r = F.rms_norm(e.float(), (self.c.d,))
+            kr = F.normalize(ne_r @ self.rer_Wk.float(), dim=-1)
+            vr_all = ne_r @ self.rer_Wv.float()
+            vr = torch.cat([vr_all[:, 1:], torch.zeros_like(vr_all[:, :1])], 1)  # v_j = n(e_{j+1}) Wv
+            T_ = e.shape[1]
+            mask_r = torch.ones(T_, T_, dtype=torch.bool, device=e.device).tril(-1)  # j < i
+            if segments is not None:
+                mask_r = mask_r[None] & (segments[:, :, None] == segments[:, None, :])
+            else:
+                mask_r = mask_r[None]
+            sq_r = math.sqrt(float(kr.shape[-1]))
+
+        def rer_anchor(s_in, t_pass, a_t):
+            if rer is None or t_pass < 2:
+                return a_t
+            qn = F.normalize(F.rms_norm(s_in.float(), (self.c.d,)) @ self.rer_Wq.float(), dim=-1)
+            if rer_st['r'] is None:
+                rer_st['r'], rer_st['r1'], rer_st['q1'] = qn, qn, qn
+                rer_st['m'] = torch.zeros_like(vr)
+            fz = ev_f.get('rer_freeze')
+            if not ev_f.get('rer_off') and (fz is None or t_pass <= int(fz)):
+                q_use = rer_st['q1'] if ev_f.get('rer_q1') else qn
+                r_use = rer_st['r1'] if ev_f.get('rer_r1') else rer_st['r']
+                bb = torch.relu(torch.einsum('bir,bjr->bij', r_use, kr))
+                lg = sq_r * torch.einsum('bir,bjr->bij', q_use, kr) + torch.log(bb + 1e-6)
+                lg = lg.masked_fill(~mask_r, float('-inf'))
+                at = torch.nan_to_num(torch.softmax(lg, -1), nan=0.)  # rows without a valid prefix: no update
+                cb = at * bb
+                rer_st['r'] = rer_st['r'] - torch.einsum('bij,bjr->bir', cb, kr)
+                rer_st['m'] = rer_st['m'] + torch.einsum('bij,bjr->bir', cb * bb, vr)
+                if ev_f.get('rer_rec') is not None:  # evaluation: per-token residual energy E_t and evidence B_t
+                    ev_f['rer_rec'].append((t_pass, rer_st['r'].pow(2).sum(-1).detach().cpu(), (cb * bb).sum(-1).detach().cpu()))
+            if ev_f.get('rer_off'):
+                return a_t
+            a0 = self.translators[0].anchor(e) if a_t is None else a_t[0]
+            return ((a0.float() + rer_st['m'] @ self.rer_Wo.float()).to(a0.dtype), *(a_t[1:] if a_t is not None else (None,)))
+
         ia_st = {'p': None, 's_in': None, 'a': None}
         if iad is not None:
             eta_ia = 1.0 if ev_f.get('ia_eta1') else min(1.0, float(iad.get('eta_ref', 8)) / float(n + k))
@@ -2100,7 +2211,7 @@ class DotRecurrent(EmbeddingAnchor):
         # unchanged), alpha = (1 - lam^(n+1)) / (1 - lam) per token, lam = clip(cos^2(u, v) <u, v> / (|u|^2 + ref), 0, 0.65),
         # u = s_n - s_(n-1), v = s_(n+1) - s_n: a finite Neumann sum for the truncated passes along the secant direction
         snb = (self.f.get('snbp') is not None and self.training and torch.is_grad_enabled() and n >= 1 and k >= 2)
-        if snb and (rot_w is not None or clpc is not None or flt is not None or iad is not None or sc_on or cap or fbk
+        if snb and (rot_w is not None or clpc is not None or flt is not None or iad is not None or rer is not None or sc_on or cap or fbk
                     or traj is not None or fuse or pk or self.f.get('scm') is not None or iso1):
             raise ValueError('snbp: plain loop only')
         sn_st = {'prev': None, 'cur': None}
@@ -2126,7 +2237,7 @@ class DotRecurrent(EmbeddingAnchor):
                     a = (a0n, *a[1:])
                 s = flt_pre(s, i + 1)
                 x_in = s
-                a_use = ia_anchor(s, i + 1, clpc_a(s, i + 1))
+                a_use = ia_anchor(s, i + 1, rer_anchor(s, i + 1, clpc_a(s, i + 1)))
                 if cap and i == 0 and tt_grad:  # L262b: loop 1 keeps its own graph for the T_out tap
                     with torch.enable_grad():
                         y = self._recur(s, e, pos, segments, a, *self._depth(1), **lk(1))
@@ -2182,7 +2293,7 @@ class DotRecurrent(EmbeddingAnchor):
             s = rotate(s)
             s = flt_pre(s, n + j + 1)
             x_in = s
-            a_use = ia_anchor(s, n + j + 1, clpc_a(s, n + j + 1))
+            a_use = ia_anchor(s, n + j + 1, rer_anchor(s, n + j + 1, clpc_a(s, n + j + 1)))
             s = (checkpoint(self._recur, s, e, pos, segments, a_use, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
                  else self._recur(s, e, pos, segments, a_use, *dsig, **lk(n + j + 1), **({'fb': fb} if fbk else {})))
             if scm is not None:
@@ -2447,6 +2558,46 @@ class DotRecurrent(EmbeddingAnchor):
         return (*getattr(self, 'loop_mods', ()), *(getattr(self, 'smoe', None) or ()), *(() if sand is None else (sand,)),
                 *(m for _, m in getattr(self, '_block_moes', ())))
 
+    def _c1_weights(self, d):
+        cfg = self.f['c1']
+        if bool((self.c1_cnt < float(cfg.get('warm', 50))).any()):
+            return torch.ones(4, device=self.c1_M.device)
+        M, pi = self.c1_M, self.c1_pi / self.c1_pi.sum()
+        Md = M.mean(1, keepdim=True)  # q_g = 1/4
+        Mg = (pi[:, None] * M).sum(0, keepdim=True)
+        Mall = (pi[:, None] * Md).sum()
+        D = M - Md - Mg + Mall
+        lam = min(float(cfg.get('lam_max', 5.)), float(cfg.get('spread', .5)) / (float(D.abs().max()) + 1e-8))
+        return 1 + lam * D[d]
+
+    def _c1_loss(self, x, tl):
+        cfg = self.f['c1']
+        p = self.c.prefix
+        R = int(self._last_r)
+        d = 0 if R <= 1 else 1 if R == 2 else 2 if R <= 4 else 3
+        with torch.no_grad():
+            e_ = self._c1_e[:, p - 1:-1].float()
+            emb = self.embed.weight[x[:, p - 1:-1]].float()
+            c = 1 - F.cosine_similarity(e_, emb, dim=-1)  # [B, T - p], aligned with tl (position i predicts x_{i+1})
+            qs = torch.quantile(c.flatten(), torch.tensor([.25, .5, .75], device=c.device))
+            g = torch.bucketize(c, qs)
+            w_row = self._c1_weights(d)
+        loss = (w_row[g].to(tl.dtype) * tl).mean()
+        with torch.no_grad():  # update the table after the weights were taken
+            tlf = tl.float()
+            gm = torch.stack([tlf[g == j].mean() if bool((g == j).any()) else tlf.mean() for j in range(4)]) - tlf.mean()
+            dec = float(cfg.get('decay', .99))
+            if float(self.c1_cnt[d]) == 0:
+                self.c1_M[d] = gm
+            else:
+                self.c1_M[d] = dec * self.c1_M[d] + (1 - dec) * gm
+            self.c1_cnt[d] += 1
+            oh = torch.zeros(4, device=self.c1_pi.device)
+            oh[d] = 1
+            self.c1_pi.mul_(.999).add_(.001 * oh)
+            self._c1_last = w_row.detach().cpu()
+        return loss
+
     def train_loss(self, x, path, step, total):
         # L275 (user, 23 Dec): the one-loop tilt only in the last part of training (inside the LR cool-down)
         self._p1_block = bool(self.f.get('depth_p1')) and (
@@ -2555,6 +2706,10 @@ class DotRecurrent(EmbeddingAnchor):
                 # pack_w 'rows' (21 Dec diagnosis): every row weighs the same (the 0.5 / 0.5 split lets the noisy gradient of
                 # the few one-loop rows dominate under clipping and Muon); default: half the weight on each group
                 loss = tl.mean() if self.f.get('pack_w') == 'rows' else .5 * tl[:n_a].mean() + .5 * tl[n_a:].mean()
+            elif self.f.get('c1') is not None:
+                self._clpc_aux = None
+                tl = self.token_losses(x, path)
+                loss = self._c1_loss(x, tl)
             else:
                 self._clpc_aux = None
                 loss = self.token_losses(x, path).mean()
@@ -3142,6 +3297,16 @@ class DotPair(DotRecurrent):
                 if i in at:
                     block.self_attn = cls(block.self_attn, **spec_a)
                     self.loop_mods.append(block.self_attn)
+        # G7 / CQP-Attn (25 Dec): every core block's attention gets the conjugate query pursuit (built last; beta zero-init)
+        self._cqp_eval = {}
+        if f.get('cqp') is not None:
+            if f.get('t_form') in PREV_FORMS or f.get('delta') or f.get('full_backprop') or f.get('helix') is not None:
+                raise ValueError('cqp is defined for the plain pair layout (truncated backprop), without helix')
+            for block in (self.blocks[1], self.blocks[2], *self.core_extra):
+                if type(block.self_attn).__name__ != 'Attention':
+                    raise ValueError('cqp wraps the plain core attention only')
+                block.self_attn = CQPAttention(block.self_attn, self._cqp_eval)
+                self.loop_mods.append(block.self_attn)
         # G2 / Helical-RoPE (25 Dec): every core block's attention gets a depth phase on the query RoPE (built last: the base
         # tensors keep their init; delta zero-init)
         self._helix_eval = {}
@@ -3388,6 +3553,34 @@ class DotPair(DotRecurrent):
         # G4 / IA-DOT (Gemini, 25 Dec): a Bregman / dual-ascent anchor - from pass 2 the loop anchor is a0 + g * p with
         # p <- (1 - kappa eta_R) p + eta_R (s_hat - u_hat), s_hat / u_hat the RMS-normalised state entering the pass and
         # core input of the previous pass, kappa = sigmoid(zeta) (zeta 0 -> 0.5), g zero-init, eta_R = min(1, 8 / R)
+        # C6 / RER, Residual Evidence Retrieval (Codex, 25 Dec; council-agreed): rank-32 keys k_j = unit(n(e_j) Wk) and
+        # values v_j = n(e_{j+1}) Wv over the causal prefix (j < i, same document); after pass 1 the residual
+        # r = unit(n(s_1) Wq); before each pass t >= 2, q = unit(n(s_{t-1}) Wq), b = [r . k]_+,
+        # a = softmax_j(sqrt(32) q . k + log(b + eps)), r <- r - sum a b k, m <- m + sum a b^2 v, and the loop anchor is
+        # a0 + m Wo (Wo zero-init). |r| never grows and sum a b^2 <= 1 over all passes (bounded memory at any depth).
+        self.rer_Wq = None
+        if f.get('rer') is not None:
+            rr = int(f['rer'].get('rank', 32))
+            sd = self.c.d ** -0.5
+            self.rer_Wq = nn.Parameter(torch.randn(self.c.d, rr) * sd)
+            self.rer_Wk = nn.Parameter(torch.randn(self.c.d, rr) * sd)
+            self.rer_Wv = nn.Parameter(torch.randn(self.c.d, rr) * sd)
+            self.rer_Wo = nn.Parameter(torch.zeros(rr, self.c.d))
+        # C1 (Codex, 25 Dec; council-agreed): depth x token-group interaction balancing of the training loss. Token groups:
+        # quartiles (per batch) of c_i = 1 - cos(e_i, E[x_i]) at the predicting position; depth groups {1, 2, 3-4, 5+}. An EMA
+        # table M[d, g] of the group-mean NLL minus the batch mean; D = M - M_d. - M_.g + M_.. (means over q_g = 1/4 and the
+        # sampled depth shares pi_d); w = 1 + lam D[d] with lam = min(lam_max, spread / max|D|), from the table before the
+        # step; both marginals are kept (sum_g q_g w = 1). Weights are 1 until every depth row has `warm` updates.
+        if f.get('c1') is not None:
+            self.register_buffer('c1_M', torch.zeros(4, 4), persistent=False)
+            self.register_buffer('c1_cnt', torch.zeros(4), persistent=False)
+            self.register_buffer('c1_pi', torch.full((4,), 0.25), persistent=False)
+        # G6 / Lateral-DOT (Gemini, 25 Dec; council's G5 replacement): before core block b at pass t >= 2 the input gains
+        # g_b * dbar_b, the EMA (eta_R = min(1, 8 / R)) of block b's own RMS-normalised innovation B_b(x) - x at the earlier
+        # passes; g_b zero-init (the start equals the plain recurrence), 6 x 768 parameters
+        self.lat_g = None
+        if f.get('lateral') is not None:
+            self.lat_g = nn.Parameter(torch.zeros(2 + len(self.core_extra), self.c.d))
         self.ia_zeta = self.ia_g = None
         if f.get('iadot') is not None:
             self.ia_zeta = nn.Parameter(torch.zeros(self.c.d))
@@ -3702,6 +3895,8 @@ class DotPair(DotRecurrent):
         return dA, pi
 
     def _recur(self, s, e, pos, segments, a=None, dsig=None, loop=None, fb=None):
+        if getattr(self, '_lat_st', None) is not None:  # G6: this call's pass index (no checkpointing with lateral)
+            self._lat_st['t'] += 1
         if loop is not None:  # L145: the recurrence index for the loop-modulated core FFNs (set inside: recompute-safe)
             for m in self.loop_mods:
                 m.loop = loop
@@ -3892,9 +4087,16 @@ class DotPair(DotRecurrent):
                 self._taps.append(y)
                 h = y.detach()
                 continue
+            lat = getattr(self, '_lat_st', None)  # G6 Lateral-DOT: block i's own innovation from the earlier passes
+            if lat is not None and lat['t'] >= 2 and lat['dbar'][i] is not None and not lat['off']:
+                h = (h.float() + self.lat_g[i].float() * lat['dbar'][i]).to(h.dtype)
+            h_lat_in = h
             h = (block(h, pos, segments) if mode == 'pre' and not swap and not (udrop or ffn_frac < 1) and bk is None
                  and aw_ is None
                  else self._core_step(block, h, pos, segments, mode, swap, udrop, ffn_frac, bk, aw_))
+            if lat is not None and (lat['freeze'] is None or lat['t'] <= int(lat['freeze'])):
+                inn = F.rms_norm((h.float() - h_lat_in.float()), (h.shape[-1],))
+                lat['dbar'][i] = inn if lat['dbar'][i] is None else (1 - lat['eta']) * lat['dbar'][i] + lat['eta'] * inn
         if self.f.get('highway') is not None and loop is not None and loop >= 2:  # L186: u_t = u_(t-1) + alpha_t Delta_t
             g = (torch.sigmoid(h_in.float() @ self.hw_w.float() + self.hw_beta.float()).unsqueeze(-1)
                  if self.f['highway'] == 'tokgate' else torch.sigmoid(self.hw_beta.float()))

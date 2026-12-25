@@ -3166,12 +3166,22 @@ SPECS[f'{_P50}tr_m4b2_rotgeo_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], d
 # 1.049x E3's (202.4 vs 192.9 ms), so 139,712 / 1.049 -> 133,184 steps
 SPECS[f'{_P50}tr_m4b2_helix_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=133184, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], helix=dict()))
-# Round-7 slate (25 Dec; see docs): G8 FLT (Fourier-Laplace Tape) and G4 IA-DOT (Bregman anchor) on E3 exact
-SPECS[f'{_P50}tr_m4b2_flt_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], dotrec=dict(
+# Round-7 slate (25 Dec; council-agreed, see docs) on E3 exact at equal time: steps = 139,712 / the local A100 step-cost ratio
+# at depth 5 (FLT 1.017, IA-DOT 1.032, RER 1.036, CQP 1.083, SN-BP2 1.010, Lateral 1.078; C1 reweights the loss only).
+# SN-BP2 failed its council gate (gradient-check I 0.017 / 0.022 < 0.05) and is replaced by G6 Lateral-DOT
+SPECS[f'{_P50}tr_m4b2_flt_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=137344, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], flt=dict()))
-SPECS[f'{_P50}tr_m4b2_iadot_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], dotrec=dict(
+SPECS[f'{_P50}tr_m4b2_iadot_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=135360, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], iadot=dict(eta_ref=8)))
-SPECS[f'{_P50}tr_m4b2_snbp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], dotrec=dict(
+SPECS[f'{_P50}tr_m4b2_c1_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], c1=dict(decay=.99, warm=50, lam_max=5., spread=.5)))
+SPECS[f'{_P50}tr_m4b2_rer_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=134848, dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], rer=dict(rank=32)))
+SPECS[f'{_P50}tr_m4b2_cqp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=129024, dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], cqp=dict()))
+SPECS[f'{_P50}tr_m4b2_lat_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=129536, dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], lateral=dict()))
+SPECS[f'{_P50}tr_m4b2_snbp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=138368, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], snbp=dict()))
 # G3 / CLPC-Tin (Gemini, 25 Dec; latent predictive coding, rank 64, eta_R = min(1, 8 / R)) on E3 exact, with the council's
 # final form: EMA of the errors, the predictor trained only by its own cosine loss (stop-gradient both ways; the body learns
