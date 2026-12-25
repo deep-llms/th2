@@ -3137,6 +3137,13 @@ SPECS[f'{_P50}tr_m4b4_eqt_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqw2'], steps=115776
     SPECS[f'{_P50}tr_m4b2_eqw2']['dotrec'], backprop=4))
 SPECS[f'{_P50}tr_m4b2fz_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqw2'], steps=139712, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqw2']['dotrec'], p1_freeze_loop=True))
+# the training-depth optimum at backprop 2 (25 Dec; Codex: separate depth from the backprop window): mean R 3
+# (mean_recurrence 2, 19.9% natural one-loop steps) and mean R 9 (mean_recurrence 8), equal time with E3 exact (18,168 s);
+# step times from a + b E[n + 3k] fitted on the five measured recipes (0.1064 / 0.1658 s)
+SPECS[f'{_P50}tr_m2b2_eqt_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqw2'], steps=170752, dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqw2']['dotrec'], mean_recurrence=2))
+SPECS[f'{_P50}tr_m8b2_eqt_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqw2'], steps=109504, dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqw2']['dotrec'], mean_recurrence=8))
 STEPS = {a: s['steps'] for a, s in SPECS.items()}
 VAR_PASSES = (3, 1, 3, 2, 3, 4, 3, 5)  # P(3)=1/2, P(1|2|4|5)=1/8 each, mean 3
 NATIVE4 = (0, 1, 2, 3)

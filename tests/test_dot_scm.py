@@ -44,6 +44,10 @@ class TestSCM(unittest.TestCase):
         self.assertEqual(b4['dotrec'], dict(e3['dotrec'], backprop=4))
         self.assertEqual(fz['dotrec'], dict(e3['dotrec'], p1_freeze_loop=True))
         self.assertEqual((b4['steps'], fz['steps']), (115776, 139712))
+        m2, m8 = SPECS[P + 'tr_m2b2_eqt_2x'], SPECS[P + 'tr_m8b2_eqt_2x']
+        self.assertEqual(m2['dotrec'], dict(e3['dotrec'], mean_recurrence=2))
+        self.assertEqual(m8['dotrec'], dict(e3['dotrec'], mean_recurrence=8))
+        self.assertEqual((m2['steps'], m8['steps']), (170752, 109504))
         self.assertEqual((e3['dotrec']['mean_recurrence'], e3['dotrec']['backprop'], e3['dotrec'].get('depth_p1')), (4, 2, None))
 
     def test_critical_damping(self):
