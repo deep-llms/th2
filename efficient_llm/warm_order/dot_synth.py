@@ -112,3 +112,38 @@ TASKS = {
 
 def to_device(tokens, device):
     return torch.as_tensor(tokens, dtype=torch.long, device=device)
+
+
+# ---- chain24 (council R09, 26 Dec; Codex's repaired chain): ONE query per row, so no earlier (start, answer) pair in the
+# causal prefix can be copied (the s01-s11 'chain' layout with 8 queries per row lets a no-lookup rule reach 76.2%).
+# 4 chains x 24 nodes = all 96 labels 16..111 (permuted per row), the 96 (node, successor) pairs shuffled, SEP, the start
+# node, the answer (the start's chain end, k hops away). Chance = 1 / 4 at every k; k up to 23 without changing length.
+C24_CHAINS, C24_LEN, C24_NODE0 = 4, 24, 16
+C24_NODES = C24_CHAINS * C24_LEN  # 96 -> labels 16..111 < VOCAB
+
+
+def chain24_spec():
+    length = 2 * C24_NODES + 1 + 2  # pairs, SEP, start, answer
+    return dict(length=length, prefix=length - 1)
+
+
+def chain24_batch(n, ks, rng):
+    """n rows; each row's hop count k is drawn from ks. Returns (tokens (n, 195) int64, k (n,) int64)."""
+    spec = chain24_spec()
+    out = np.zeros((n, spec['length']), dtype=np.int64)
+    ks = np.asarray(ks)
+    k_all = np.zeros(n, dtype=np.int64)
+    for r in range(n):
+        labels = (C24_NODE0 + rng.permutation(C24_NODES)).reshape(C24_CHAINS, C24_LEN)
+        succ = np.full(C24_NODES + C24_NODE0, -1, dtype=np.int64)
+        succ[labels[:, :-1].reshape(-1)] = labels[:, 1:].reshape(-1)
+        succ[labels[:, -1]] = END
+        keys = C24_NODE0 + rng.permutation(C24_NODES)
+        out[r, :2 * C24_NODES] = np.stack([keys, succ[keys]], 1).reshape(-1)
+        out[r, 2 * C24_NODES] = SEP
+        k = int(rng.choice(ks))
+        chain = labels[int(rng.integers(C24_CHAINS))]
+        out[r, 2 * C24_NODES + 1] = chain[C24_LEN - 1 - k]
+        out[r, 2 * C24_NODES + 2] = chain[-1]
+        k_all[r] = k
+    return out, k_all

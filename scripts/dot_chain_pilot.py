@@ -1,0 +1,150 @@
+"""Chain24 depth-extrapolation pilot (council R09, 26 Dec; Codex's design, docs: temp/council/R09/02_codex.md section 3).
+
+Question: does the current DOT recurrent model (prelude -> linear T_in -> shared core looped R times -> T_out -> coda ->
+tied head), shrunk to d256, solve MORE hops when run with more loops than it was ever trained with? The repaired chain task
+(efficient_llm/warm_order/dot_synth.py chain24_*) has one query per row, so the s01-s11 copy shortcut is gone.
+
+Training (one seed per job): 8,000 steps, 256 fresh graphs per step, AdamW peak 1e-3 (warm-up 256, linear decay over the
+last 20%), k = 1..4 opened one by one over the first half; each step draws R uniformly from 2..8 (a hard cap at 8) and
+runs R - 2 passes without gradient + 2 with gradient (backprop 2); cross-entropy on the answer token only.
+Measurement: top-1 accuracy over the whole vocabulary on 2,048 fixed graphs per k in {1,2,3,4,6,8,12,16,20} at R in
+{1..8, 12, 16, 24, 32}, on a measurement set and a separate calibration set.
+
+  python scripts/dot_chain_pilot.py --arm chain24_dot --seed 4 --out DIR [--device cuda] [--steps N]
+"""
+import argparse
+import json
+import math
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.nn import functional as F
+
+from efficient_llm.warm_order.adaptation_runtime import measurement_runtime, training_runtime
+from efficient_llm.warm_order.dot_synth import VOCAB, chain24_batch, chain24_spec
+from efficient_llm.warm_order.embedding_anchor_runtime import anchor_runtime
+from efficient_llm.warm_order.loop_screen import SPECS, lr_at, make_model, native_path
+from efficient_llm.warm_order.model import Config
+
+MODEL = dict(d=256, heads=4, kv_heads=4, head_dim=64, ff=768, vocab=VOCAB)
+STEPS, BATCH, PEAK_LR, WARMUP, CURRICULUM = 8000, 256, 1e-3, 256, .5
+TRAIN_K = (1, 2, 3, 4)
+TEST_K = (1, 2, 3, 4, 6, 8, 12, 16, 20)
+TEST_R = (1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32)
+R_TRAIN = (2, 8)
+EVAL_ROWS = 2048
+SETS = dict(measurement=777, calibration=778)
+LOG_EVERY = 500
+
+_E3 = 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_m4b2_eqtx_2x'
+# the plain small DOT: the E3 recipe's model (linear T, injection, coda, we form, scaled init, pair layout) at (1, 2, 1)
+SPECS['chain24_dot'] = dict(SPECS[_E3], steps=STEPS, config=dict(MODEL), dotrec=dict(
+    SPECS[_E3]['dotrec'], core_layers=2, prelude_layers=1, coda_layers=1, mean_recurrence=4, backprop=2))
+
+
+def config():
+    return Config(**MODEL, **chain24_spec())
+
+
+def levels_at(step, steps):
+    n = 1 + min(len(TRAIN_K) - 1, int(step / (CURRICULUM * steps / len(TRAIN_K))))
+    return TRAIN_K[:n]
+
+
+def eval_sets(rows=EVAL_ROWS):
+    out = {}
+    for name, seed in SETS.items():
+        rng = np.random.default_rng(seed)
+        out[name] = {k: chain24_batch(rows, (k,), rng)[0] for k in TEST_K}
+    return out
+
+
+@torch.no_grad()
+def measure(model, arm, sets, depths, device):
+    """{set: {R: {k: accuracy}}} (top-1 over the whole vocabulary at the answer position)."""
+    model.eval()
+    res = {}
+    try:
+        with measurement_runtime(device), anchor_runtime(device):
+            for name, by_k in sets.items():
+                res[name] = {}
+                for R in depths:
+                    model.eval_mode['steps'] = int(R)
+                    row = {}
+                    for k, tokens in by_k.items():
+                        hit = []
+                        for i in range(0, len(tokens), 512):
+                            x = torch.as_tensor(tokens[i:i + 512], device=device)
+                            h = model.readout_hidden(model.hidden(x, native_path(arm)))[:, -2]
+                            pred = F.linear(h, model.embed.weight).float().argmax(-1)
+                            hit.append((pred == x[:, -1]).float())
+                        row[str(k)] = float(torch.cat(hit).mean())
+                    res[name][str(R)] = row
+    finally:
+        model.eval_mode.pop('steps', None)
+    return res
+
+
+def train(arm, seed, out, device='cuda', steps=STEPS, eval_rows=EVAL_ROWS, depths=TEST_R, r_train=R_TRAIN):
+    out.mkdir(parents=True, exist_ok=False)
+    torch.manual_seed(seed)
+    model = make_model(config(), arm).to(device)
+    params = sum(p.numel() for p in model.parameters())
+    opt = torch.optim.AdamW(model.parameters(), lr=PEAK_LR, betas=(.9, .95), eps=1e-8, weight_decay=0)
+    rng = np.random.default_rng(1000 * seed + 24)
+    sets = eval_sets(eval_rows)
+    log, started = [], time.time()
+    with training_runtime(device), anchor_runtime(device):
+        for step in range(steps):
+            for g in opt.param_groups:
+                g['lr'] = lr_at(step, steps, peak=PEAK_LR, warmup=min(WARMUP, max(1, steps // 4)))
+            R = int(rng.integers(r_train[0], r_train[1] + 1))  # a hard cap: never more than r_train[1] passes
+            model.train()
+            model.train_steps = (max(R - 2, 0), min(R, 2))  # backprop 2: R - 2 passes without gradient, then 2 with
+            x = torch.as_tensor(chain24_batch(BATCH, levels_at(step, steps), rng)[0], device=device)
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast(device, dtype=torch.bfloat16, enabled=device == 'cuda'):
+                loss = model.token_losses(x, native_path(arm))[:, -1].mean()
+                if getattr(model, 'aux', None) is not None:
+                    loss = loss + model.aux
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
+            opt.step()
+            model.train_steps = None
+            done = step + 1
+            if done % LOG_EVERY == 0 or done == steps:
+                quick = measure(model, arm, {'measurement': {k: v[:256] for k, v in sets['measurement'].items()
+                                                             if k in (1, 4, 8)}}, (4, 8), device)
+                log.append(dict(step=done, loss=float(loss.detach()), elapsed=time.time() - started, R=R,
+                                quick=quick['measurement']))
+                (out/'progress.json').write_text(json.dumps(log[-1] | dict(total=steps)) + '\n')
+    train_seconds = time.time() - started
+    results = measure(model, arm, sets, depths, device)
+    torch.save(dict(model=model.state_dict(), arm=arm, seed=seed), out/'terminal.pt')
+    summary = dict(arm=arm, seed=seed, params=params, steps=steps, batch=BATCH, peak_lr=PEAK_LR, r_train=list(r_train),
+                   backprop=2, train_k=TRAIN_K, train_seconds=train_seconds, results=results, log=log)
+    (out/'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
+    return summary
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--arm', default='chain24_dot')
+    p.add_argument('--seed', type=int, default=4)
+    p.add_argument('--out', required=True)
+    p.add_argument('--device', default='cuda')
+    p.add_argument('--steps', type=int, default=STEPS)
+    p.add_argument('--eval-rows', type=int, default=EVAL_ROWS)
+    p.add_argument('--depths', type=int, nargs='+', default=list(TEST_R))
+    p.add_argument('--r-train', type=int, nargs=2, default=list(R_TRAIN), help='R drawn uniformly from LO..HI (hard cap HI)')
+    a = p.parse_args()
+    s = train(a.arm, a.seed, Path(a.out), a.device, a.steps, a.eval_rows, tuple(a.depths), tuple(a.r_train))
+    for R in a.depths:
+        print('R%-3d' % R, ' '.join('k%s %.3f' % (k, v) for k, v in s['results']['measurement'][str(R)].items()), flush=True)
+    print('CHAIN_PILOT_DONE', a.arm, a.seed, round(s['train_seconds']), flush=True)
+
+
+if __name__ == '__main__':
+    main()

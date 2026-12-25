@@ -1,46 +1,42 @@
-#1 +300+a
-#th2-wbpa-dot-mathdepth-20261226-a01
+#1 +240+a
+#th2-wbpa-dot-chainpilot-20261226-a01
 set -uo pipefail
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
-printf 'EVALUATION ONLY (council R09, Codex proposal; no training, never signals a process): the math suite (10 arithmetic tasks, ASDiv, MathQA, GSM8K gold NLL) at 1 / 2 / 4 / 8 / 16 / 32 loops on two finished fits - E3 exact s4 and plain r32 2x s4 - on the two idle GPUs (memory < 1 GiB, pool queue empty); stops nothing\n'
+printf 'R09 (the part common to the Codex and Gemini proposals): two chain24 pilots of the plain small DOT (d256, (1,2,1), one query per row, k 1-4 in training, tested k up to 20 at R up to 32), seed 4 - hard cap R <= 4 (R 2-4) and R <= 8 (R 2-8), backprop 2 - each on the GPU of a math-depth evaluation once that one ends; then evaluation-only per-token L8 - L32 on E3 s4 and plain r32 s4 (DCLM measurement rows); stops nothing\n'
 date -u
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
+data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
 O=/mnt/local/_outputs/deep-llms_th2
-pooldir=$O/dot_pool_20261223
-pool=$pooldir/state
 P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
-pout=$O/dot_mathdepth_20261226
+m=$O/dot_mathdepth_20261226
+pout=$O/dot_chainpilot_20261226
 psrc=$pout/src
-if [ -e "$pout" ]; then echo MATHDEPTH_ALREADY_STARTED; tail -n 8 "$pout"/log_*.txt 2>/dev/null; exit 0; fi
-e3=$O/dot_wbpa_e3x_20261225/run
-pl=$O/dot_wbpa_l284_20261224/run
-test -f "$e3/s4/${P}tr_m4b2_eqtx_2x/terminal.pt" && test -f "$pl/s4/${P}tr_r32b8_eqw2_2x/terminal.pt" && echo found_both || { echo CHECKPOINT_MISSING; ls "$e3/s4" "$pl/s4" 2>&1 | head; exit 0; }
-qlen=1; "$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" 2>/dev/null | grep -q '"queue": \[\]' && qlen=0
-[ "$qlen" = "0" ] || { echo POOL_QUEUE_NOT_EMPTY; exit 0; }
-gpus=$(nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits | awk -F', ' '$2 < 1024 {print $1}' | head -n 2 | tr '\n' ' ')
-set -- $gpus
-[ $# -ge 2 ] || { echo "NOT_TWO_IDLE_GPUS ($gpus)"; nvidia-smi --query-gpu=index,memory.used --format=csv,noheader; exit 0; }
-ga=$1; gb=$2; echo "math depth on idle GPUs $ga (E3) and $gb (plain r32)"
+if [ -e "$pout" ]; then echo CHAINPILOT_ALREADY_STARTED; tail -n 5 "$pout"/log_*.txt 2>/dev/null; exit 0; fi
+ga=$(grep -o 'CUDA_VISIBLE_DEVICES=[0-9]*' $m/job_e3.sh 2>/dev/null | head -n 1 | cut -d= -f2)
+gb=$(grep -o 'CUDA_VISIBLE_DEVICES=[0-9]*' $m/job_plain.sh 2>/dev/null | head -n 1 | cut -d= -f2)
+[ -n "$ga" ] && [ -n "$gb" ] || { echo NO_MATH_GPUS; exit 0; }
+echo "pilots on GPU $ga (cap 4, after the E3 math) and GPU $gb (cap 8, after the plain math)"
 mkdir -p "$psrc/docs/results/local_rows_20261126"
 cp -r efficient_llm scripts eval resources run_experiments.py "$psrc/"
 cp docs/results/local_rows_20261126/manifest.json "$psrc/docs/results/local_rows_20261126/"
-gunzip -c "$psrc/resources/downstream_math_20261216/requests_math.json.gz" > "$pout/requests_math.json"
-echo "31531ca345d7e144bbab935edb79f63991b11e1438394b5ff3fc658fd741310b  $pout/requests_math.json" | sha256sum -c - || { echo MATH_REQUESTS_SHA_MISMATCH; exit 0; }
-meta=$psrc/resources/downstream_math_20261216/requests_math_meta.npz
+test -f "$psrc/scripts/dot_chain_pilot.py" && test -f "$psrc/scripts/node_token_depth.py" || { echo SCRIPTS_MISSING; exit 0; }
 for which in a b; do
-  if [ $which = a ]; then g=$ga; base=$e3; arm=${P}tr_m4b2_eqtx_2x; tag=e3; else g=$gb; base=$pl; arm=${P}tr_r32b8_eqw2_2x; tag=plain; fi
+  if [ $which = a ]; then g=$ga; tag=cap4; rt="2 4"; wait=MATH_DONE_e3; wl=$m/log_e3.txt; run=$O/dot_wbpa_e3x_20261225/run/s4/${P}tr_m4b2_eqtx_2x; arm=${P}tr_m4b2_eqtx_2x; tt=e3
+  else g=$gb; tag=cap8; rt="2 8"; wait=MATH_DONE_plain; wl=$m/log_plain.txt; run=$O/dot_wbpa_l284_20261224/run/s4/${P}tr_r32b8_eqw2_2x; arm=${P}tr_r32b8_eqw2_2x; tt=plain; fi
   cat > "$pout/job_$tag.sh" <<JOB
 cd "$psrc"
-for K in 8 32 4 16 2 1; do
-  CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=$g "$PY" -u scripts/math_suite.py node-score --base "$base" --seed 4 --arm $arm --requests "$pout/requests_math.json" --meta "$meta" --steps \$K >> "$pout/log_$tag.txt" 2>&1
-  mkdir -p "$pout/items_$tag" && cp "$base/s4/$arm/downstream_items_r\${K}_math.npz" "$base/s4/$arm/downstream_summary_r\${K}_math.json" "$pout/items_$tag/" 2>/dev/null
-  echo "END r\$K \$(date -u +%H:%M)" >> "$pout/log_$tag.txt"
-done
-echo MATH_DONE_$tag >> "$pout/log_$tag.txt"
+n=0; until grep -q $wait $wl 2>/dev/null; do n=\$((n+1)); [ \$n -gt 240 ] && { echo MATH_WAIT_TIMEOUT; break; }; sleep 30; done
+echo "START pilot \$(date -u +%H:%M)"
+CUDA_VISIBLE_DEVICES=$g "$PY" -u -m scripts.dot_chain_pilot --arm chain24_dot --seed 4 --r-train $rt --device cuda --out "$pout/$tag/s4" > "$pout/log_$tag.txt" 2>&1
+echo "END pilot \$(date -u +%H:%M)"
+CUDA_VISIBLE_DEVICES=$g "$PY" -u -m scripts.node_token_depth --rows "$data/norm/local_rows_e2x" --run "$run" --arm $arm --seed 4 --steps 2 4 8 16 32 --device cuda --output "$pout/token_$tt" > "$pout/log_token_$tt.txt" 2>&1
+echo "END token \$(date -u +%H:%M)"
 JOB
-  tmux new-session -d -s dot_math_$tag "bash $pout/job_$tag.sh > $pout/log_job_$tag.txt 2>&1"
+  tmux new-session -d -s dot_chain_$tag "bash $pout/job_$tag.sh > $pout/log_job_$tag.txt 2>&1"
 done
-sleep 270
-tail -n 6 "$pout"/log_e3.txt "$pout"/log_plain.txt 2>/dev/null
-grep -E 'Error|Traceback' "$pout"/log_*.txt 2>/dev/null | head -5
+sleep 200
+tail -n 3 $m/log_e3.txt $m/log_plain.txt 2>/dev/null
+cat $pout/log_job_cap4.txt $pout/log_job_cap8.txt 2>/dev/null
+tail -n 4 $pout/log_cap4.txt $pout/log_cap8.txt 2>/dev/null
+grep -E 'Error|Traceback' $pout/log_*.txt 2>/dev/null | head -5
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
