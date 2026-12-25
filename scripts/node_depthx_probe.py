@@ -8,6 +8,11 @@ Configurations (comma-free strings):
                        more than b kept, a linear ramp between                                 (YaRN analogue)
   pi<R>@<B> / yarn<R>_<a>_<b>@<B>  the same angles computed for a budget of B passes but run at the given depth
                        (Codex's control L_{8 | A_32}: the change of the map, separated from the extra passes)
+  cle<R>_<a>_<b>       rotation fits: Gemini's G1 - per-plane gamma (NTK-by-parts) on the angle, the decay (c^gamma) and
+                       a retraction step of the core input, both coordinates of a plane alike
+  iso<R>_<a>_<b>_<beta>  rotation fits: the YaRN angles with one isotropic retraction step (R / depth)^beta (control)
+  aff<R>               rotation fits: Codex's A - the fractional power h = (R - 1) / (depth - 1) of the affine map A s + a_in
+  (each takes @<B> for the budget control, as pi / yarn)
   dy<g>                plain fits: Gemini's Depth-YaRN retraction, gamma g, R0 6, channels ranked by |s_6 - s_1| on the
                        calibration rows (slow half interpolated)
   dyi<g>               the same with the channel index as the rank (k / d)
@@ -57,6 +62,22 @@ def parse_cfg(s, rank):
         else:
             a_, b_ = (vals + [1., 32.][len(vals):])[:2]
             ev = dict(rot_scale=('yarn', R, a_, b_))
+        if B is not None:
+            ev['rot_budget'] = int(B)
+        return ev
+    m = re.fullmatch(r'(cle|iso|aff)(\d+)((?:_[0-9.]+){0,3})(?:@(\d+))?', s)
+    if m:
+        kind, R, vals, B = m.group(1), int(m.group(2)), [float(v) for v in m.group(3).split('_')[1:]], m.group(4)
+        if kind == 'cle':
+            a_, b_ = (vals + [1., 32.][len(vals):])[:2]
+            ev = dict(rot_cle=(R, a_, b_))
+        elif kind == 'iso':
+            a_, b_, beta = (vals + [1., 32., 1.][len(vals):])[:3]
+            ev = dict(rot_iso=(R, a_, b_, beta))
+        else:
+            if vals:
+                raise ValueError(s)
+            ev = dict(rot_aff=R)
         if B is not None:
             ev['rot_budget'] = int(B)
         return ev
