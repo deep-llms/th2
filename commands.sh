@@ -1,27 +1,63 @@
-#1 +45+a
-#th2-wbpa-dot-helix-20261225-a01
+#1 +240+a
+#th2-wbpa-dot-eve25-compact-20261225-p1
 set -uo pipefail
-export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
-printf 'SUBMIT G2 Helical-RoPE (proposed by Gemini, agreed by Codex / Claude): E3 exact + a learned depth phase (t - 1) delta on the core query RoPE (delta zero-init, 2,304 parameters; pass 1 unchanged); equal time with E3 exact (133,184 steps: the step costs 1.049x), seed 4; queued for the next free GPU; stops nothing\n'
+printf 'CPU-ONLY RESULTS PACK of the finished evening runs + the partial evaluation-only probe results (depth optimum mean R 3 / 9 at bp 2, s4 / s5; seed replicates E3 exact s5 / s6, plain r32 2x s6, DOT goc 2x s6; DOT goc near equal time if done) + pool status (never signals a process; no GPU)\n'
 date -u
-hostname
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
 O=/mnt/local/_outputs/deep-llms_th2
 pooldir=$O/dot_pool_20261223
 pool=$pooldir/state
-out=$O/dot_wbpa_helix_20261225
-src=$out/src
-P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
-if [ -e "$out" ]; then echo BATCH_ALREADY_SUBMITTED; "$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" | tail -n 25; exit 0; fi
-test -x "$PY"
-mkdir -p "$src/docs/results/local_rows_20261126"
-cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
-cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
-(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
-wc -l "$out/src.sha256"
-(cd "$src" && "$PY" -u scripts/node_gpu_pool.py submit --pool "$pool" --base "$out/run" --log "$out/supervisor.log" --rows "$data/norm/local_rows_e2x" --requests "$data/downstream/requests.json" --downstream-r1 --downstream-depths 1 2 4 8 16 32 --downstream-meta "$src/resources/downstream_math_20261216/downstream_3task_meta.npz" --env DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 --jobs "4:${P}tr_m4b2_helix_eqtx_2x") || echo SUBMIT_FAILED
+cd "$O"
+CUDA_VISIBLE_DEVICES= nice -n 10 "$PY" -I - <<'PYEOF'
+import hashlib, json, shutil, sys, tarfile
+from pathlib import Path
+O = Path('/mnt/local/_outputs/deep-llms_th2')
+src = O/'dot_wbpa_scm_20261225'/'src'
+sys.path.insert(0, str(src))
+P = 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_'
+tgz = O/'dot_wbpa_depthopt_20261225'/'eve25_compact_p1.tar.gz'
+if tgz.exists():
+    print('EXPORT_EXISTS', tgz, tgz.stat().st_size, hashlib.sha256(tgz.read_bytes()).hexdigest()); sys.exit(0)
+import numpy as np
+from scripts.node_depth_items import compact
+meta = src/'resources'/'downstream_math_20261216'/'downstream_3task_meta.npz'
+stage = O/'dot_wbpa_depthopt_20261225'/'eve25_compact_p1'
+stage.mkdir()
+n, skipped = 0, []
+for batch in ('dot_wbpa_depthopt_20261225', 'dot_wbpa_seeds_20261225', 'dot_wbpa_dotgoceqt_20261225'):
+    for run in sorted((O/batch/'run').glob('s*/*')):
+        if run.name.startswith('qualification-') or not run.is_dir():
+            continue
+        s, a = run.parent.name, run.name.replace(P, '')
+        if not (run/'summary.json').exists():
+            skipped.append(f'{batch}/{s}/{a}')
+            continue
+        dst = stage/s/a
+        if dst.exists():
+            dst = stage/s/(a + '__' + batch)
+        dst.mkdir(parents=True)
+        for f in sorted(run.iterdir()):
+            if f.name in ('summary.json', 'calibration.jsonl') or (f.name.startswith('downstream_items_r') and f.suffix == '.npz') \
+                    or (f.name.startswith('downstream_summary') and f.suffix == '.json'):
+                shutil.copy2(f, dst/f.name)
+        try:
+            arrays, summ = compact(json.loads((run/'downstream_scores.json').read_text()), meta)
+            np.savez_compressed(dst/'downstream_items_native.npz', **{k: v for k, v in arrays.items() if not k.endswith('_ll')})
+        except Exception as ex:
+            print('R1_COMPACT_FAILED', s, a, repr(ex)[:200])
+        n += 1
+print('NOT_YET', skipped)
+for pb in ('dot_depthx_20261225', 'dot_depthx2_20261225', 'dot_depthx3_20261225', 'dot_depthx4_20261225'):
+    for f in sorted((O/pb).glob('e3x_s*/depthx_nll.json')) + sorted((O/pb).glob('log_s*.txt')):
+        dst = stage/'probes'/pb/f.relative_to(O/pb)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, dst)
+        print('PROBE_FILE', pb, f.relative_to(O/pb))
+with tarfile.open(tgz, 'w:gz') as t:
+    t.add(stage, arcname='eve25_compact_p1')
+print('EXPORT', n, 'runs', tgz, tgz.stat().st_size, hashlib.sha256(tgz.read_bytes()).hexdigest())
+PYEOF
 sleep 30
-"$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" | head -n 30 | cut -c1-200 || true
+"$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" > /tmp/dot_status_eve25.txt 2>&1; sed -n "/\"queue\"/,/\"notes\"/p" /tmp/dot_status_eve25.txt | cut -c1-200
 tail -n 6 "$pooldir/daemon.log" | cut -c1-250
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
