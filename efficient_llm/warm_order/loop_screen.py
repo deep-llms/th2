@@ -3130,6 +3130,13 @@ SPECS[f'{_P50}tr_m12b8_p1q1fz_eqt_2x'] = dict(SPECS[f'{_P50}tr_r32b8_eqw2'], ste
 # E3 at EXACT equal time (25 Dec; Codex / Gemini: E3 ran 20,914 s = +13.9% over plain r32 2x's 18,366 s; its own LR
 # schedule over the shorter run): measured 0.13145 s / step -> 139,712 steps
 SPECS[f'{_P50}tr_m4b2_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqw2'], steps=139712)
+# next steps on the E3 base (25 Dec; Codex: a wider window, Gemini: freeze the loop on E3's natural 5.8% one-loop steps),
+# both 2x s4 vs E3 at exact equal time: backprop 4 (fit a + b E[n + 3k] refitted on E3 / plain measured times ->
+# 0.1586 s / step -> 115,776 steps); natural one-loop steps with the loop map frozen (no extra tilt), E3x's steps
+SPECS[f'{_P50}tr_m4b4_eqt_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqw2'], steps=115776, dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqw2']['dotrec'], backprop=4))
+SPECS[f'{_P50}tr_m4b2fz_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqw2'], steps=139712, dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqw2']['dotrec'], p1_freeze_loop=True))
 STEPS = {a: s['steps'] for a, s in SPECS.items()}
 VAR_PASSES = (3, 1, 3, 2, 3, 4, 3, 5)  # P(3)=1/2, P(1|2|4|5)=1/8 each, mean 3
 NATIVE4 = (0, 1, 2, 3)

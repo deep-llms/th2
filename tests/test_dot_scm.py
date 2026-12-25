@@ -40,6 +40,11 @@ class TestSCM(unittest.TestCase):
         e3, e3x = SPECS[P + 'tr_m4b2_eqt_2x'], SPECS[P + 'tr_m4b2_eqtx_2x']
         self.assertEqual(e3x['dotrec'], e3['dotrec'])
         self.assertEqual((e3['steps'], e3x['steps']), (159104, 139712))
+        b4, fz = SPECS[P + 'tr_m4b4_eqt_2x'], SPECS[P + 'tr_m4b2fz_eqtx_2x']
+        self.assertEqual(b4['dotrec'], dict(e3['dotrec'], backprop=4))
+        self.assertEqual(fz['dotrec'], dict(e3['dotrec'], p1_freeze_loop=True))
+        self.assertEqual((b4['steps'], fz['steps']), (115776, 139712))
+        self.assertEqual((e3['dotrec']['mean_recurrence'], e3['dotrec']['backprop'], e3['dotrec'].get('depth_p1')), (4, 2, None))
 
     def test_critical_damping(self):
         # z^2 - lam (1 + mu) z + lam mu = 0 has a double root of modulus |1 - sqrt(1 - lam)| < |lam| for lam in (-1, 1)
