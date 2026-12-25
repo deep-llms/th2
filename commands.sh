@@ -1,4 +1,4 @@
-#1 +30+a
-#th2-wbpa-dot-light-probe-20261225-p04
+#1 +20+a
+#th2-wbpa-dot-light-probe-20261225-p05
 date -u
-nvidia-smi --query-gpu=index,memory.used --format=csv,noheader
+uptime
