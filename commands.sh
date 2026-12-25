@@ -1,5 +1,5 @@
-#1 +30+a
-#th2-wbpa-dot-light-probe-20261225-p02
+#1 +20+a
+#th2-wbpa-dot-light-probe-20261225-p03
 date -u
-uptime
-df -h /mnt/local 2>&1 | tail -n 1
+hostname
+tmux ls 2>&1 | grep -c dotpool
