@@ -44,6 +44,17 @@ SPECS['chain24_dot'] = dict(SPECS[_E3], steps=STEPS, config=dict(MODEL), dotrec=
     SPECS[_E3]['dotrec'], core_layers=2, prelude_layers=1, coda_layers=1, mean_recurrence=4, backprop=2))
 
 
+# D2 / CAC-DOT (council R09, Gemini; Codex to review): tau-scaled loop anchor, tau ~ U[0.35, 1] in training, sqrt(cap / R) past
+# the training cap at test (efficient_llm/warm_order/dot_recurrent.py, f['cac']); the cap must match --r-train HI
+for _cap in (4, 8):
+    SPECS[f'chain24_cac{_cap}'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'],
+                                                                       cac=dict(tmin=.35, rmax=_cap)))
+
+
+# D1 / APR-DOT (council R09; Codex first, Gemini second): a quarter of the channels is an anchor-free register, alpha 0.5
+SPECS['chain24_apr'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], apr=dict(frac=.25, alpha=.5)))
+
+
 def config():
     return Config(**MODEL, **chain24_spec())
 
@@ -62,8 +73,9 @@ def eval_sets(rows=EVAL_ROWS):
 
 
 @torch.no_grad()
-def measure(model, arm, sets, depths, device):
-    """{set: {R: {k: accuracy}}} (top-1 over the whole vocabulary at the answer position)."""
+def measure(model, arm, sets, depths, device, bits=None):
+    """{set: {R: {k: accuracy}}} (top-1 over the whole vocabulary at the answer position); bits (a dict) also collects
+    the per-graph correct / wrong vectors under '{set}_r{R}_k{k}' for paired bootstraps."""
     model.eval()
     res = {}
     try:
@@ -81,6 +93,8 @@ def measure(model, arm, sets, depths, device):
                             pred = F.linear(h, model.embed.weight).float().argmax(-1)
                             hit.append((pred == x[:, -1]).float())
                         row[str(k)] = float(torch.cat(hit).mean())
+                        if bits is not None:
+                            bits[f'{name}_r{R}_k{k}'] = torch.cat(hit).bool().cpu().numpy()
                     res[name][str(R)] = row
     finally:
         model.eval_mode.pop('steps', None)
@@ -115,16 +129,33 @@ def train(arm, seed, out, device='cuda', steps=STEPS, eval_rows=EVAL_ROWS, depth
             model.train_steps = None
             done = step + 1
             if done % LOG_EVERY == 0 or done == steps:
-                quick = measure(model, arm, {'measurement': {k: v[:256] for k, v in sets['measurement'].items()
+                quick = measure(model, arm, {'calibration': {k: v[:256] for k, v in sets['calibration'].items()
                                                              if k in (1, 4, 8)}}, (4, 8), device)
                 log.append(dict(step=done, loss=float(loss.detach()), elapsed=time.time() - started, R=R,
-                                quick=quick['measurement']))
+                                quick=quick['calibration']))
                 (out/'progress.json').write_text(json.dumps(log[-1] | dict(total=steps)) + '\n')
     train_seconds = time.time() - started
-    results = measure(model, arm, sets, depths, device)
+    bits = {}
+    results = measure(model, arm, sets, depths, device, bits)
+    controls = {}
+    if (SPECS[arm].get('dotrec') or {}).get('apr') is not None:  # D1 control: the register frozen after the training cap
+        model.eval_mode['apr_freeze'] = int(r_train[1])
+        try:
+            controls['freeze'] = measure(model, arm, sets, depths, device)
+        finally:
+            model.eval_mode.pop('apr_freeze', None)
+    if (SPECS[arm].get('dotrec') or {}).get('cac') is not None:  # the same checkpoint with tau = 1 at every depth
+        if r_train[1] != SPECS[arm]['dotrec']['cac']['rmax']:
+            raise ValueError('cac rmax differs from the training cap')
+        model.eval_mode['cac_tau'] = 1.
+        try:
+            controls['tau1'] = measure(model, arm, sets, depths, device)
+        finally:
+            model.eval_mode.pop('cac_tau', None)
     torch.save(dict(model=model.state_dict(), arm=arm, seed=seed), out/'terminal.pt')
+    np.savez_compressed(out/'bits.npz', **bits)
     summary = dict(arm=arm, seed=seed, params=params, steps=steps, batch=BATCH, peak_lr=PEAK_LR, r_train=list(r_train),
-                   backprop=2, train_k=TRAIN_K, train_seconds=train_seconds, results=results, log=log)
+                   backprop=2, train_k=TRAIN_K, train_seconds=train_seconds, results=results, controls=controls, log=log)
     (out/'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     return summary
 

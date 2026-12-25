@@ -1720,6 +1720,22 @@ class DotRecurrent(EmbeddingAnchor):
             n, k = self.train_steps if self.train_steps is not None else self.sample_steps(0)
         else:
             n, k = self.eval_mode.get('steps', self.mean_recurrence), 0
+        if self.f.get('apr') is not None:
+            self._apr_u, self._apr_t = None, 0  # D1: the register's previous T_in output (normalised); the pass index
+        cac = self.f.get('cac')
+        if cac is not None:
+            # D2 / CAC-DOT (council R09, Gemini): the loop anchor of passes >= 2 is scaled by tau, T_in = norm(s + tau W n(e)).
+            # Training: tau ~ U[tmin, 1] once per forward (all its passes >= 2), so the core sees a range of anchor strengths;
+            # evaluation: tau = 1 up to the training cap rmax, max(tmin, sqrt(rmax / R)) beyond it (eval_mode cac_tau fixes it)
+            tmin = float(cac.get('tmin', .35))
+            if self.training and torch.is_grad_enabled():
+                if getattr(self, '_cac_gen', None) is None:
+                    self._cac_gen = torch.Generator().manual_seed(int(cac.get('seed', 20261226)))
+                self._cac_tau = tmin + (1. - tmin) * float(torch.rand((), generator=self._cac_gen))
+            else:
+                R, fixed = int(n) + int(k), self.eval_mode.get('cac_tau')
+                self._cac_tau = (float(fixed) if fixed is not None else
+                                 max(tmin, math.sqrt(float(cac['rmax']) / R)) if R > int(cac['rmax']) else 1.)
         if getattr(self, 'bud_in', None) is not None:
             # L269 (ELR-style budget conditioning; 22 Dec, the goal: low loops good AND the deep gain kept): every pass
             # and the readout know the forward's total depth R through learned offsets (zero-init) on the T_in / T_out
@@ -1745,7 +1761,7 @@ class DotRecurrent(EmbeddingAnchor):
                                             or self.f.get('udrop') or self.f.get('ffn_later') or self.f.get('qkv_bank')
                                             or self.f.get('masa_loop') or self.eval_mode.get('loop_blocks')
                                             or self.f.get('tout_every') or self.f.get('t_roles') or self.f.get('bo')
-                                            or self.f.get('bai'))
+                                            or self.f.get('bai') or self.f.get('cac') is not None)
               else (lambda i: {}))  # L145 / L155 / L164: loop index
         fbk, fb = bool(self.f.get('feedback')), None
         traj = [] if getattr(self, 'traj_wq', None) is not None else None  # L226: every recurrence's state
@@ -2335,7 +2351,41 @@ class DotRecurrent(EmbeddingAnchor):
         finally:
             self._traj_states = None
 
+    def _apr_split(self, d):
+        q = int(round(d * float(self.f['apr'].get('frac', .25))))
+        return d - q, q
+
+    def _apr_tin(self, s, e, a):
+        """D1 / APR-DOT (council R09; Gemini's design, Codex's clean form): the last q = d / 4 channels are a register
+        with no anchor and their own RMS normalisation - pass 1 reads the prelude's own register channels, a later pass
+        (1 - alpha) * (its previous T_in register) + alpha * (the core's register output), both normalised (alpha 0.5,
+        fixed: no parameters). The first p = 3d / 4 channels are the usual T_in, norm(s + W n(e)), with their own norm.
+        T_out masks the register (in _out). The W rows of the register are unused."""
+        T = self.translators[0]
+        p, q = self._apr_split(s.shape[-1])
+        u = T.anchor(e) if a is None else a[0]
+
+        def hat(x):
+            x = x.float()
+            return x * torch.rsqrt(x.square().mean(-1, keepdim=True) + 1e-6)
+        read = hat(s[..., :p].float() + u[..., :p].float())
+        prev = getattr(self, '_apr_u', None)
+        self._apr_t = getattr(self, '_apr_t', 0) + 1
+        fz = None if (self.training and torch.is_grad_enabled()) else self.eval_mode.get('apr_freeze')
+        if prev is None or prev.shape != s[..., p:].shape:
+            reg = hat(e[..., p:])
+        elif fz is not None and self._apr_t > int(fz):  # evaluation control: the register stops updating after pass fz
+            reg = prev
+        else:
+            al = float(self.f['apr'].get('alpha', .5))
+            reg = hat((1 - al) * prev + al * hat(s[..., p:]))
+        self._apr_u = reg
+        return (torch.cat([read, reg], -1) * T.norm_out.weight.float()).to(s.dtype)
+
     def _out(self, s, e, pos, segments, a=None):
+        if self.f.get('apr') is not None:  # D1: T_out reads only the anchored channels (the register is masked)
+            p, _ = self._apr_split(s.shape[-1])
+            s = torch.cat([s[..., :p], torch.zeros_like(s[..., p:])], -1)
         if segments is not None and self.f.get('t_conv'):
             raise NotImplementedError('the token-mixing translator assumes single-document rows (segments=None)')
         lens, r = getattr(self, 'tout_lens', None), getattr(self, '_exit_r', 1)
@@ -3966,6 +4016,11 @@ class DotPair(DotRecurrent):
             # L249: Chen et al. 2609.19107's boundary operator in place of T_in - the first pass reads s0 = e unchanged,
             # every later pass Norm(s) + alpha e (the same parameter-free map and alpha as before the coda)
             h = s if int(loop or 1) < 2 else _bo_norm(s) + self.bo_alpha.to(s.dtype) * e.to(s.dtype)
+        elif dsig is None and self.f.get('apr') is not None:  # D1 / APR-DOT: an anchor-free register block
+            h = self._apr_tin(s, e, a)
+        elif dsig is None and self.f.get('cac') is not None and int(loop or 1) >= 2:  # D2 / CAC-DOT: tau-scaled anchor
+            u = self.translators[0].anchor(e) if a is None else a[0]
+            h = self.translators[0](s, e, anchor=u * float(self._cac_tau))
         elif dsig is None:
             h = s if (self.f.get('tin_off') or (loop == 1 and self.f.get('t_first') == 'skip')) else self._tx(0, s, e, a)
         elif self.f['t_depth_pos'] == 'add':  # L96: norm_out(s + W n(e) + c(i)), c added to the loop T's anchor
