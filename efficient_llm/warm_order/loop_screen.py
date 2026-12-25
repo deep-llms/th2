@@ -3166,6 +3166,13 @@ SPECS[f'{_P50}tr_m4b2_rotgeo_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], d
 # 1.049x E3's (202.4 vs 192.9 ms), so 139,712 / 1.049 -> 133,184 steps
 SPECS[f'{_P50}tr_m4b2_helix_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=133184, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], helix=dict()))
+# Round-7 slate (25 Dec; see docs): G8 FLT (Fourier-Laplace Tape) and G4 IA-DOT (Bregman anchor) on E3 exact
+SPECS[f'{_P50}tr_m4b2_flt_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], flt=dict()))
+SPECS[f'{_P50}tr_m4b2_iadot_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], iadot=dict(eta_ref=8)))
+SPECS[f'{_P50}tr_m4b2_snbp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], snbp=dict()))
 # G3 / CLPC-Tin (Gemini, 25 Dec; latent predictive coding, rank 64, eta_R = min(1, 8 / R)) on E3 exact, with the council's
 # final form: EMA of the errors, the predictor trained only by its own cosine loss (stop-gradient both ways; the body learns
 # from the NLL alone), no error across documents; equal time (steps below; the B200 time is reported against E3 exact's 18,168 s)

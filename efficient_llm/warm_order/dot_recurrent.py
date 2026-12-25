@@ -1816,11 +1816,49 @@ class DotRecurrent(EmbeddingAnchor):
                     rot_ang = rot_ang * (ramp + (1 - ramp) / s_fac)
                 else:
                     raise ValueError(f'rot_scale {mode!r}')
-            rot_c, rot_s = torch.cos(rot_ang), torch.sin(rot_ang)
             z = getattr(self, 'loop_rot_z', None)
-            if z is not None:  # per-group decay, broadcast over the group's contiguous planes
-                dec = torch.sigmoid(z.float()).repeat_interleave(rot_ang.shape[0] // z.shape[0])
-                rot_c, rot_s = rot_c * dec, rot_s * dec
+            dec = (torch.sigmoid(z.float()).repeat_interleave(rot_ang.shape[0] // z.shape[0]) if z is not None
+                   else torch.ones_like(rot_ang))  # per-group decay, broadcast over the group's contiguous planes
+            # Evaluation-only depth extrapolation of the trained rotation (council, 25 Dec), R > R_ref only:
+            #   rot_cle = (R_ref, a, b): Gemini's G1 - per plane gamma_i = ramp_i + (1 - ramp_i) R_ref / R (NTK-by-parts:
+            #     planes turning fewer than a turns over R_ref passes are interpolated, more than b kept); the angle becomes
+            #     gamma theta, the decay c^gamma, and the core input a retraction
+            #     norm((1 - gamma) u_prev + gamma (A_gamma s + a_in)) with the same gamma on both coordinates of a plane
+            #   rot_iso = (R_ref, a, b, beta): the YaRN angles with one isotropic retraction step (R_ref / R)^beta (control)
+            #   rot_aff = R_ref: Codex's A - the fractional power of the affine map P(s) = A s + a_in, h = (R_ref - 1) /
+            #     (R - 1): P_h(s) = A^h s + (1 - z^h) / (1 - z) a_in per plane (z = c e^{i theta}; the limit h at z -> 1)
+            cle, iso, aff = ev_r.get('rot_cle'), ev_r.get('rot_iso'), ev_r.get('rot_aff')
+            if sum(v is not None for v in (cle, iso, aff, mode)) > 1:
+                raise ValueError('one rotation extrapolation scheme at a time')
+            rot_eta, rot_aff_b = None, None
+            R_now = float(ev_r.get('rot_budget', n + k))
+            if cle is not None or iso is not None:
+                cfg_ = cle if cle is not None else iso
+                R_ref = float(cfg_[0])
+                if R_now > R_ref:
+                    turns = rot_ang.detach().abs() * R_ref / (2 * math.pi)
+                    ramp = ((turns - float(cfg_[1])) / max(float(cfg_[2]) - float(cfg_[1]), 1e-6)).clamp(0, 1)
+                    gam = ramp + (1 - ramp) * (R_ref / R_now)
+                    rot_ang = rot_ang * gam
+                    if cle is not None:
+                        dec = dec ** gam
+                        rot_eta = gam.repeat_interleave(2)
+                    else:
+                        rot_eta = torch.full((2 * rot_ang.shape[0],), (R_ref / R_now) ** float(iso[3]), device=rot_ang.device)
+            if aff is not None and R_now > float(aff):
+                h = (float(aff) - 1) / (R_now - 1)
+                zr, zi = dec * torch.cos(rot_ang), dec * torch.sin(rot_ang)  # z = c e^{i theta}
+                dh = dec ** h
+                zhr, zhi = dh * torch.cos(h * rot_ang), dh * torch.sin(h * rot_ang)  # z^h
+                nr, ni = 1 - zhr, -zhi  # 1 - z^h
+                dr, di = 1 - zr, -zi  # 1 - z
+                den = dr * dr + di * di
+                small = den < 1e-10
+                br = torch.where(small, torch.full_like(den, h), (nr * dr + ni * di) / den.clamp_min(1e-30))
+                bi = torch.where(small, torch.zeros_like(den), (ni * dr - nr * di) / den.clamp_min(1e-30))
+                rot_aff_b = (br - 1, bi)  # the anchor gains (beta_h - 1) a_in on top of the a_in T_in adds itself
+                rot_ang, dec = h * rot_ang, dh
+            rot_c, rot_s = torch.cos(rot_ang) * dec, torch.sin(rot_ang) * dec
         rot_pass = {'t': 0}
 
         def rotate(x):
@@ -1832,6 +1870,11 @@ class DotRecurrent(EmbeddingAnchor):
             xf = x.float()
             x0, x1 = xf[..., 0::2], xf[..., 1::2]
             out = torch.stack([x0 * rot_c - x1 * rot_s, x0 * rot_s + x1 * rot_c], -1).flatten(-2)
+            if rot_aff_b is not None:  # Codex's A: + (beta_h - 1) a_in, a complex gain per plane
+                a0f = (self.translators[0].anchor(e) if a is None else a[0]).float()
+                b0, b1 = a0f[..., 0::2], a0f[..., 1::2]
+                out = out + torch.stack([b0 * rot_aff_b[0] - b1 * rot_aff_b[1], b0 * rot_aff_b[1] + b1 * rot_aff_b[0]],
+                                        -1).flatten(-2)
             return out.to(x.dtype)
 
         # Depth-extrapolation council (25 Dec), evaluation-only probes on a trained plain fit (no parameters, no training):
@@ -1845,7 +1888,7 @@ class DotRecurrent(EmbeddingAnchor):
         ev_x = {} if (self.training and torch.is_grad_enabled()) else self.eval_mode
         dyarn, rdc, srec = ev_x.get('dyarn'), ev_x.get('rdc'), ev_x.get('state_rec')
         self._state_rec = {} if srec else None
-        eta_dx = None
+        eta_dx = rot_eta if rot_w is not None else None  # G1 / iso retraction of the rotation fits (from pass 2)
         if dyarn is not None or rdc is not None:
             if rot_w is not None or self.f.get('scm') is not None or sc_on or cap or fbk or ex is not None or fuse or pk:
                 raise ValueError('dyarn / rdc: plain loop only')
@@ -1927,6 +1970,89 @@ class DotRecurrent(EmbeddingAnchor):
             inj = self.translators[0].mlp((self.clpc_g.float() * clpc_q['q']).to(a0.dtype))
             return (a0 + inj, *(a[1:] if a is not None else (None,)))
 
+        flt = self.f.get('flt') if getattr(self, 'flt_theta', None) is not None else None
+        iad = self.f.get('iadot') if getattr(self, 'ia_g', None) is not None else None
+        if (flt is not None or iad is not None) and (rot_w is not None or clpc is not None or sc_on or cap or fbk
+                                                      or traj is not None or ex is not None or fuse or pk
+                                                      or self.f.get('scm') is not None):
+            raise ValueError('flt / iadot: plain loop only')
+        ev_f = {} if (self.training and torch.is_grad_enabled()) else self.eval_mode
+        # FLT (council-agreed form, 25 Dec): H = p + i q; before pass t >= 2, H <- z (H + sin(omega) d), z = r e^{i omega},
+        # d = s_{t-1} - e (Gemini: active from pass 2); T_in reads s + g * Im(H). Writing before the turn gives the newest
+        # input a gradient path (Codex); the sin(omega) write keeps the amplitude bounded under frequency scaling (Gemini).
+        # Evaluation: flt_mode ('pi', R_ref) | ('yarn', R_ref, a, b) (gamma ramp on the turns over R_ref passes: omega gamma,
+        # r^gamma) | ('yarnamp', R_ref, a, b) (yarn with Codex's constant-input amplitude kept, Im(z / (1 - z)));
+        # flt_off (g = 0); flt_freeze f (H fixed after pass f); flt_hold f (keep writing d_f after pass f)
+        flt_st = {'p': None, 'q': None, 'd_hold': None}
+        if flt is not None:
+            om_f = self.flt_omega.float()
+            r_f = torch.exp(-om_f / math.pi)
+            amp_f = torch.ones_like(om_f)
+            fm, R_f = ev_f.get('flt_mode'), float(ev_f.get('flt_budget', n + k))
+            if fm is not None and R_f > float(fm[1]):
+                R_ref = float(fm[1])
+                if fm[0] == 'pi':
+                    gam = torch.full_like(om_f, R_ref / R_f)
+                elif fm[0] in ('yarn', 'yarnamp'):
+                    turns = om_f * R_ref / (2 * math.pi)
+                    ramp = ((turns - float(fm[2])) / max(float(fm[3]) - float(fm[2]), 1e-6)).clamp(0, 1)
+                    gam = ramp + (1 - ramp) * (R_ref / R_f)
+                else:
+                    raise ValueError(f'flt_mode {fm!r}')
+                om_n, r_n = om_f * gam, r_f ** gam
+                if fm[0] == 'yarnamp':  # keep the response to a constant input: Im(z / (1 - z)) sin(omega) per channel
+                    def resp(o, r):
+                        zr, zi = r * torch.cos(o), r * torch.sin(o)
+                        den = (1 - zr) ** 2 + zi ** 2
+                        return torch.sin(o) * zi / den.clamp_min(1e-12)
+                    amp_f = resp(om_f, r_f) / resp(om_n, r_n).clamp_min(1e-12)
+                om_f, r_f = om_n, r_n
+            c_f, s_f, w_f = r_f * torch.cos(om_f), r_f * torch.sin(om_f), torch.sin(om_f) * amp_f
+            g_f = torch.tanh(self.flt_theta.float())
+
+        def flt_pre(s_in, t_pass):  # the state handed to pass t_pass (T_in reads s + g Im(H))
+            if flt is None or t_pass < 2:
+                return s_in
+            if flt_st['p'] is None:
+                flt_st['p'] = torch.zeros_like(s_in, dtype=torch.float32)
+                flt_st['q'] = torch.zeros_like(s_in, dtype=torch.float32)
+            fz, hd = ev_f.get('flt_freeze'), ev_f.get('flt_hold')
+            if fz is None or t_pass <= int(fz):
+                d_ = s_in.float() - e.float()
+                if hd is not None:
+                    if t_pass <= int(hd):
+                        flt_st['d_hold'] = d_
+                    else:
+                        d_ = flt_st['d_hold']
+                up = flt_st['p'] + w_f * d_
+                p_, q_ = c_f * up - s_f * flt_st['q'], s_f * up + c_f * flt_st['q']
+                flt_st['p'], flt_st['q'] = p_, q_
+            if ev_f.get('flt_off'):
+                return s_in
+            return (s_in.float() + g_f * flt_st['q']).to(s_in.dtype)
+
+        ia_st = {'p': None, 's_in': None, 'a': None}
+        if iad is not None:
+            eta_ia = 1.0 if ev_f.get('ia_eta1') else min(1.0, float(iad.get('eta_ref', 8)) / float(n + k))
+            kap = torch.sigmoid(self.ia_zeta.float())
+
+        def ia_anchor(s_in, t_pass, a_t):  # the anchor tuple for pass t_pass under IA-DOT
+            if iad is None:
+                return a_t
+            a0 = self.translators[0].anchor(e) if a_t is None else a_t[0]
+            if t_pass >= 2 and ia_st['s_in'] is not None and not ev_f.get('ia_off'):
+                u_prev = self.translators[0](ia_st['s_in'], e, anchor=ia_st['a']).float()
+                dl = F.rms_norm(s_in.float(), (self.c.d,)) - F.rms_norm(u_prev, (self.c.d,))
+                fz = ev_f.get('ia_freeze')
+                ia_st['n'] = ia_st.get('n', 0) + 1
+                if ev_f.get('ia_memless'):  # Codex's control: the same response to a constant d, without the history
+                    ia_st['p'] = (1 - (1 - kap * eta_ia) ** ia_st['n']) / kap * dl
+                elif fz is None or t_pass <= int(fz):
+                    ia_st['p'] = eta_ia * dl if ia_st['p'] is None else (1 - kap * eta_ia) * ia_st['p'] + eta_ia * dl
+            a_new = a0 if ia_st['p'] is None else (a0.float() + self.ia_g.float() * ia_st['p']).to(a0.dtype)
+            ia_st['s_in'], ia_st['a'] = s_in, a_new
+            return (a_new, *(a_t[1:] if a_t is not None else (None,)))
+
         scm_cfg = self.f.get('scm')
         ev = {} if (self.training and torch.is_grad_enabled()) else self.eval_mode
         scm = None
@@ -1969,8 +2095,19 @@ class DotRecurrent(EmbeddingAnchor):
                     return s_out
                 mu = torch.full_like(base, float(mu_fix)) if mu_fix is not None else g_scm * base
                 return s_out + (mu * (s_out.float() - s_p.float())).to(s_out.dtype)
+        # G5 / SN-BP2 (Gemini, 25 Dec; council-agreed, gated on a gradient check): in training with n >= 1 no-grad passes and
+        # k >= 2 gradient passes, the first gradient pass's output is bridged, s <- sg(s) + alpha (s - sg(s)) (forward
+        # unchanged), alpha = (1 - lam^(n+1)) / (1 - lam) per token, lam = clip(cos^2(u, v) <u, v> / (|u|^2 + ref), 0, 0.65),
+        # u = s_n - s_(n-1), v = s_(n+1) - s_n: a finite Neumann sum for the truncated passes along the secant direction
+        snb = (self.f.get('snbp') is not None and self.training and torch.is_grad_enabled() and n >= 1 and k >= 2)
+        if snb and (rot_w is not None or clpc is not None or flt is not None or iad is not None or sc_on or cap or fbk
+                    or traj is not None or fuse or pk or self.f.get('scm') is not None or iso1):
+            raise ValueError('snbp: plain loop only')
+        sn_st = {'prev': None, 'cur': None}
         with torch.no_grad(), amp:
             for i in range(n):
+                if snb and i == n - 1:
+                    sn_st['prev'] = s
                 if ex is not None:  # L276: evaluation-only - keep the state entering the last pass
                     prev_s = s
                 if sc_on and i + 1 == R:  # evaluation: the final pass is the last no-grad pass
@@ -1987,8 +2124,9 @@ class DotRecurrent(EmbeddingAnchor):
                     a0n = tr0.mlp((1 - al) * tr0.norm_e(e) + al * tr0.norm_e(tout))
                     a0n = tr0.norm_a(a0n) if getattr(tr0, 'anorm', False) else a0n
                     a = (a0n, *a[1:])
+                s = flt_pre(s, i + 1)
                 x_in = s
-                a_use = clpc_a(s, i + 1)
+                a_use = ia_anchor(s, i + 1, clpc_a(s, i + 1))
                 if cap and i == 0 and tt_grad:  # L262b: loop 1 keeps its own graph for the T_out tap
                     with torch.enable_grad():
                         y = self._recur(s, e, pos, segments, a, *self._depth(1), **lk(1))
@@ -2019,7 +2157,19 @@ class DotRecurrent(EmbeddingAnchor):
             a_ng = None if a is None else tuple(None if t is None else t.detach() for t in a)
             with torch.no_grad(), amp:
                 s = self._recur(s.detach(), e.detach(), pos, segments, a_ng)
+        if snb:
+            sn_st['cur'] = s
         for j in range(0 if iso1 else k):
+            if snb and j == 1:  # bridge the first gradient pass's output before the second gradient pass
+                with torch.no_grad():
+                    sp, sc_, sn_ = sn_st['prev'].float(), sn_st['cur'].float(), s.detach().float()
+                    u_, v_ = sc_ - sp, sn_ - sc_
+                    uv, uu, vv = (u_ * v_).sum(-1, keepdim=True), (u_ * u_).sum(-1, keepdim=True), (v_ * v_).sum(-1, keepdim=True)
+                    ref = 1e-4 * (sc_ * sc_).sum(-1, keepdim=True) + 1e-12
+                    lam = ((uv * uv) / (uu * vv + ref * ref) * uv / (uu + ref)).clamp(0., 0.65)
+                    alpha = (1 - lam ** (n + 1)) / (1 - lam)
+                    self._snbp_alpha = float(alpha.mean())
+                s = s.detach() + (alpha * (s.float() - s.detach().float())).to(s.dtype)
             if sc_on and n + j + 1 == R:  # L257: training - merge the kept outputs into the input of the final pass
                 s = _merge(s)
             dsig = self._depth(n + j + 1)  # L96: the depth signal is an explicit argument (checkpoint recomputes)
@@ -2030,8 +2180,9 @@ class DotRecurrent(EmbeddingAnchor):
             if self._tap_at and ckpt:
                 raise ValueError('shortcut taps inside checkpointed passes are not supported')
             s = rotate(s)
+            s = flt_pre(s, n + j + 1)
             x_in = s
-            a_use = clpc_a(s, n + j + 1)
+            a_use = ia_anchor(s, n + j + 1, clpc_a(s, n + j + 1))
             s = (checkpoint(self._recur, s, e, pos, segments, a_use, *dsig, use_reentrant=False, **lk(n + j + 1)) if ckpt
                  else self._recur(s, e, pos, segments, a_use, *dsig, **lk(n + j + 1), **({'fb': fb} if fbk else {})))
             if scm is not None:
@@ -3224,6 +3375,23 @@ class DotPair(DotRecurrent):
             self.clpc_B = nn.Parameter(torch.randn(rk, self.c.d) * rk ** -0.5)
             self.clpc_g = nn.Parameter(torch.zeros(self.c.d))
         self._clpc_aux = None
+        # G8 / FLT, Fourier-Laplace Tape (Gemini, 25 Dec): each channel k has a shadow oscillator (p_k, q_k) with a fixed
+        # frequency omega_k (geometric, pi / 32 .. pi / 2) and memory radius r_k = exp(-omega_k / pi), fed by the state's
+        # change, H <- r e^{i omega} (H + sin(omega) (s_{t-1} - e)), H = p + i q; the pass reads s + g * q (g = tanh(theta),
+        # zero-init): a relative kernel over depth, sum_t' r^(t-t') sin((t-t') omega) sin(omega) (s_t' - e)
+        self.flt_theta = None
+        if f.get('flt') is not None:
+            nd = self.c.d
+            om = (math.pi / 32) * (16.0 ** (torch.arange(nd, dtype=torch.float32) / (nd - 1)))  # pi/32 .. pi/2
+            self.register_buffer('flt_omega', om, persistent=False)
+            self.flt_theta = nn.Parameter(torch.zeros(nd))
+        # G4 / IA-DOT (Gemini, 25 Dec): a Bregman / dual-ascent anchor - from pass 2 the loop anchor is a0 + g * p with
+        # p <- (1 - kappa eta_R) p + eta_R (s_hat - u_hat), s_hat / u_hat the RMS-normalised state entering the pass and
+        # core input of the previous pass, kappa = sigmoid(zeta) (zeta 0 -> 0.5), g zero-init, eta_R = min(1, 8 / R)
+        self.ia_zeta = self.ia_g = None
+        if f.get('iadot') is not None:
+            self.ia_zeta = nn.Parameter(torch.zeros(self.c.d))
+            self.ia_g = nn.Parameter(torch.zeros(self.c.d))
         self.loop_rot_w = None
         if f.get('loop_rot') is not None:
             lr_cfg = dict(init='zero', base=10000.)
