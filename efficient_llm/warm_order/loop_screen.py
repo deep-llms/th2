@@ -3206,6 +3206,12 @@ SPECS[f'{_P50}tr_m4b2_flt_ftC_eqtx_2x'] = dict(SPECS[_FLTX], steps=3072, ft=dict
 CAP2_STEPS = 195904  # 18,168 s / 0.0927 s: step time 0.0447 + 0.0291 x grad passes + 0.0094 x no-grad passes, fitted on E3 / M3 / M9 (DOT goc within 1.7%)
 SPECS[f'{_P50}tr_cap2_eqtx_2x'] = dict(SPECS[_E3X], steps=CAP2_STEPS, dotrec=dict(
     SPECS[_E3X]['dotrec'], depth_mix=((.35, 1), (.65, 2))))
+# R10 candidates on the Cap2 base (equal steps with it; zero parameters): D2 / CAC-DOT (tau ~ U[0.35, 1] on pass 2 in
+# training, max(0.35, sqrt(2 / R)) past R = 2 at test) and D1 / APR-DOT (a quarter-width anchor-free register)
+SPECS[f'{_P50}tr_cap2_cac_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], cac=dict(tmin=.35, rmax=2)))
+SPECS[f'{_P50}tr_cap2_apr_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], apr=dict(frac=.25, alpha=.5)))
 SPECS[f'{_P50}tr_m4b2_snbp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=138368, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], snbp=dict()))
 # G3 / CLPC-Tin (Gemini, 25 Dec; latent predictive coding, rank 64, eta_R = min(1, 8 / R)) on E3 exact, with the council's
