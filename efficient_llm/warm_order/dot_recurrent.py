@@ -1722,6 +1722,8 @@ class DotRecurrent(EmbeddingAnchor):
             n, k = self.eval_mode.get('steps', self.mean_recurrence), 0
         if self.f.get('apr') is not None:
             self._apr_u, self._apr_t = None, 0  # D1: the register's previous T_in output (normalised); the pass index
+        if self.eval_mode and not (self.training and torch.is_grad_enabled()):
+            self._check_eval_keys()
         cac = self.f.get('cac')
         if cac is not None:
             # D2 / CAC-DOT (council R09, Gemini): the loop anchor of passes >= 2 is scaled by tau, T_in = norm(s + tau W n(e)).
@@ -1866,6 +1868,7 @@ class DotRecurrent(EmbeddingAnchor):
             cev.clear()
             cev['R'] = int(n + k)
             if not (self.training and torch.is_grad_enabled()):
+                cev['R'] = int(self.eval_mode.get('cqp_budget', n + k))  # RV01 F2: L_{8 | mu_32} control
                 cev.update(off=bool(self.eval_mode.get('cqp_off')), freeze=self.eval_mode.get('cqp_freeze'),
                            mu=self.eval_mode.get('cqp_mu'), dir=bool(self.eval_mode.get('cqp_dir')),
                            scale=bool(self.eval_mode.get('cqp_scale')))
@@ -1873,7 +1876,8 @@ class DotRecurrent(EmbeddingAnchor):
         if hev is not None and self.f.get('helix') is not None:  # G2: evaluation overrides, cleared in training
             hev.clear()
             if not (self.training and torch.is_grad_enabled()):
-                hev.update(R=int(n + k), mode=self.eval_mode.get('helix_mode'), freeze=self.eval_mode.get('helix_freeze'),
+                hev.update(R=int(self.eval_mode.get('helix_budget', n + k)),  # RV01 F2: helix_budget (L_{8 | A_32})
+                           mode=self.eval_mode.get('helix_mode'), freeze=self.eval_mode.get('helix_freeze'),
                            off=bool(self.eval_mode.get('helix_off')))
         rot_w = getattr(self, 'loop_rot_w', None)
         rot_ang = None
@@ -2129,7 +2133,8 @@ class DotRecurrent(EmbeddingAnchor):
                     or traj is not None or ex is not None or fuse or pk or self.f.get('scm') is not None or self.sand is not None
                     or self.t_mid is not None or (self.f.get('full_backprop') and self.training)):
                 raise ValueError('lateral: plain loop only')
-            self._lat_st = dict(t=0, dbar=[None] * (2 + len(self.core_extra)), eta=min(1.0, 8.0 / float(n + k)),
+            self._lat_st = dict(t=0, dbar=[None] * (2 + len(self.core_extra)),
+                                eta=min(1.0, 8.0 / float(ev_f.get('lat_budget', n + k))),  # RV01 F2: lat_budget
                                 off=bool(ev_f.get('lat_off')), freeze=ev_f.get('lat_freeze'))
         rer = self.f.get('rer') if getattr(self, 'rer_Wq', None) is not None else None
         rer_st = {'r': None, 'm': None, 'q1': None, 'r1': None}
@@ -2176,7 +2181,7 @@ class DotRecurrent(EmbeddingAnchor):
 
         ia_st = {'p': None, 's_in': None, 'a': None}
         if iad is not None:
-            eta_ia = 1.0 if ev_f.get('ia_eta1') else min(1.0, float(iad.get('eta_ref', 8)) / float(n + k))
+            eta_ia = 1.0 if ev_f.get('ia_eta1') else min(1.0, float(iad.get('eta_ref', 8)) / float(ev_f.get('ia_budget', n + k)))
             kap = torch.sigmoid(self.ia_zeta.float())
 
         def ia_anchor(s_in, t_pass, a_t):  # the anchor tuple for pass t_pass under IA-DOT
@@ -2350,6 +2355,24 @@ class DotRecurrent(EmbeddingAnchor):
             return self._out(s, e, pos, segments, a)
         finally:
             self._traj_states = None
+
+    _EVAL_OWNERS = (('rot_', lambda m: getattr(m, 'loop_rot_w', None) is not None),
+                    ('flt_', lambda m: getattr(m, 'flt_theta', None) is not None),
+                    ('helix_', lambda m: m.f.get('helix') is not None),
+                    ('cqp_', lambda m: m.f.get('cqp') is not None),
+                    ('ia_', lambda m: getattr(m, 'ia_g', None) is not None),
+                    ('lat_', lambda m: getattr(m, 'lat_g', None) is not None),
+                    ('rer_', lambda m: getattr(m, 'rer_Wq', None) is not None),
+                    ('clpc_', lambda m: m.f.get('clpc') is not None),
+                    ('cac_', lambda m: m.f.get('cac') is not None),
+                    ('apr_', lambda m: m.f.get('apr') is not None))
+
+    def _check_eval_keys(self):
+        """RV01 F2 (Gemini review, 26 Dec): an evaluation override of a mechanism the model does not have (e.g. 'pi8' =
+        rot_scale on an FLT or Helix fit) used to run the plain model silently under the override's file tag."""
+        bad = [k for k in self.eval_mode for pre, has in self._EVAL_OWNERS if k.startswith(pre) and not has(self)]
+        if bad:
+            raise ValueError(f'eval_mode keys for a mechanism this model does not have: {bad}')
 
     def _apr_split(self, d):
         q = int(round(d * float(self.f['apr'].get('frac', .25))))

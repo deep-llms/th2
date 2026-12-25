@@ -3199,6 +3199,13 @@ SPECS[f'{_P50}tr_m4b2_flt_ftC_eqtx_2x'] = dict(SPECS[_FLTX], steps=3072, ft=dict
     _FT, from_arm=_FLTX, from_batches=('dot_wbpa_slate7_20261225',)),
     dotrec=dict(SPECS[_FLTX]['dotrec'], depth_mix=_FT_MIX,
                 flt=dict(SPECS[_FLTX]['dotrec']['flt'], dynamic=('yarnamp', 8, .25, 1.))))  # C: + dynamic yarnamp
+# R09 (council, 26 Dec; Gemini's tier B, Codex's settings): DOT-Cap2 - the E3 recipe trained ONLY at R 1 / 2 (35 / 65 %),
+# backprop 2 (every pass with gradient), never deeper; depth_mix replaces E3's sampler; mean_recurrence stays 4 (scaled
+# init). Tested at R 1..32: extrapolation past the training cap on DCLM. Steps set for E3's 18,168 s from the step-time
+# model of the B200 runs (below); at most the 214,976-step data cap
+CAP2_STEPS = 195904  # 18,168 s / 0.0927 s: step time 0.0447 + 0.0291 x grad passes + 0.0094 x no-grad passes, fitted on E3 / M3 / M9 (DOT goc within 1.7%)
+SPECS[f'{_P50}tr_cap2_eqtx_2x'] = dict(SPECS[_E3X], steps=CAP2_STEPS, dotrec=dict(
+    SPECS[_E3X]['dotrec'], depth_mix=((.35, 1), (.65, 2))))
 SPECS[f'{_P50}tr_m4b2_snbp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=138368, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], snbp=dict()))
 # G3 / CLPC-Tin (Gemini, 25 Dec; latent predictive coding, rank 64, eta_R = min(1, 8 / R)) on E3 exact, with the council's
