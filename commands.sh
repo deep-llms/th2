@@ -1,6 +1,5 @@
-#1 +20+a
-#th2-wbpa-dot-light-probe-20261225-p01
+#1 +30+a
+#th2-wbpa-dot-light-probe-20261225-p02
 date -u
-hostname
-ls ~ | head -n 5
-tmux ls 2>&1 | tail -n 3
+uptime
+df -h /mnt/local 2>&1 | tail -n 1
