@@ -1,45 +1,65 @@
-#1 +60+a
-#th2-wbpa-dot-d2cond-20261226-a01
+#1 +240+a
+#th2-wbpa-dot-r7a-compact-20261226-p1
 set -uo pipefail
-export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
-printf 'Council R10 rule (agreed): when the chain24 v2 cap-8 base ends, if NEITHER v2 base learns the task (k 1-4 mean >= 90%% at R = its cap), SUBMIT D2 (CAC anchor cooling) on the DOT-Cap2 base, DCLM s4, 195,904 steps; if one learns, submit nothing (D2 must then pass the chain gate first). Runs in a tmux waiter; stops nothing\n'
+printf 'CPU-ONLY RESULTS PACK + READ: finished R7 fits (summaries, downstream) with their control probes, the chain24 v2 summaries, the D2 waiter decision and the pool status; never signals a process\n'
 date -u
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
 O=/mnt/local/_outputs/deep-llms_th2
 pooldir=$O/dot_pool_20261223
 pool=$pooldir/state
-P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
-c2=$O/dot_chainv2_20261226
-out=$O/dot_wbpa_cap2cac_20261226
-src=$out/src
-w=$O/dot_d2cond_20261226
-if [ -e "$w" ]; then echo D2COND_ALREADY_STARTED; cat $w/log.txt 2>/dev/null | tail -n 8; exit 0; fi
-mkdir -p "$w" "$src/docs/results/local_rows_20261126"
-cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
-cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
-(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
-grep -q "tr_cap2_cac_eqtx_2x" "$src/efficient_llm/warm_order/loop_screen.py" || { echo SPEC_MISSING; exit 0; }
-cat > "$w/job.sh" <<JOB
-n=0; until test -f $c2/cap8/chain24_dot/s4/summary.json; do n=\$((n+1)); [ \$n -gt 80 ] && { echo CAP8_WAIT_TIMEOUT; exit 0; }; sleep 30; done
-verdict=\$("$PY" -c "
-import json
-def learns(f, cap):
-    try: s = json.load(open(f))
-    except Exception: return None
-    r = s['results']['measurement'][str(cap)]
-    return sum(r[str(k)] for k in (1, 2, 3, 4)) / 4
-a = learns('$c2/cap4/chain24_dot/s4/summary.json', 4); b = learns('$c2/cap8/chain24_dot/s4/summary.json', 8)
-print('cap4 k1-4 at R4', a, 'cap8 k1-4 at R8', b)
-print('LEARNS' if any(v is not None and v >= .9 for v in (a, b)) else 'NEITHER_LEARNS')
-")
-echo "\$verdict"
-if echo "\$verdict" | grep -q NEITHER_LEARNS; then
-  (cd "$src" && "$PY" -u scripts/node_gpu_pool.py submit --pool "$pool" --base "$out/run" --log "$out/supervisor.log" --rows "$data/norm/local_rows_e2x" --requests "$data/downstream/requests.json" --downstream-r1 --downstream-depths 1 2 4 8 16 32 --downstream-meta "$src/resources/downstream_math_20261216/downstream_3task_meta.npz" --env DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 --jobs "4:${P}tr_cap2_cac_eqtx_2x") || echo SUBMIT_FAILED
-else
-  echo "D2_NOT_SUBMITTED (a v2 base learns: D2 must pass the chain gate first)"
-fi
-date -u
-JOB
-tmux new-session -d -s dot_d2cond "bash $w/job.sh > $w/log.txt 2>&1"
-sleep 5; tmux ls 2>/dev/null | grep dot_d2cond
+cd "$O"
+CUDA_VISIBLE_DEVICES= nice -n 10 "$PY" -I - <<'PYEOF'
+import hashlib, json, shutil, sys, tarfile
+from pathlib import Path
+O = Path('/mnt/local/_outputs/deep-llms_th2')
+src = O/'dot_wbpa_scm_20261225'/'src'
+sys.path.insert(0, str(src))
+P = 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_'
+tgz = O/'dot_r7probe_20261226'/'r7a_compact_p1.tar.gz'
+if tgz.exists():
+    print('EXPORT_EXISTS', tgz, tgz.stat().st_size, hashlib.sha256(tgz.read_bytes()).hexdigest()); sys.exit(0)
+import numpy as np
+from scripts.node_depth_items import compact
+meta = src/'resources'/'downstream_math_20261216'/'downstream_3task_meta.npz'
+stage = O/'dot_r7probe_20261226'/'r7a_compact_p1'
+stage.mkdir()
+n, skipped = 0, []
+for batch in ('dot_wbpa_slate7_20261225', 'dot_wbpa_fixhxcqp_20261225'):
+    for run in sorted((O/batch/'run').glob('s*/*')):
+        if run.name.startswith('qualification-') or not run.is_dir():
+            continue
+        s, a = run.parent.name, run.name.replace(P, '')
+        if not (run/'summary.json').exists():
+            skipped.append(f'{batch}/{s}/{a}')
+            continue
+        dst = stage/s/a
+        if dst.exists():
+            dst = stage/s/(a + '__' + batch)
+        dst.mkdir(parents=True)
+        for f in sorted(run.iterdir()):
+            if f.name in ('summary.json', 'calibration.jsonl') or (f.name.startswith('downstream_items_r') and f.suffix == '.npz') \
+                    or (f.name.startswith('downstream_summary') and f.suffix == '.json'):
+                shutil.copy2(f, dst/f.name)
+        try:
+            arrays, summ = compact(json.loads((run/'downstream_scores.json').read_text()), meta)
+            np.savez_compressed(dst/'downstream_items_native.npz', **{k: v for k, v in arrays.items() if not k.endswith('_ll')})
+        except Exception as ex:
+            print('R1_COMPACT_FAILED', s, a, repr(ex)[:200])
+        n += 1
+print('NOT_YET', skipped)
+for pb in ('dot_r7probe_20261226', 'dot_chainv2_20261226'):
+    for f in sorted((O/pb).glob('tr_*/depthx_nll.json')) + sorted((O/pb).glob('log_*.txt')) + sorted((O/pb).glob('cap*/*/s4/summary.json')):
+        dst = stage/'probes'/pb/f.relative_to(O/pb)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, dst)
+        print('PROBE_FILE', pb, f.relative_to(O/pb))
+with tarfile.open(tgz, 'w:gz') as t:
+    t.add(stage, arcname='r7a_compact_p1')
+print('EXPORT', n, 'runs', tgz, tgz.stat().st_size, hashlib.sha256(tgz.read_bytes()).hexdigest())
+PYEOF
+sleep 30
+"$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" > /tmp/dot_status_r7a.txt 2>&1; sed -n "/\"queue\"/,/\"notes\"/p" /tmp/dot_status_r7a.txt | cut -c1-200
+tail -n 6 "$pooldir/daemon.log" | cut -c1-250
+nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
+echo '=== D2 waiter'; cat $O/dot_d2cond_20261226/log.txt 2>/dev/null | tail -n 6
+echo '=== r7 probes'; tail -n 12 $O/dot_r7probe_20261226/log_job.txt 2>/dev/null
