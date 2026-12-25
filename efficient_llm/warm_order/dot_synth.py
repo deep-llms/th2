@@ -178,3 +178,39 @@ def chain24q_batch(n, ks, rng, queries=8):
             out[r, base + 2 * j:base + 2 * j + 2] = (labels[c, C24_LEN - 1 - k], labels[c, -1])
             k_all[r, j] = k
     return out, k_all
+
+
+def chainL_spec(chain_len, queries=1):
+    nodes = C24_CHAINS * int(chain_len)
+    return dict(length=2 * nodes + 1 + 2 * int(queries), prefix=2 * nodes + 1 + (1 if int(queries) == 1 else 0))
+
+
+def chainL_batch(n, ks, rng, chain_len, queries=1):
+    """chain24 / chain24q generalised to any chain length (council R09 milestone: chain8 = 4 x 8 nodes, labels 16..47).
+    queries = 1: one query per row (measurement rows); queries > 1: min(queries, 4 len(ks)) distinct (chain, k) pairs."""
+    L = int(chain_len)
+    nodes = C24_CHAINS * L
+    levels = sorted({int(k) for k in ks})
+    if max(levels) > L - 1:
+        raise ValueError('k must be below the chain length')
+    q = 1 if int(queries) == 1 else min(int(queries), C24_CHAINS * len(levels))
+    out = np.zeros((n, 2 * nodes + 1 + 2 * q), dtype=np.int64)
+    k_all = np.zeros((n, q), dtype=np.int64)
+    base = 2 * nodes + 1
+    combos = [(c, k) for c in range(C24_CHAINS) for k in levels]
+    for r in range(n):
+        labels = (C24_NODE0 + rng.permutation(nodes)).reshape(C24_CHAINS, L)
+        succ = np.full(nodes + C24_NODE0, -1, dtype=np.int64)
+        succ[labels[:, :-1].reshape(-1)] = labels[:, 1:].reshape(-1)
+        succ[labels[:, -1]] = END
+        keys = C24_NODE0 + rng.permutation(nodes)
+        out[r, :2 * nodes] = np.stack([keys, succ[keys]], 1).reshape(-1)
+        out[r, 2 * nodes] = SEP
+        if q == 1:
+            picks = [(int(rng.integers(C24_CHAINS)), int(rng.choice(levels)))]
+        else:
+            picks = [combos[int(i)] for i in rng.choice(len(combos), size=q, replace=False)]
+        for j, (c, k) in enumerate(picks):
+            out[r, base + 2 * j:base + 2 * j + 2] = (labels[c, L - 1 - k], labels[c, -1])
+            k_all[r, j] = k
+    return out, k_all

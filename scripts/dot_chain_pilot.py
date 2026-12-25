@@ -23,7 +23,7 @@ import torch
 from torch.nn import functional as F
 
 from efficient_llm.warm_order.adaptation_runtime import measurement_runtime, training_runtime
-from efficient_llm.warm_order.dot_synth import C24_NODES, END, VOCAB, chain24_batch, chain24_spec, chain24q_batch, chain24q_spec
+from efficient_llm.warm_order.dot_synth import C24_CHAINS, C24_NODES, END, VOCAB, chainL_batch, chainL_spec
 from efficient_llm.warm_order.embedding_anchor_runtime import anchor_runtime
 from efficient_llm.warm_order.loop_screen import SPECS, lr_at, make_model, native_path
 from efficient_llm.warm_order.model import Config
@@ -56,15 +56,24 @@ SPECS['chain24_apr'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot
 
 
 QUERIES = 1  # v2 (council R09, 06): --queries 8 --batch 512 - every answer scored in training, only the first at test
+CHAIN_LEN = 24  # R09 milestone: --chain-len 8 (4 x 8 nodes, test k 1..7)
+
+
+def nodes():
+    return C24_CHAINS * CHAIN_LEN
 
 
 def config():
-    return Config(**MODEL, **(chain24_spec() if QUERIES == 1 else chain24q_spec(QUERIES)))
+    return Config(**MODEL, **chainL_spec(CHAIN_LEN, QUERIES))
 
 
 def make_batch(n, ks, rng):
     """Training rows: v1 one query per row; v2 min(QUERIES, 4 len(ks)) distinct (chain, k) queries per row."""
-    return chain24_batch(n, ks, rng)[0] if QUERIES == 1 else chain24q_batch(n, ks, rng, QUERIES)[0]
+    return chainL_batch(n, ks, rng, CHAIN_LEN, QUERIES)[0]
+
+
+def test_k():
+    return tuple(k for k in TEST_K if k < CHAIN_LEN) if CHAIN_LEN != 8 else (1, 2, 3, 4, 5, 6, 7)
 
 
 def levels_at(step, steps):
@@ -76,7 +85,7 @@ def eval_sets(rows=EVAL_ROWS):
     out = {}
     for name, seed in SETS.items():
         rng = np.random.default_rng(seed)
-        out[name] = {k: chain24_batch(rows, (k,), rng)[0] for k in TEST_K}  # one query per row (v1 and v2 alike)
+        out[name] = {k: chainL_batch(rows, (k,), rng, CHAIN_LEN, 1)[0] for k in test_k()}  # one query per row (v1, v2)
     return out
 
 
@@ -98,12 +107,12 @@ def measure(model, arm, sets, depths, device, bits=None):
                         for i in range(0, len(tokens), 512):
                             x = torch.as_tensor(tokens[i:i + 512], device=device)
                             # the FIRST query's answer: position prefix + 1, predicted from prefix (its start node)
-                            p0 = 2 * C24_NODES + 1  # the first start node (v1 and v2); its answer follows
+                            p0 = 2 * nodes() + 1  # the first start node (v1 and v2); its answer follows
                             h = model.readout_hidden(model.hidden(x, native_path(arm)))[:, p0]
                             pred = F.linear(h, model.embed.weight).float().argmax(-1)
                             hit.append((pred == x[:, p0 + 1]).float())
                             # is the prediction one of the row's four chain ends (uniform guessing: 4 / 96)?
-                            keys, succ = x[:, 0:2 * C24_NODES:2], x[:, 1:2 * C24_NODES:2]
+                            keys, succ = x[:, 0:2 * nodes():2], x[:, 1:2 * nodes():2]
                             end.append(((keys == pred[:, None]) & (succ == END)).any(1).float())
                         row[str(k)] = float(torch.cat(hit).mean())
                         in4[str(k)] = float(torch.cat(end).mean())
@@ -181,7 +190,7 @@ def train(arm, seed, out, device='cuda', steps=STEPS, eval_rows=EVAL_ROWS, depth
             model.eval_mode.pop('cac_tau', None)
     torch.save(dict(model=model.state_dict(), arm=arm, seed=seed), out/'terminal.pt')
     np.savez_compressed(out/'bits.npz', **bits)
-    summary = dict(arm=arm, seed=seed, params=params, steps=steps, batch=batch, queries=QUERIES, peak_lr=peak, optim=optim, r_train=list(r_train),
+    summary = dict(arm=arm, seed=seed, params=params, steps=steps, batch=batch, queries=QUERIES, chain_len=CHAIN_LEN, peak_lr=peak, optim=optim, r_train=list(r_train),
                    backprop=2, train_k=TRAIN_K, train_seconds=train_seconds, results=results, controls=controls, log=log)
     (out/'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     return summary
@@ -200,9 +209,10 @@ def main():
     p.add_argument('--queries', type=int, default=1)
     p.add_argument('--batch', type=int, default=BATCH)
     p.add_argument('--optim', default='adamw', choices=('adamw', 'muon'))
+    p.add_argument('--chain-len', type=int, default=24)
     a = p.parse_args()
-    global QUERIES
-    QUERIES = a.queries
+    global QUERIES, CHAIN_LEN
+    QUERIES, CHAIN_LEN = a.queries, a.chain_len
     s = train(a.arm, a.seed, Path(a.out), a.device, a.steps, a.eval_rows, tuple(a.depths), tuple(a.r_train), a.batch, a.optim)
     for R in a.depths:
         print('R%-3d' % R, ' '.join('k%s %.3f' % (k, v) for k, v in s['results']['measurement'][str(R)].items()), flush=True)
