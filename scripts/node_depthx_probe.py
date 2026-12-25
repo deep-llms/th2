@@ -12,6 +12,14 @@ Configurations (comma-free strings):
                        calibration rows (slow half interpolated)
   dyi<g>               the same with the channel index as the rank (k / d)
   rdc<a>               plain fits: Gemini's re-centred anchor, alpha a, every 6 passes
+  at<c> / atl<c>       plain fits: YaRN-style attention temperature - when R > 6 the core attention logits are scaled by
+                       1 + c ln(R / 6) in every pass (at) or only in the passes after 6 (atl)
+  cef<eta> / cefre<eta> / cefperm<eta>   plain fits: Codex's causal error feedback - after pass 8 (cef: once; cefre:
+                       also after 16 and 24) the loop anchor becomes a0 - eta * scale * sum_{j<i} K_ij g_j, g_j the gradient
+                       of position j's next-token loss w.r.t. its own anchor through one core pass + readout (attention
+                       keys / values detached, so g_j carries only position j's label), K the causal softmax of the cosine
+                       of the pass-8 states (tau 0.1); scale makes |d| = |a0| (eta is a step relative to the anchor);
+                       cefperm: the kernel of another row (the same causal structure, unrelated content)
 Rows: the calibration rows choose (ranks; the probe prints both sets), the measurement rows report.
   python scripts/node_depthx_probe.py --rows ROWS --run RUN_DIR --arm ARM --seed S --configs base dy0.5 rdc0.1 \
       --steps 4 8 16 32 --sets calibration measurement --device cuda --output OUT_DIR
@@ -52,7 +60,112 @@ def parse_cfg(s, rank):
     m = re.fullmatch(r'rdc([0-9.]+)', s)
     if m:
         return dict(rdc=(float(m.group(1)), 6))
+    m = re.fullmatch(r'(atl|at)(-?[0-9.]+)', s)
+    if m:
+        return dict(_wrap=(m.group(1), float(m.group(2))))
+    m = re.fullmatch(r'(cefre|cefperm|cef)(-?[0-9.]+)', s)
+    if m:
+        return dict(_wrap=(m.group(1), float(m.group(2))))
     raise ValueError(s)
+
+
+def install_wrapper(model):
+    """Wrap model._recur (an instance attribute shadows the method) for the attention-temperature and CEF probes."""
+    import math
+    import types
+    import torch
+    from torch.nn import functional as F
+    from efficient_llm.dot_pool.model import Attention, attend
+    orig = model._recur
+    core = [model.blocks[1], model.blocks[2], *model.core_extra]
+    qw = [b.self_attn.q_norm.weight for b in core]
+    qw0 = [w.detach().clone() for w in qw]
+    attns = [m for m in model.modules() if isinstance(m, Attention)]
+    st = dict(t=0, cfg=None, R=None, x=None, a0=None, a_corr=None, s8=None)
+
+    def kvd_forward(self, x, pos, segments):  # keys / values from a detached input: no cross-position gradient
+        b, t, _ = x.shape
+        c = self.c
+        xd = x.detach()
+        q = self.q_norm(self.q_proj(x).view(b, t, c.heads, c.head_dim))
+        k = self.k_norm(self.k_proj(xd).view(b, t, c.kv_heads, c.head_dim))
+        v = self.v_proj(xd).view(b, t, c.kv_heads, c.head_dim)
+        angles = pos.float()[..., None] * self.inv
+        angles = torch.cat([angles, angles], -1)[:, :, None, :]
+        cos, sin = angles.cos().to(q.dtype), angles.sin().to(q.dtype)
+
+        def rotary(z):
+            return z * cos + torch.cat([-z[..., c.head_dim // 2:], z[..., :c.head_dim // 2]], -1) * sin
+        return self.o_proj(attend(rotary(q), rotary(k), v, segments, c.backend))
+
+    def cef_grad(s_in, e, pos, segments, a, args, kw):
+        with torch.enable_grad():
+            a0r = a[0].detach().clone().requires_grad_(True)
+            aa = (a0r, *[None if t_ is None else t_.detach() for t_ in a[1:]])
+            for m_ in attns:
+                m_.forward = types.MethodType(kvd_forward, m_)
+            try:
+                y = orig(s_in.detach(), e.detach(), pos, segments, aa, *args, **kw)
+                h = model._out(y, e.detach(), pos, segments, aa)
+            finally:
+                for m_ in attns:
+                    del m_.forward
+            logits = F.linear(model.readout_hidden(h)[:, :-1], model.embed.weight)
+            loss = F.cross_entropy(logits.float().flatten(0, 1), st['x'][:, 1:].flatten(), reduction='sum')
+            g, = torch.autograd.grad(loss, a0r)
+        return g.float()
+
+    def kernel(s8, perm):
+        z = s8.float()
+        if perm:
+            z = torch.roll(z, 1, 0)  # another row's states: unrelated content, the same causal structure
+        z = z / z.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        sc = torch.einsum('bid,bjd->bij', z, z) / 0.1
+        T = sc.shape[-1]
+        mask = torch.ones(T, T, dtype=torch.bool, device=sc.device).tril(-1)  # strictly j < i
+        sc = sc.masked_fill(~mask, float('-inf'))
+        K = torch.softmax(sc, -1)
+        return torch.nan_to_num(K, nan=0.)  # row 0 has no valid j
+
+    def wrapped(s, e, pos, segments, a=None, *args, **kw):
+        st['t'] += 1
+        t, cfg = st['t'], st['cfg']
+        if cfg is None:
+            return orig(s, e, pos, segments, a, *args, **kw)
+        kind, val = cfg
+        if kind in ('at', 'atl'):
+            R = st['R']
+            on = R > 6 and (kind == 'at' or t > 6)
+            if not on:
+                return orig(s, e, pos, segments, a, *args, **kw)
+            fac = 1 + val * math.log(R / 6)
+            with torch.no_grad():
+                for w, w0 in zip(qw, qw0):
+                    w.copy_(w0 * fac)
+            try:
+                return orig(s, e, pos, segments, a, *args, **kw)
+            finally:
+                with torch.no_grad():
+                    for w, w0 in zip(qw, qw0):
+                        w.copy_(w0)
+        if t == 1:
+            st['a0'] = a[0]
+        if st['a_corr'] is not None:
+            a = (st['a_corr'], *a[1:])
+        y = orig(s, e, pos, segments, a, *args, **kw)
+        points = (8, 16, 24) if kind == 'cefre' else (8,)
+        if t in points and t < st['R']:
+            if t == 8:
+                st['s8'] = y.detach()
+            g = cef_grad(s, e, pos, segments, a, args, kw)
+            d = torch.einsum('bij,bjd->bid', kernel(st['s8'], kind == 'cefperm'), g)
+            a0 = st['a0'].float()
+            scale = a0.pow(2).mean().sqrt() / d.pow(2).mean().sqrt().clamp_min(1e-12)
+            st['a_corr'] = (a0 - val * scale * d).to(st['a0'].dtype)
+        return y
+
+    model._recur = wrapped
+    return st
 
 
 def main():
@@ -104,12 +217,20 @@ def main():
         print('ANGLES', json.dumps(meta['angles']), flush=True)
         np.save(out / 'theta.npy', th.numpy())
 
+    wst = install_wrapper(model) if any(re.match(r'(at|cef)', c) for c in a.configs) else None
+
     def run(ev, sel, keep_states=False):
+        ev = dict(ev)
+        wcfg = ev.pop('_wrap', None)
         model.eval_mode = ev
         chunks, recs = [], []
-        with torch.inference_mode(), measurement_runtime(a.device), anchor_runtime(a.device):
-            for start in range(0, len(sel), a.batch):
-                tokens = rows.batch(sel[start:start + a.batch], a.device)
+        bs = a.batch if wcfg is None or not wcfg[0].startswith('cef') else max(2, a.batch // 2)
+        ctx = torch.inference_mode() if wcfg is None or not wcfg[0].startswith('cef') else torch.no_grad()
+        with ctx, measurement_runtime(a.device), anchor_runtime(a.device):
+            for start in range(0, len(sel), bs):
+                tokens = rows.batch(sel[start:start + bs], a.device)
+                if wst is not None:
+                    wst.update(t=0, cfg=wcfg, R=ev.get('steps'), x=tokens, a0=None, a_corr=None, s8=None)
                 chunks.append(model.token_losses(tokens, path).float().cpu().numpy())
                 if keep_states:
                     recs.append(model._state_rec)
