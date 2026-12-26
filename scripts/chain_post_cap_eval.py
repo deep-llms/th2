@@ -10,6 +10,8 @@ changes only passes t > m = the training cap (or t >= 2 where stated) at test ti
   sdc<d0>      Gemini E1: for t >= 2, s_t = (1 - w) s_{t-1} + w s~_t, w = delta^2 / (delta^2 + d0^2),
                delta = |s~_t - s_{t-1}| / |s_{t-1}| per token
   sdcm<d0>     the same gate only for t > m (in-cap passes unchanged)
+  hfz<thr>     prior control (2510.14961): one-way hard freeze per token once the relative change < thr (from pass 2)
+  hgate<d0>    hard reversible gate: take the new state only where the relative change > d0
   rmc          Gemini E2 (eval-only version on a plain checkpoint): for t > m, s_t = (1 - b) s_{t-1} + b s~_t,
                b = max(0.2, (m / t)^(2/3))
   rmcrev       Codex's control: the same b values over passes m+1..R in reverse order (same sum and sum of squares)
@@ -31,7 +33,7 @@ def install(model, st):
     orig_hidden = model.hidden
 
     def hidden(x, path=None, **kw):
-        st['t'], st['vm'] = 0, {}
+        st['t'], st['vm'], st['frozen'] = 0, {}, None
         return orig_hidden(x, path, **kw)
 
     def recur(s, e, pos, segments, a=None, **kw):
@@ -43,6 +45,19 @@ def install(model, st):
             delta = (out.float() - s.float()).norm(dim=-1, keepdim=True) / (s.float().norm(dim=-1, keepdim=True) + 1e-6)
             w = delta.square() / (delta.square() + d0 * d0)
             out = ((1 - w) * s.float() + w * out.float()).to(out.dtype)
+        elif cfg.startswith('hfz') and t >= 2:
+            # prior control (Geiping, Yang & Su 2510.14961): a token freezes for good once its relative change falls below
+            # the threshold (one-way, hard; the same signal as sdc)
+            thr = float(cfg[3:])
+            delta = (out.float() - s.float()).norm(dim=-1) / (s.float().norm(dim=-1) + 1e-6)
+            fz = st['frozen'] if st['frozen'] is not None else torch.zeros_like(delta, dtype=torch.bool)
+            fz = fz | (delta < thr)
+            st['frozen'] = fz
+            out = torch.where(fz[..., None], s, out)
+        elif cfg.startswith('hgate') and t >= 2:  # a hard, reversible on / off gate on the same signal (no softness)
+            d0 = float(cfg[5:])
+            delta = (out.float() - s.float()).norm(dim=-1, keepdim=True) / (s.float().norm(dim=-1, keepdim=True) + 1e-6)
+            out = torch.where(delta > d0, out, s)
         elif cfg in ('rmc', 'rmcrev') and t > m:
             R = int(model.eval_mode.get('steps', t))
             tt = t if cfg == 'rmc' else m + 1 + R - t  # Codex R12 control: the same steps in reverse order over m+1..R
