@@ -1,8 +1,8 @@
 #1 +40+a
-#th2-wbpa-dot-r20b-20261226-a01
+#th2-wbpa-dot-r20b-20261226-a02
 set -uo pipefail
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1 CUBLAS_WORKSPACE_CONFIG=:4096:8 DOT_NO_CKPT_MAX=8
-printf 'Council R20 (agreed by all three; user: extra loops must raise performance on hard tasks): one shared claim queue on up to 4 free GPUs the pool does not need - carry16 base pilots (s4, s5), DAC test-time evaluation on chain12 sph1 (s4-s6), the RAS chain12 pilot (s4), then the math suite at 2 / 4 / 8 / 16 / 1 / 32 loops on six DCLM s4 checkpoints; stops nothing\n'
+printf 'Council R20 (agreed by all three; user: extra loops must raise performance on hard tasks): one shared claim queue on up to 4 free GPUs the pool does not need - first the user RAM-DOT phase 1 (evaluation only: core keys held past the cap on chain12 base / sph1 s4-s6 and DCLM r2fix / Cap2), then carry16 base pilots (s4, s5), DAC test-time evaluation on chain12 sph1 (s4-s6), the RAS chain12 pilot (s4), then the math suite at 2 / 4 / 8 / 16 / 1 / 32 loops on six DCLM s4 checkpoints; stops nothing\n'
 date -u
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
 O=/mnt/local/_outputs/deep-llms_th2
@@ -35,11 +35,21 @@ src=$pout/src
 mkdir -p "$src/docs/results/local_rows_20261126" "$pout/claim"
 cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
 cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
-grep -q chain24_ras "$src/scripts/dot_chain_pilot.py" && grep -q "dacg" "$src/scripts/chain_post_cap_eval.py" && test -f "$src/scripts/dot_carry_pilot.py" || { echo OLD_SRC; exit 0; }
+grep -q chain24_ras "$src/scripts/dot_chain_pilot.py" && grep -q "dacg" "$src/scripts/chain_post_cap_eval.py" && grep -q "kvhold" "$src/scripts/chain_post_cap_eval.py" && test -f "$src/scripts/dot_carry_pilot.py" || { echo OLD_SRC; exit 0; }
 gunzip -c "$src/resources/downstream_math_20261216/requests_math.json.gz" > "$pout/requests_math.json"
 echo "31531ca345d7e144bbab935edb79f63991b11e1438394b5ff3fc658fd741310b  $pout/requests_math.json" | sha256sum -c - || { echo MATH_REQ_SHA_FAIL; exit 0; }
 J=$pout/jobs.txt
 CH="--chain-len 12 --queries 8 --cap 4"
+data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
+# RAM-DOT phase 1 first (docs/DOT_STATIONARY_KEYS_DYNAMIC_VALUES_20261226.md; evaluation only, minutes): core keys held
+for spec in "chain24_dot $O/dot_chain12_20261226/cap4/chain24_dot/s4 base_s4" "chain24_dot $O/dot_d2s5_20261226/chain24_dot_s5 base_s5" "chain24_dot $O/dot_sph3_20261226/chain24_dot_s6 base_s6" "chain24_sph1 $O/dot_r14c_20261226/chain24_sph1_s4 sph1_s4" "chain24_sph1 $O/dot_r16c_20261226/chain24_sph1_s5 sph1_s5" "chain24_sph1 $O/dot_r16c_20261226/chain24_sph1_s6 sph1_s6"; do
+  set -- $spec
+  echo "\$PY -u -m scripts.chain_post_cap_eval --arm-name $1 --run $2 $CH --configs base vhold khold khold1 khold2 kvhold --depths 2 4 6 8 12 16 24 32 --device cuda --output $pout/ram_$3 > $pout/ram_$3.log 2>&1" >> $J
+done
+for spec in "r2fix_s4 $O/dot_wbpa_l250_20261217/run/s4/${P}r2fix_eqw2 ${P}r2fix_eqw2" "cap2_s4 $O/dot_wbpa_cap2_20261226/run/s4/${P}tr_cap2_eqtx_2x ${P}tr_cap2_eqtx_2x"; do
+  set -- $spec
+  echo "\$PY -u -m scripts.lm_post_cap_eval --rows $data/norm/local_rows_e2x --run $2 --arm $3 --seed 4 --cap 2 --configs base vhold khold khold1 kvhold --depths 1 2 3 4 6 8 16 --device cuda --output $pout/ram_lm_$1 > $pout/ram_lm_$1.log 2>&1" >> $J
+done
 echo "\$PY -u -m scripts.dot_carry_pilot --arm chain24_dot --seed 4 --r-train 2 4 --device cuda --out $pout/carry_dot_s4 > $pout/carry_dot_s4.log 2>&1" >> $J
 for sd in 4 5 6; do
   run=$O/dot_r14c_20261226/chain24_sph1_s4; [ $sd != 4 ] && run=$O/dot_r16c_20261226/chain24_sph1_s$sd

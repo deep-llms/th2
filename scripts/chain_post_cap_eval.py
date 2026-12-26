@@ -12,6 +12,7 @@ changes only passes t > m = the training cap (or t >= 2 where stated) at test ti
   sdcm<d0>     the same gate only for t > m (in-cap passes unchanged)
   proj         Codex R13: past the cap, remove from the pass input the per-token direction of a self-attention-only pass
   projlen      its control: the same displacement length, the old direction
+  khold[m]     RAM-DOT phase 1: core keys held from pass m (default the cap), values / queries evolve; kvhold[m] holds both
   hfz<thr>     prior control (2510.14961): one-way hard freeze per token once the relative change < thr (from pass 2)
   hgate<d0>    hard reversible gate: take the new state only where the relative change > d0
   rmc          Gemini E2 (eval-only version on a plain checkpoint): for t > m, s_t = (1 - b) s_{t-1} + b s~_t,
@@ -36,6 +37,7 @@ def install(model, st):
 
     def hidden(x, path=None, **kw):
         st['t'], st['vm'], st['frozen'], st['v'], st['P'], st['prev_in'] = 0, {}, None, None, None, None
+        st['km'], st['vk'] = {}, {}
         model._cac_tau_tok = None
         return orig_hidden(x, path, **kw)
 
@@ -135,6 +137,19 @@ def install(model, st):
                 st['vm'][_bi] = v.detach()
             if cfg == 'vhold' and t > m:
                 return _base.o_proj(attend(q, k, st['vm'][_bi], segments, c.backend))
+            if cfg.startswith(('khold', 'kvhold')):
+                # RAM-DOT phase 1 (docs/DOT_STATIONARY_KEYS_DYNAMIC_VALUES_20261226.md): the post-norm, post-RoPE keys of
+                # every core block are held from pass mK (khold: the training cap; khold1 / khold2: pass 1 / 2) while
+                # queries and values keep evolving; kvhold holds the values too (the KV-sharing / ROM control)
+                tail = cfg[6:] if cfg.startswith('kvhold') else cfg[5:]
+                mk = int(tail) if tail else m
+                if t == mk:
+                    st['km'][_bi] = k.detach()
+                    st['vk'][_bi] = v.detach()
+                if t > mk:
+                    k = st['km'][_bi]
+                    if cfg.startswith('kvhold'):
+                        v = st['vk'][_bi]
             out = attend(q, k, v, segments, c.backend)
             if cfg == 'vmean' and t > m:
                 if segments is not None:
