@@ -5,6 +5,7 @@ Part A (Gemini): per pass t = 1..T on measurement rows - per-token relative chan
 (p10 / p50 / p90 and the share below 0.1), rho_t = rms(s_t) / rms(a0) (the state radius against the T_in anchor), and the
 cosine of successive displacements; plus the 'nmatch' control: for t > m the state entering T_in is rescaled per token
 to its norm at the input of pass m (NLL at R = m + 1 .. T).
+Part A2 (Codex R16): L21 - pass m + 1 with the radius of s_m and the direction of s_{m-1}.
 Part B (Codex 2x2): one position i per row (fixed by the seed, independent of the loss). Before pass m + 1 the state at
 i comes from s_{m-1} (0) or s_m (1), independently of the prefix < i; one pass, then T_out / coda / head, NLL at i only.
 L_00 must equal L_m and L_11 L_{m+1} at those positions (checked). Reports L_10 - L_00 (the token's own re-entry),
@@ -64,6 +65,13 @@ def main():
             rec['norm_m'] = s.float().norm(dim=-1, keepdim=True)
         if rec.get('nmatch') and rec['t'] > m:
             s = (s.float() * rec['norm_m'] / s.float().norm(dim=-1, keepdim=True).clamp_min(1e-6)).to(s.dtype)
+        # Codex R16 (the missing cell L21): the input of pass m + 1 keeps its own radius |s_m| but takes the direction of
+        # s_{m-1} (the input of pass m), per token; with L11 = L_m, L22 = L_{m+1}, L12 = nmatch it completes radius x direction
+        if rec.get('swap') and rec['t'] == m:
+            rec['s_prev'] = s
+        if rec.get('swap') and rec['t'] == m + 1:
+            sp = rec['s_prev'].float()
+            s = (sp * s.float().norm(dim=-1, keepdim=True) / sp.norm(dim=-1, keepdim=True).clamp_min(1e-6)).to(s.dtype)
         out = orig_recur(s, e, pos, segments, a_, **kw)
         rec['states'].append((s, out))
         rec['ctx'] = (e, pos, segments, a_, kw)
@@ -73,6 +81,7 @@ def main():
     prefix = model.c.prefix
     A = {t: dict(delta=[], rho=[], cos=[]) for t in range(1, a.passes + 1)}
     nll_nm = {R: [0., 0] for R in range(1, a.passes + 1)}
+    nll_sw = {R: [0., 0] for R in range(1, a.passes + 1)}
     B = []  # per row: L00, L01, L10, L11, Lm, Lm1
     with torch.inference_mode(), measurement_runtime(a.device), anchor_runtime(a.device):
         for start in range(0, len(sel), a.batch):
@@ -100,6 +109,12 @@ def main():
                 tl = model.token_losses(x, path).float()
                 nll_nm[R][0] += float(tl.sum()); nll_nm[R][1] += tl.numel()
             rec['nmatch'] = False
+            rec['swap'] = True
+            for R in range(m + 1, a.passes + 1):
+                model.eval_mode = dict(steps=R)
+                tl = model.token_losses(x, path).float()
+                nll_sw[R][0] += float(tl.sum()); nll_sw[R][1] += tl.numel()
+            rec['swap'] = False
             # part B: the 2x2 at pass m + 1 (inputs: s_{m-1} = states[m-1], s_m = states[m])
             s_lo, s_hi = states[m - 1], states[m]
             bsz, L = x.shape
@@ -141,6 +156,8 @@ def main():
         print('PASS', t, json.dumps({k: round(x_, 4) for k, x_ in row.items()}), flush=True)
     res['nmatch_nll'] = {str(R): v[0] / max(v[1], 1) for R, v in nll_nm.items() if v[1]}
     print('NMATCH', json.dumps({k: round(v, 4) for k, v in res['nmatch_nll'].items()}), flush=True)
+    res['swap_nll'] = {str(R): v[0] / max(v[1], 1) for R, v in nll_sw.items() if v[1]}
+    print('SWAP_L21', json.dumps({k: round(v, 4) for k, v in res['swap_nll'].items()}), flush=True)
     Bm = torch.cat(B).numpy().astype(np.float64)  # columns L00 L01 L10 L11 Lm Lm1
     boot = np.random.default_rng(7)
 
@@ -151,7 +168,8 @@ def main():
         check_L00_eq_Lm=float(np.abs(Bm[:, 0] - Bm[:, 4]).max()), check_L11_eq_Lm1=float(np.abs(Bm[:, 3] - Bm[:, 5]).max()),
         L00=float(Bm[:, 0].mean()), L11=float(Bm[:, 3].mean()),
         own=ci(lambda z: (z[:, 2] - z[:, 0]).mean()), prefix=ci(lambda z: (z[:, 1] - z[:, 0]).mean()),
-        interaction=ci(lambda z: (z[:, 3] - z[:, 2] - z[:, 1] + z[:, 0]).mean()))
+        interaction=ci(lambda z: (z[:, 3] - z[:, 2] - z[:, 1] + z[:, 0]).mean()),
+        own_minus_prefix=ci(lambda z: ((z[:, 2] - z[:, 0]) - (z[:, 1] - z[:, 0])).mean()))  # Codex R16: paired difference
     print('TWO_BY_TWO', json.dumps(res['two_by_two']), flush=True)
     (out / 'reentry_diag.json').write_text(json.dumps(res, indent=1) + '\n')
     print('REENTRY_DIAG_DONE', flush=True)
