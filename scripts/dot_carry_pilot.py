@@ -67,8 +67,10 @@ def measure(model, arm, sets, depths, device):
                             pred = F.linear(h, model.embed.weight).float().argmax(-1)
                             hit.append((pred == x[:, p0 + 1]).float().cpu())
                         hq = torch.cat(hit).view(-1, 4)
+                        pb = (hq[:, 0] * hq[:, 1]).int().tolist()
                         row[str(k)] = dict(acc=float(hq.mean()), pair=float((hq[:, 0] * hq[:, 1]).mean()),
-                                           quad=float(hq.prod(1).mean()) if has_ctrl else None)
+                                           quad=float(hq.prod(1).mean()) if has_ctrl else None,
+                                           pairbits=''.join(map(str, pb)))  # per-quad pair hits (Codex R23: paired bootstrap)
                     res[name][str(R)] = row
     finally:
         model.eval_mode.pop('steps', None)
@@ -119,12 +121,96 @@ def stepread_loss(model, arm, x, kq, R):
 
 
 RMAX_EXTRA = 2  # retain / retainperm: R = max k + RMAX_EXTRA (2 -> R 6 at k <= 4; --rmax-extra 6 -> R 10)
+FULL_BP = False  # randR_fullbp (Gemini R23 job 1): the standard recipe with gradient through every pass
+DASH_NMAX = 14  # DASH-BP (Gemini R23 job 2): n ~ U{2..DASH_NMAX}
+
+
+def dash_loss(model, arm, x, rng):
+    """DASH-BP (Gemini R23, as agreed in R24): with probability 1/3, n = 2 and passes 1-4 run with contiguous gradient;
+    otherwise n ~ U{3..DASH_NMAX}: passes 1-2 with gradient, passes 3..n without gradient from s_2.detach(), passes n+1, n+2
+    with gradient from s_n.detach(). L = 0.2 L_2 + 0.8 L_{n+2}: four passes with gradient and two readouts per step.
+    model.train_steps is set to (0, n + 2) so the forward runs exactly n + 2 passes (Codex R24)."""
+    n = 2 if rng.random() < 1 / 3 else int(rng.integers(3, DASH_NMAX + 1))
+    R = n + 2
+    model.train_steps = (0, R)
+    keep, ctx = {}, {}
+    orig = model._recur
+
+    def rec(s, e, pos, segments, a=None, **kw):
+        t = rec.t = getattr(rec, 't', 0) + 1
+        ctx.update(e=e, pos=pos, segments=segments, a=a)
+        if 3 <= t <= n:
+            with torch.no_grad():
+                out = orig(s.detach(), e, pos, segments, a, **kw)
+        elif t == n + 1 and n >= 3:
+            out = orig(s.detach(), e, pos, segments, a, **kw)
+        else:
+            out = orig(s, e, pos, segments, a, **kw)
+        if t in (2, n + 2):
+            keep[t] = out
+        return out
+    model._recur = rec
+    try:
+        model.eval_mode = dict(steps=R)
+        model.hidden(x, native_path(arm))
+    finally:
+        model._recur = orig
+        model.eval_mode = {}
+    base = (4 if LINKED else 3) * 16 + 1
+    q = (x.shape[1] - base) // 2
+    pos_q = torch.arange(q, device=x.device) * 2 + base
+    target = x[:, pos_q + 1]
+
+    def ce(t):
+        h = model.readout_hidden(model._out(keep[t], ctx['e'], ctx['pos'], ctx['segments'], ctx['a']))[:, pos_q]
+        logits = F.linear(h, model.embed.weight).float()
+        return F.cross_entropy(logits.reshape(-1, logits.shape[-1]), target.reshape(-1))
+    rec.passes = rec.t
+    return .2 * ce(2) + .8 * ce(n + 2)
+
+
 MODE = 'standard'  # 'standard' | 'depthk' (a2: R = k + 1 per step) | 'stepread' (B) | 'lastread' (B's control) |
 # 'retain' (B-Retain, Gemini R22: every pass t >= k + 1 up to max k + 2) | 'retainperm' (its permuted-read control)
 
 
 POST = []
 MATCHED = True
+
+
+def install_prefix_replay(model, cfg, cap=6):
+    """Codex R23 job 1 (evaluation only): the prefix (every position up to SEP) is replayed from trained states while the
+    query positions keep evolving. pcycle: from pass cap+1, every second pass starts the prefix again from its state after
+    pass cap-2 (P4 for cap 6), so it cycles P4 -> P5 -> P6; pfix5: every pass past the cap gets the prefix state after pass
+    cap-1 (P5 -> P6). Causal attention: the prefix never reads the query. Returns an uninstall callable."""
+    orig = model._recur
+    orig_hidden = model.hidden
+    W = (4 if LINKED else 3) * 16 + 1  # prefix length incl. SEP
+    st = {}
+
+    def hidden(x, path=None, **kw):
+        st.clear(); st['t'] = 0
+        return orig_hidden(x, path, **kw)
+
+    def rec(s, e, pos, segments, a=None, **kw):
+        st['t'] += 1
+        t = st['t']
+        if t > cap:
+            src = None
+            if cfg == 'pcycle' and (t - cap - 1) % 2 == 0:
+                src = st.get(cap - 2)
+            elif cfg == 'pfix5':
+                src = st.get(cap - 1)
+            if src is not None:
+                s = torch.cat([src[:, :W].to(s.dtype), s[:, W:]], 1)
+        out = orig(s, e, pos, segments, a, **kw)
+        if t in (cap - 2, cap - 1):
+            st[t] = out.detach()
+        return out
+    model._recur, model.hidden = rec, hidden
+
+    def undo():
+        model._recur, model.hidden = orig, orig_hidden
+    return undo
 
 
 def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATCH, depths=TEST_R, quads=QUADS):
@@ -146,9 +232,14 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
             n_open = 1 + min(len(TRAIN_K) - 1, int(step / (.5 * steps / len(TRAIN_K))))  # open k one by one over half
             model.train()
             opt.zero_grad(set_to_none=True)
-            if MODE == 'standard':
+            if MODE == 'dash':  # dash_loss sets model.train_steps = (0, n + 2) itself
+                x = torch.as_tensor(carry_batch(batch, TRAIN_K[:n_open], rng, QUERIES, linked=LINKED), device=device)
+                with torch.autocast(device, dtype=torch.bfloat16, enabled=device == 'cuda'):
+                    loss = dash_loss(model, arm, x, rng)
+                R = -1
+            elif MODE == 'standard':
                 R = int(rng.integers(r_train[0], r_train[1] + 1))
-                model.train_steps = (max(R - 2, 0), min(R, 2))
+                model.train_steps = (0, R) if FULL_BP else (max(R - 2, 0), min(R, 2))
                 x = torch.as_tensor(carry_batch(batch, TRAIN_K[:n_open], rng, QUERIES, linked=LINKED), device=device)
                 with torch.autocast(device, dtype=torch.bfloat16, enabled=device == 'cuda'):
                     tl = model.token_losses(x, native_path(arm))
@@ -190,7 +281,7 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
     post = {}
     if POST:  # R22: the published stabilisers on this checkpoint (hard freeze 2510.14961, KV holding 2611.29704)
         import scripts.chain_post_cap_eval as pce
-        cap = (int(TRAIN_K[-1]) + RMAX_EXTRA) if MODE in ('retain', 'retainperm', 'lastread') else int(TRAIN_K[-1]) + 1 if MODE != 'standard' else int(r_train[1])
+        cap = DASH_NMAX + 2 if MODE == 'dash' else (int(TRAIN_K[-1]) + RMAX_EXTRA) if MODE in ('retain', 'retainperm', 'lastread') else int(TRAIN_K[-1]) + 1 if MODE != 'standard' else int(r_train[1])
         st = dict(t=0, m=cap, cfg='base', vm={})
         pce.install(model, st)
         for cfg in POST:
@@ -199,7 +290,8 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
         st['cfg'] = 'base'
     torch.save(dict(model=model.state_dict(), arm=arm, seed=seed), out/'terminal.pt')
     summary = dict(post=post, task='carry16_linked' if LINKED else 'carry16', arm=arm, seed=seed, mode=MODE, params=params, steps=steps, batch=batch, queries=QUERIES,
-                   r_train=list(r_train), backprop=2 if MODE == 'standard' else 'all', train_k=TRAIN_K, rmax_extra=RMAX_EXTRA,
+                   r_train=list(r_train), backprop=('all' if FULL_BP else 2) if MODE == 'standard' else 'dash 2+2' if MODE == 'dash' else 'all',
+                   dash_nmax=DASH_NMAX if MODE == 'dash' else None, train_k=TRAIN_K, rmax_extra=RMAX_EXTRA,
                    train_seconds=train_seconds, results=results, matched=matched, log=log)
     (out/'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     for R in depths:
@@ -219,18 +311,52 @@ def main():
     p.add_argument('--r-train', type=int, nargs=2, default=(2, 4))
     p.add_argument('--depths', type=int, nargs='+', default=list(TEST_R))
     p.add_argument('--quads', type=int, default=QUADS)
-    p.add_argument('--mode', default='standard', choices=('standard', 'depthk', 'stepread', 'lastread', 'retain', 'retainperm'))
+    p.add_argument('--mode', default='standard', choices=('standard', 'depthk', 'stepread', 'lastread', 'retain', 'retainperm', 'dash'))
+    p.add_argument('--full-bp', action='store_true', help='standard mode with gradient through every pass (randR_fullbp)')
+    p.add_argument('--dash-nmax', type=int, default=14)
     p.add_argument('--linked', action='store_true')
     p.add_argument('--rmax-extra', type=int, default=2)
     p.add_argument('--no-matched', action='store_true', help='skip the R = k + 1 / k + 3 readings (CPU smoke tests)')
     p.add_argument('--post', nargs='*', default=[], help='evaluation-only hooks on the final checkpoint (chain_post_cap_eval '
                    'configs: hfzm0.15, kvhold, vhold, ...) with m = the training R max')
+    p.add_argument('--eval-run', default=None, help='evaluation only: load DIR/terminal.pt and run --post configs '
+                   '(incl. pcycle / pfix5) at --depths; writes DIR/post_eval.json')
+    p.add_argument('--cap', type=int, default=6)
     a = p.parse_args()
-    global MODE, LINKED, RMAX_EXTRA
+    global MODE, LINKED, RMAX_EXTRA, FULL_BP, DASH_NMAX
     MODE, LINKED, RMAX_EXTRA = a.mode, bool(a.linked), int(a.rmax_extra)
+    FULL_BP, DASH_NMAX = bool(a.full_bp), int(a.dash_nmax)
     POST[:] = list(a.post)
     global MATCHED
     MATCHED = not a.no_matched
+    if a.eval_run:
+        from efficient_llm.warm_order.loop_screen import make_model
+        model = make_model(config(QUERIES), a.arm).to(a.device)
+        state = torch.load(Path(a.eval_run) / 'terminal.pt', map_location=a.device, weights_only=False)
+        model.load_state_dict(state['model'])
+        sets = eval_sets(a.quads)
+        res = {}
+        for cfg in ['base'] + list(a.post):
+            if cfg in ('pcycle', 'pfix5'):
+                undo = install_prefix_replay(model, cfg, a.cap)
+                res[cfg] = measure(model, a.arm, {'measurement': sets['measurement']}, tuple(a.depths), a.device)
+                undo()
+            elif cfg == 'base':
+                res[cfg] = measure(model, a.arm, {'measurement': sets['measurement']}, tuple(a.depths), a.device)
+            else:
+                import scripts.chain_post_cap_eval as pce
+                st = dict(t=0, m=a.cap, cfg=cfg, vm={})
+                o_r, o_h = model._recur, model.hidden
+                pce.install(model, st)
+                res[cfg] = measure(model, a.arm, {'measurement': sets['measurement']}, tuple(a.depths), a.device)
+                model._recur, model.hidden = o_r, o_h
+            m = res[cfg]['measurement']
+            print('%-9s' % cfg, ' | '.join('R%s k5-8 %.1f k9-12 %.1f k1-2 %.1f' % (R, 100 * sum(m[R][str(k)]['pair'] for k in (5, 6, 7, 8)) / 4,
+                  100 * sum(m[R][str(k)]['pair'] for k in (9, 10, 11, 12)) / 4, 100 * sum(m[R][str(k)]['pair'] for k in (1, 2)) / 2)
+                  for R in m), flush=True)
+        Path(a.out).mkdir(parents=True, exist_ok=True)
+        (Path(a.out) / 'post_eval.json').write_text(json.dumps(dict(run=str(a.eval_run), cap=a.cap, res=res), indent=1) + '\n')
+        return
     train(a.arm, a.seed, Path(a.out), a.device, a.steps, tuple(a.r_train), a.batch, tuple(a.depths), a.quads)
 
 
