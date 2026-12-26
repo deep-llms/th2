@@ -3232,6 +3232,14 @@ SPECS[f'{_P50}tr_m4b2_boall_eqtx_2x'] = dict(SPECS[_E3X], dotrec=dict(SPECS[_E3X
 # passes Norm(s) + 1.0 e) - differs from the sphere T_in RMSNorm(rms(s) + W n(e)) only by W n(e) -> e and the outer norm
 SPECS[f'{_P50}tr_cap2_botin_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotrec=dict(
     SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], tin_off=True, bo=dict(where='tin', alpha=1.)))
+# R18 candidates (pending council): pass-1-only normalisation of the prelude output (chain12: carries the sphere gain on
+# 3 seeds) on E3 exact and on Cap2; Cap2 with a FIXED training tau 0.675 (R17 item 5 control for D2's randomisation)
+SPECS[f'{_P50}tr_m4b2_sph1_eqtx_2x'] = dict(SPECS[_E3X], dotrec=dict(SPECS[_E3X]['dotrec'],
+                                                                      **{'async': dict(p=0., sphere='first')}))
+SPECS[f'{_P50}tr_cap2_sph1_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], **{'async': dict(p=0., sphere='first')}))
+SPECS[f'{_P50}tr_cap2_cacfix_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_cac_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_cap2_cac_eqtx_2x']['dotrec'], cac=dict(SPECS[f'{_P50}tr_cap2_cac_eqtx_2x']['dotrec']['cac'], fixed=.675)))
 SPECS[f'{_P50}tr_m4b2_snbp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=138368, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], snbp=dict()))
 # G3 / CLPC-Tin (Gemini, 25 Dec; latent predictive coding, rank 64, eta_R = min(1, 8 / R)) on E3 exact, with the council's
