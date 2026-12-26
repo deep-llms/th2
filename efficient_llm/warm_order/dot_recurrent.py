@@ -2397,7 +2397,11 @@ class DotRecurrent(EmbeddingAnchor):
         asy = self.f.get('async')
         if asy is not None and self.training and self._p12_t >= 2 and float(asy.get('p', .4)) > 0:
             shp = (out.shape[0], 1) if asy.get('row') else out.shape[:-1]  # Codex R13 control: one mask per row and pass
-            keep = (torch.rand(shp, device=out.device) < float(asy['p'])).to(out.dtype)[..., None]
+            # seeded on the CPU by (training step, pass) so CPU and GPU draw the same mask (the pool's parity check)
+            self._p12_draw = getattr(self, '_p12_draw', 0) + 1
+            step = int(getattr(self, '_step_now', self._p12_draw))
+            g = torch.Generator().manual_seed(314159 + 1000 * step + self._p12_t)
+            keep = (torch.rand(shp, generator=g) < float(asy['p'])).to(out.device, out.dtype)[..., None]
             out = keep * s.to(out.dtype) + (1 - keep) * out
         return out
 

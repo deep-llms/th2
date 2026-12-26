@@ -3212,6 +3212,12 @@ SPECS[f'{_P50}tr_cap2_cac_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotr
     SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], cac=dict(tmin=.35, rmax=2)))
 SPECS[f'{_P50}tr_cap2_apr_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotrec=dict(
     SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], apr=dict(frac=.25, alpha=.5)))
+# R14 candidates (pending council): P1 / Async-DOT on the Cap2 base (sphere T_in + per-token pass skipping 0.4 at pass 2 in
+# training; equal steps with Cap2) and its sphere-only control; efficient_llm/warm_order/dot_recurrent.py _recur_p12
+SPECS[f'{_P50}tr_cap2_p1_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], **{'async': dict(p=.4)}))
+SPECS[f'{_P50}tr_cap2_sph_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], **{'async': dict(p=0.)}))
 SPECS[f'{_P50}tr_m4b2_snbp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=138368, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], snbp=dict()))
 # G3 / CLPC-Tin (Gemini, 25 Dec; latent predictive coding, rank 64, eta_R = min(1, 8 / R)) on E3 exact, with the council's
