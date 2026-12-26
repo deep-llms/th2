@@ -1,81 +1,48 @@
 #1 +40+a
-#th2-wbpa-dot-r22c-20261226-a01
-set -uo pipefail
-export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1 CUBLAS_WORKSPACE_CONFIG=:4096:8 DOT_NO_CKPT_MAX=8
-printf 'Council R22 (Gemini and Claude agree; Codex is at its usage limit until about 22:44 SGT, its review follows): carry16 pilots on the sph1 base, s4 - carry16_linked (per-row random column labels, linked quadruples: no fixed-name shortcut) standard / depth-k (R = k + 1, full backprop) / B-Retain (read at every pass t >= k + 1) / B-perm control / Cap8, and plain carry16 sph1 standard / Cap8; shared claim queue with a tmux waiter on free GPUs the pool does not need; stops nothing\n'
+#th2-wbpa-dot-r22read-20261226-p01
+printf 'READ-ONLY: R22 carry16 / carry16_linked pilots (pair accuracy per k and R, matched R = k + 1), the remaining math suite by depth; no process is touched\n'
 date -u
-PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
 O=/mnt/local/_outputs/deep-llms_th2
-POOL=$O/dot_pool_20261223
-P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
-pout=$O/dot_r22c_20261226
-if [ -e "$pout" ]; then echo R22C_ALREADY_STARTED; exit 0; fi
-src=$pout/src
-mkdir -p "$src/docs/results/local_rows_20261126" "$pout/claim"
-cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
-cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
-grep -q "retainperm" "$src/scripts/dot_carry_pilot.py" && grep -q "carry_width" "$src/efficient_llm/warm_order/dot_synth.py" || { echo OLD_SRC; exit 0; }
-J=$pout/jobs.txt
-C="\$PY -u -m scripts.dot_carry_pilot --arm chain24_sph1 --seed 4 --device cuda"
-echo "$C --r-train 2 4 --linked --out $pout/carryL_sph1_std_s4 > $pout/carryL_sph1_std_s4.log 2>&1" >> $J
-echo "$C --r-train 2 4 --linked --mode retain --out $pout/carryL_sph1_retain_s4 > $pout/carryL_sph1_retain_s4.log 2>&1" >> $J
-echo "$C --r-train 2 4 --linked --mode depthk --out $pout/carryL_sph1_depthk_s4 > $pout/carryL_sph1_depthk_s4.log 2>&1" >> $J
-echo "$C --r-train 2 4 --linked --mode retainperm --out $pout/carryL_sph1_retainperm_s4 > $pout/carryL_sph1_retainperm_s4.log 2>&1" >> $J
-echo "$C --r-train 2 8 --linked --out $pout/carryL_sph1_cap8_s4 > $pout/carryL_sph1_cap8_s4.log 2>&1" >> $J
-echo "$C --r-train 2 4 --out $pout/carry_sph1_std_s4 > $pout/carry_sph1_std_s4.log 2>&1" >> $J
-echo "$C --r-train 2 8 --out $pout/carry_sph1_cap8_s4 > $pout/carry_sph1_cap8_s4.log 2>&1" >> $J
-wc -l < $J
-cat > "$pout/worker.sh" <<WORKER
-export CUBLAS_WORKSPACE_CONFIG=:4096:8 DOT_NO_CKPT_MAX=8 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1
-cd "$src"
-GPU=\$1; N=\$(wc -l < "$J"); PY="$PY"
-for i in \$(seq 1 \$N); do
-  mkdir "$pout/claim/\$i" 2>/dev/null || continue
-  line=\$(sed -n "\${i}p" "$J")
-  CUDA_VISIBLE_DEVICES=\$GPU bash -c "PY=\$PY; \$line"
-  echo "END \$i rc \$? GPU \$GPU \$(date -u +%H:%M) \$(echo \$line | cut -c1-90)"
-done
-echo "WORKER_DONE GPU \$GPU \$(date -u +%H:%M)"
-WORKER
-# waiter: every 60 s, start one worker per GPU that is free (< 1 GB, not in the pool's running map) beyond the pool's own
-# queued jobs, up to 4 workers; ends when 4 run or every job is claimed (at most 6 h)
-cat > "$pout/waiter.sh" <<WAITER
-pout="$pout"; PY="$PY"; POOL="$POOL"
-WAITER
-cat >> "$pout/waiter.sh" <<'WAITER'
-# idle GPUs for out-of-pool jobs: < 1 GB used AND not in the pool's "running" map (a pool job between its fit and its
-# downstream stages shows < 1 GB); prints a space-separated list
-pool_free_gpus() {
-  local busy
-  busy=$("$PY" "$POOL/src/scripts/node_gpu_pool.py" status --pool "$POOL/state" 2>/dev/null | "$PY" -c "import json,sys
-try:
-    d = json.JSONDecoder().raw_decode(sys.stdin.read().lstrip())[0]; print(' '.join(str(k) for k in d.get('running', {})))
-except Exception:
-    print('ALL')" || echo ALL)
-  [ "$busy" = ALL ] && return 0
-  nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits | awk -F', ' -v busy=" $busy " '$2 < 1024 && index(busy, " " $1 " ") == 0 {print $1}' | tr '\n' ' '
-}
-started=""
-for it in $(seq 1 360); do
-  N=$(wc -l < "$pout/jobs.txt"); C=$(ls "$pout/claim" | wc -l)
-  [ "$C" -ge "$N" ] && { echo "ALL_CLAIMED $(date -u +%H:%M)"; break; }
-  qlen=$("$PY" "$POOL/src/scripts/node_gpu_pool.py" status --pool "$POOL/state" 2>/dev/null | "$PY" -c "import json,sys
-try:
-    print(len(json.JSONDecoder().raw_decode(sys.stdin.read().lstrip())[0].get('queue', [])))
-except Exception:
-    print(99)" || echo 99)
-  if [ "$qlen" -lt 99 ]; then
-    for g in $(pool_free_gpus | tr ' ' '\n' | sed '/^$/d' | tail -n +$((qlen + 1))); do
-      case " $started " in *" $g "*) continue;; esac
-      [ $(echo $started | wc -w) -ge 4 ] && break
-      tmux new-session -d -s dot_r22c_$g "bash $pout/worker.sh $g > $pout/log_w$g.txt 2>&1"
-      started="$started $g"; echo "STARTED worker GPU $g $(date -u +%H:%M)"
-      sleep 50  # let the started job claim memory before the next free-GPU read
-    done
-  fi
-  [ $(echo $started | wc -w) -ge 4 ] && { echo "FOUR_WORKERS $(date -u +%H:%M)"; break; }
-  sleep 60
-done
-WAITER
-tmux new-session -d -s dot_r22c_wait "bash $pout/waiter.sh > $pout/log_waiter.txt 2>&1"
-sleep 3; tmux ls | grep dot_r22c; wc -l < $J; nvidia-smi --query-gpu=index,memory.used --format=csv,noheader
+PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
+B=$O/dot_r22c_20261226
+cat $B/log_waiter.txt; cat $B/log_w*.txt 2>/dev/null | grep -E "END|WORKER_DONE" | cut -c1-140
+echo "R20 math done: $(cat $O/dot_r20b_20261226/log_w*.txt | grep -c math_suite) of 42"
+"$PY" - <<'PYEOF'
+import json, os, glob
+B = '/mnt/local/_outputs/deep-llms_th2/dot_r22c_20261226'
+O = '/mnt/local/_outputs/deep-llms_th2'
+P = 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_'
+def S(m, p, R):
+    H = sum(m[R][k] for k in ('9', '10', '11')) / 3
+    pp = sum(p[R][k] for k in ('9', '10', '11')) / 3
+    return 100 * H, 100 * (4 * H - pp) / 3, 100 * sum(m[R].values()) / len(m[R])
+for d in sorted(glob.glob(f'{B}/carry*')):
+    f = f'{d}/summary.json'
+    if not os.path.exists(f):
+        continue
+    sm = json.load(open(f))
+    s = sm['results']['measurement']
+    print(os.path.basename(d), sm['task'], sm['mode'], 'r_train', sm['r_train'], 'train_s', round(sm['train_seconds']), '| pair % per k (k1..k12):')
+    for R in ('2', '4', '6', '8', '12', '16', '24'):
+        if R in s:
+            print('   R%-3s' % R, ' '.join('%5.1f' % (100 * s[R][str(k)]['pair']) for k in range(1, 13)))
+    mt = sm.get('matched', {})
+    print('   R=k+1', ' '.join('%5.1f' % (100 * mt[f'{k}+1']['pair']) for k in range(1, 13)))
+    print('   R=k+3', ' '.join('%5.1f' % (100 * mt[f'{k}+3']['pair']) for k in range(1, 13)))
+ARI = ('4da', '4ds', '5da', '5ds')
+for arm in ('tr_cap2_eqtx_2x', 'tr_cap2_sph1_eqtx_2x', 'tr_cap2_sph_eqtx_2x', 'tr_cap2_cac_eqtx_2x', 'eqw2_eqtx_2x', 'tr_m2b2_eqt_2x', 'tr_m4b2_eqtx_2x'):
+    runs = glob.glob(f'{O}/dot_wbpa_*/run/s4/{P}{arm}')
+    if not runs:
+        continue
+    run = runs[0]
+    row = []
+    for R in (1, 2, 4, 8, 16, 32):
+        fs = glob.glob(f'{run}/downstream_summary_r{R}_math*.json')
+        if not fs:
+            row.append(f'r{R} --'); continue
+        sm = json.load(open(fs[0]))
+        nll = sum(sm[f'arithmetic_{t}_answer_nll'] for t in ARI) / 4
+        acc = sum(sm[f'arithmetic_{t}_acc'] for t in ARI) / 4
+        row.append(f'r{R} {nll:.3f}/{100*acc:.2f}% gsm {sm["gsm8k_gold_nll_per_token"]:.4f}')
+    print(f'MATH {arm:22s}', ' | '.join(row))
+PYEOF
