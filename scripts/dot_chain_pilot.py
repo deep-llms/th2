@@ -83,6 +83,9 @@ SPECS['chain24_boall'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_d
 SPECS['chain24_bai'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], final_t=False, tin_off=True, bai=True))
 SPECS['chain24_botin'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], tin_off=True,
                                                                 bo=dict(where='tin', alpha=1.)))  # R15: Chen at T_in only, T_out kept
+# R20 (council): sph1 + cac (the DAC evaluation needs the cac branch; same weights as chain24_sph1) and RAS-DOT
+SPECS['chain24_sph1cac'] = dict(SPECS['chain24_sph1'], dotrec=dict(SPECS['chain24_sph1']['dotrec'], cac=dict(tmin=.35, rmax=4)))
+SPECS['chain24_ras'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=0., ras=True)}))
 SPECS['chain24_asyrow'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=.4, row=True)}))
 SPECS['chain24_grr'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], grr=dict(b0=1.)))
 

@@ -35,12 +35,29 @@ def install(model, st):
     orig_hidden = model.hidden
 
     def hidden(x, path=None, **kw):
-        st['t'], st['vm'], st['frozen'], st['v'], st['P'] = 0, {}, None, None, None
+        st['t'], st['vm'], st['frozen'], st['v'], st['P'], st['prev_in'] = 0, {}, None, None, None, None
+        model._cac_tau_tok = None
         return orig_hidden(x, path, **kw)
 
     def recur(s, e, pos, segments, a=None, **kw):
         st['t'] += 1
         t, m, cfg = st['t'], st['m'], st['cfg']
+        if st.get('dac') is not None and t >= 2:
+            # R20 DAC-DOT (Gemini 02; Codex 04): passes <= m keep tau = 1; past the cap, the anchor is cooled only for tokens
+            # still moving: delta = |s_{t-1} - s_{t-2}| / |s_{t-2}| (the last pass's relative change), a = d^2 / (d^2 + d*^2),
+            # tau = 1 - a (1 - max(0.35, sqrt(m / t))); 'dacg': the same passes with one global tau per pass (calibration means)
+            tok = torch.ones(s.shape[:-1], device=s.device, dtype=torch.float32)
+            if t > m and st.get('dacg') is not None:
+                tok = tok * float(st['dacg'].get(t, 1.))
+            elif t > m and st['prev_in'] is not None:
+                prev = st['prev_in'].float()
+                dl = (s.float() - prev).norm(dim=-1) / (prev.norm(dim=-1) + 1e-6)
+                aa = dl.square() / (dl.square() + float(st['dac']) ** 2)
+                tok = 1 - aa * (1 - max(.35, math.sqrt(m / t)))
+                rec = st.setdefault('dac_rec', {}).setdefault(t, [0., 0])
+                rec[0] += float(tok.sum()); rec[1] += tok.numel()
+            model._cac_tau_tok = tok
+        st['prev_in'] = s.detach()
         if cfg in ('proj', 'projlen'):
             # Codex R13: v = the input of the last trained pass (s_{m-1}); at the first pass past the cap, b = G_e(v), one pass
             # with self-only attention in every core block; u = (b - v) / |b - v| per token; past the cap the pass input is
@@ -157,11 +174,25 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     res = {}
     for cfg in a.configs:
-        st['cfg'] = cfg
-        if cfg.startswith('tau'):  # Codex R14: a fixed test-time tau at every pass >= 2 (needs a cac model; base weights load)
-            model.eval_mode['cac_tau'] = float(cfg[3:])
+        parts = cfg.split('+')  # e.g. dac0.15+hfzm0.15: DAC with the past-cap hard freeze
+        dac = [x for x in parts if x.startswith('dac')]
+        taus = [x for x in parts if x.startswith('tau')]
+        rest = [x for x in parts if not x.startswith(('dac', 'tau'))]
+        st['cfg'] = rest[0] if rest else (taus[0] if taus else 'base')
+        st['dac'], st['dacg'] = None, None
+        if dac:
+            st['dac'] = float(dac[0][4:] if dac[0].startswith('dacg') else dac[0][3:])
+            if dac[0].startswith('dacg'):  # Codex R20: the global per-pass schedule with DAC's mean tau (calibration rows)
+                st['dac_rec'] = {}
+                cp.measure(model, a.arm_name, {'calibration': cp.eval_sets(min(a.rows, 512))['calibration']},
+                           tuple(a.depths), a.device)
+                st['dacg'] = {t: v[0] / max(v[1], 1) for t, v in st['dac_rec'].items()}
+                print('DACG_MEANS', json.dumps({k: round(v, 3) for k, v in sorted(st['dacg'].items())}), flush=True)
+        if taus:  # Codex R14: a fixed test-time tau at every pass >= 2 (needs a cac model); tau1+hfzm0.15 combines
+            model.eval_mode['cac_tau'] = float(taus[0][3:])
         r = cp.measure(model, a.arm_name, sets, tuple(a.depths), a.device)
         model.eval_mode.pop('cac_tau', None)
+        st['dac'], st['dacg'] = None, None
         res[cfg] = r
         for R in a.depths:
             acc = r['measurement'][str(R)]

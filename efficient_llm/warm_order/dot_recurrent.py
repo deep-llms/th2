@@ -2394,6 +2394,13 @@ class DotRecurrent(EmbeddingAnchor):
             core = self._recur_plain(sh, e, pos, segments, a, **kw)
             gate = torch.sigmoid(u.float() @ self.grr_w.float() + self.grr_b.float())[..., None]
             out = (gate * sh.float() + (core.float() - u.float())).to(core.dtype)
+        elif (self.f.get('async') or {}).get('ras') and self._p12_t >= 2:
+            # R20 RAS-DOT (Gemini; Codex review): u_t = T_in(rms(s_{t-1})) is the core's read, the state accumulates the
+            # innovation s_t = s_{t-1} + (Core(u_t) - u_t); pass 1 as the sphere T_in (s_1 = Core(u_1))
+            T = self.translators[0]
+            u = T(sh, e, anchor=(T.anchor(e) if a is None else a[0]))
+            core = self._recur_plain(sh, e, pos, segments, a, **kw)
+            out = (s.float() + (core.float() - u.float())).to(core.dtype)
         else:
             out = self._recur_plain(sh, e, pos, segments, a, **kw)
         asy = self.f.get('async')
@@ -4092,7 +4099,9 @@ class DotPair(DotRecurrent):
             h = self._apr_tin(s, e, a)
         elif dsig is None and self.f.get('cac') is not None and int(loop or 1) >= 2:  # D2 / CAC-DOT: tau-scaled anchor
             u = self.translators[0].anchor(e) if a is None else a[0]
-            h = self.translators[0](s, e, anchor=u * float(self._cac_tau))
+            tok = getattr(self, '_cac_tau_tok', None)  # R20 DAC (evaluation hook): a per-token tau (B, T) for this pass
+            h = self.translators[0](s, e, anchor=(u * tok[..., None].to(u.dtype)) if tok is not None
+                                    else u * float(self._cac_tau))
         elif dsig is None:
             h = s if (self.f.get('tin_off') or (loop == 1 and self.f.get('t_first') == 'skip')) else self._tx(0, s, e, a)
         elif self.f['t_depth_pos'] == 'add':  # L96: norm_out(s + W n(e) + c(i)), c added to the loop T's anchor
