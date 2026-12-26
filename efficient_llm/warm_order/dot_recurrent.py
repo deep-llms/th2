@@ -1722,6 +1722,8 @@ class DotRecurrent(EmbeddingAnchor):
             n, k = self.eval_mode.get('steps', self.mean_recurrence), 0
         if self.f.get('apr') is not None:
             self._apr_u, self._apr_t = None, 0  # D1: the register's previous T_in output (normalised); the pass index
+        if self.f.get('async') is not None or self.f.get('grr') is not None:
+            self._p12_t = 0  # R13 P1 / P2: the pass counter of this forward
         if self.eval_mode and not (self.training and torch.is_grad_enabled()):
             self._check_eval_keys()
         cac = self.f.get('cac')
@@ -2373,6 +2375,29 @@ class DotRecurrent(EmbeddingAnchor):
         bad = [k for k in self.eval_mode for pre, has in self._EVAL_OWNERS if k.startswith(pre) and not has(self)]
         if bad:
             raise ValueError(f'eval_mode keys for a mechanism this model does not have: {bad}')
+
+    def _recur_p12(self, s, e, pos, segments, a=None, **kw):
+        """P1 / P2 (R13): see __init__. The pass counter _p12_t is reset by hidden (via _apr-style reset below)."""
+        self._p12_t = getattr(self, '_p12_t', 0) + 1
+
+        def hat(x):
+            xf = x.float()
+            return (xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + 1e-6)).to(x.dtype)
+        sh = hat(s)
+        grr = self.f.get('grr')
+        if grr is not None:
+            T = self.translators[0]
+            u = T(sh, e, anchor=(T.anchor(e) if a is None else a[0]))
+            core = self._recur_plain(sh, e, pos, segments, a, **kw)
+            gate = torch.sigmoid(u.float() @ self.grr_w.float() + self.grr_b.float())[..., None]
+            out = (gate * sh.float() + (core.float() - u.float())).to(core.dtype)
+        else:
+            out = self._recur_plain(sh, e, pos, segments, a, **kw)
+        asy = self.f.get('async')
+        if asy is not None and self.training and self._p12_t >= 2 and float(asy.get('p', .4)) > 0:
+            keep = (torch.rand(out.shape[:-1], device=out.device) < float(asy['p'])).to(out.dtype)[..., None]
+            out = keep * s.to(out.dtype) + (1 - keep) * out
+        return out
 
     def _apr_split(self, d):
         q = int(round(d * float(self.f['apr'].get('frac', .25))))
@@ -3655,6 +3680,16 @@ class DotPair(DotRecurrent):
             self.rer_Wk = nn.Parameter(torch.randn(self.c.d, rr) * sd)
             self.rer_Wv = nn.Parameter(torch.randn(self.c.d, rr) * sd)
             self.rer_Wo = nn.Parameter(torch.zeros(rr, self.c.d))
+        # R13 (Gemini 02; council cross-review pending): P1 / Async-DOT and P2 / GRR-DOT, both as a wrapper of each pass
+        # (self._recur), off unless flagged. P1: T_in reads the state on the RMS sphere, and in training every token keeps its
+        # previous state with probability p at passes >= 2 (mixed loop ages inside one forward). P2: the pass reads
+        # u = T_in(rms(s), e) and writes s' = f * rms(s) + (Core(u) - u), f = sigmoid(w . u + b) per token (w zero-init, b 1).
+        if f.get('async') is not None or f.get('grr') is not None:
+            if f.get('grr') is not None:
+                self.grr_w = nn.Parameter(torch.zeros(self.c.d))
+                self.grr_b = nn.Parameter(torch.full((1,), float(f['grr'].get('b0', 1.))))
+            self._recur_plain = self._recur
+            self._recur = types.MethodType(DotRecurrent._recur_p12, self)
         # C1 (Codex, 25 Dec; council-agreed): depth x token-group interaction balancing of the training loss. Token groups:
         # quartiles (per batch) of c_i = 1 - cos(e_i, E[x_i]) at the predicting position; depth groups {1, 2, 3-4, 5+}. An EMA
         # table M[d, g] of the group-mean NLL minus the batch mean; D = M - M_d. - M_.g + M_.. (means over q_g = 1/4 and the

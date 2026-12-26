@@ -10,6 +10,8 @@ changes only passes t > m = the training cap (or t >= 2 where stated) at test ti
   sdc<d0>      Gemini E1: for t >= 2, s_t = (1 - w) s_{t-1} + w s~_t, w = delta^2 / (delta^2 + d0^2),
                delta = |s~_t - s_{t-1}| / |s_{t-1}| per token
   sdcm<d0>     the same gate only for t > m (in-cap passes unchanged)
+  proj         Codex R13: past the cap, remove from the pass input the per-token direction of a self-attention-only pass
+  projlen      its control: the same displacement length, the old direction
   hfz<thr>     prior control (2510.14961): one-way hard freeze per token once the relative change < thr (from pass 2)
   hgate<d0>    hard reversible gate: take the new state only where the relative change > d0
   rmc          Gemini E2 (eval-only version on a plain checkpoint): for t > m, s_t = (1 - b) s_{t-1} + b s~_t,
@@ -33,22 +35,45 @@ def install(model, st):
     orig_hidden = model.hidden
 
     def hidden(x, path=None, **kw):
-        st['t'], st['vm'], st['frozen'] = 0, {}, None
+        st['t'], st['vm'], st['frozen'], st['v'], st['P'] = 0, {}, None, None, None
         return orig_hidden(x, path, **kw)
 
     def recur(s, e, pos, segments, a=None, **kw):
         st['t'] += 1
         t, m, cfg = st['t'], st['m'], st['cfg']
+        if cfg in ('proj', 'projlen'):
+            # Codex R13: v = the input of the last trained pass (s_{m-1}); at the first pass past the cap, b = G_e(v), one pass
+            # with self-only attention in every core block; u = (b - v) / |b - v| per token; past the cap the pass input is
+            # x = v + (I - u u^T)(s - v) ('proj'), or the length-matched control x = v + |(I - P) d| d / |d| ('projlen')
+            if t == m:
+                st['v'] = s.detach()
+            if t > m:
+                if st['P'] is None:
+                    st['selfonly'] = True
+                    try:
+                        b = orig_recur(st['v'], e, pos, segments, a, **kw)
+                    finally:
+                        st['selfonly'] = False
+                    dv = (b.float() - st['v'].float())
+                    st['P'] = dv / dv.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+                v, u = st['v'].float(), st['P']
+                d = s.float() - v
+                dperp = d - (d * u).sum(-1, keepdim=True) * u
+                if cfg == 'proj':
+                    s = (v + dperp).to(s.dtype)
+                else:
+                    dn = d.norm(dim=-1, keepdim=True)
+                    s = torch.where(dn > 0, v + dperp.norm(dim=-1, keepdim=True) * d / dn.clamp_min(1e-12), v).to(s.dtype)
         out = orig_recur(s, e, pos, segments, a, **kw)
         if (cfg.startswith('sdcm') and t > m) or (cfg.startswith('sdc') and not cfg.startswith('sdcm') and t >= 2):
             d0 = float(cfg[4:] if cfg.startswith('sdcm') else cfg[3:])  # sdcm<d0>: the same gate only past the cap
             delta = (out.float() - s.float()).norm(dim=-1, keepdim=True) / (s.float().norm(dim=-1, keepdim=True) + 1e-6)
             w = delta.square() / (delta.square() + d0 * d0)
             out = ((1 - w) * s.float() + w * out.float()).to(out.dtype)
-        elif cfg.startswith('hfz') and t >= 2:
+        elif (cfg.startswith('hfzm') and t > m) or (cfg.startswith('hfz') and not cfg.startswith('hfzm') and t >= 2):
             # prior control (Geiping, Yang & Su 2510.14961): a token freezes for good once its relative change falls below
             # the threshold (one-way, hard; the same signal as sdc)
-            thr = float(cfg[3:])
+            thr = float(cfg[4:] if cfg.startswith('hfzm') else cfg[3:])  # hfzm<thr>: only past the cap (Gemini R13)
             delta = (out.float() - s.float()).norm(dim=-1) / (s.float().norm(dim=-1) + 1e-6)
             fz = st['frozen'] if st['frozen'] is not None else torch.zeros_like(delta, dtype=torch.bool)
             fz = fz | (delta < thr)
@@ -85,6 +110,10 @@ def install(model, st):
                 return z * cos + torch.cat([-z[..., c.head_dim // 2:], z[..., :c.head_dim // 2]], -1) * sin
             q, k = rot(q), rot(k)
             t, m, cfg = st['t'], st['m'], st['cfg']
+            if st.get('selfonly'):  # Codex R13: every token attends only to itself (softmax of one key = its own value)
+                if c.kv_heads != c.heads:
+                    v = v.repeat_interleave(c.heads // c.kv_heads, dim=2)
+                return _base.o_proj(v.reshape(b, T, -1))
             if cfg in ('vmean', 'vhold') and t == m:
                 st['vm'][_bi] = v.detach()
             if cfg == 'vhold' and t > m:
@@ -105,6 +134,7 @@ def install(model, st):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--run', required=True)
+    p.add_argument('--arm-name', default='chain24_dot', help='the pilot spec of the checkpoint (chain24_async, chain24_grr, ...)')
     p.add_argument('--chain-len', type=int, default=8)
     p.add_argument('--queries', type=int, default=8)
     p.add_argument('--cap', type=int, default=4)
@@ -117,7 +147,7 @@ def main():
     import scripts.dot_chain_pilot as cp
     from efficient_llm.warm_order.loop_screen import make_model
     cp.QUERIES, cp.CHAIN_LEN = a.queries, a.chain_len
-    model = make_model(cp.config(), 'chain24_dot').to(a.device)
+    model = make_model(cp.config(), a.arm_name).to(a.device)
     state = torch.load(Path(a.run) / 'terminal.pt', map_location=a.device, weights_only=False)
     model.load_state_dict(state['model'])
     st = dict(t=0, m=int(a.cap), cfg='base', vm={})
@@ -128,7 +158,7 @@ def main():
     res = {}
     for cfg in a.configs:
         st['cfg'] = cfg
-        r = cp.measure(model, 'chain24_dot', sets, tuple(a.depths), a.device)
+        r = cp.measure(model, a.arm_name, sets, tuple(a.depths), a.device)
         res[cfg] = r
         for R in a.depths:
             acc = r['measurement'][str(R)]
