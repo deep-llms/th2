@@ -230,9 +230,14 @@ def node_score(a):
     """Node queue stage: score at one depth (the 3-task scorer), then keep only the compact items (~0.1 MB)."""
     import numpy as np
     from scripts.local_downstream import score
-    score(Path(a.base), a.seed, a.arm, a.requests, a.steps, 'math')
+    ev, tx = None, ''
+    if getattr(a, 'cfg', None):  # 26 Dec: a test-time override (node_depthx_probe syntax, e.g. ev:cac_tau=1), files tagged
+        from scripts.node_depthx_probe import parse_cfg
+        ev = parse_cfg(a.cfg, None)
+        tx = '_' + a.cfg.replace('@', 'at').replace(':', '-').replace('/', '~').replace(',', '+').replace('=', '-')
+    score(Path(a.base), a.seed, a.arm, a.requests, a.steps, 'math', ev=ev, tag_extra=tx)
     run = Path(a.base)/f's{a.seed}'/a.arm
-    tag = f'_r{a.steps}_math'
+    tag = f'_r{a.steps}_math{tx}'
     f = run/f'downstream_scores{tag}.json'
     arrays, summary = compact(json.loads(f.read_text()), a.meta)
     # answer ll in float16 (|ll| < 60, so < 0.03 nats error per item; means over thousands), GSM8K sums in float32
@@ -305,6 +310,7 @@ def main():
     q.add_argument('--requests', required=True)
     q.add_argument('--meta', required=True)
     q.add_argument('--steps', type=int, required=True)
+    q.add_argument('--cfg', default=None, help='optional test-time override, e.g. ev:cac_tau=1')
     q = sub.add_parser('pairs')
     q.add_argument('--pair', nargs=3, action='append', required=True, metavar=('NAME', 'ARMS', 'REFS'))
     q.add_argument('--tag', default='_math')

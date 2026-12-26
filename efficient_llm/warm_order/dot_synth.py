@@ -214,3 +214,125 @@ def chainL_batch(n, ks, rng, chain_len, queries=1):
             out[r, base + 2 * j:base + 2 * j + 2] = (labels[c, L - 1 - k], labels[c, -1])
             k_all[r, j] = k
     return out, k_all
+
+
+# carry16 (council R20, 26 Dec; Codex 01 / 04 section 1 + Gemini 05 section 1): column-wise addition with a controlled
+# carry-dependency length. 16 columns j = 0 (units) .. 15, each a triple (name P_j, a_j, b_j); the 16 triples are SHUFFLED
+# in the prompt (no positional shortcut), then SEP, then query pairs (P_q, y_q) with y_q = (a_q + b_q + carry_q) mod 10.
+# carry_q comes from the nearest lower column j* < q whose digit sum is not 9 (1 if that sum >= 10); k(q) = q - j* is the
+# dependency length (k = 1: the column right below decides; k = 5: four propagating columns of sum 9 in between).
+CARRY_COLS, CARRY_DIGIT0, CARRY_NAME0 = 16, 16, 32  # digits 0..9 -> tokens 16..25, names P0..P15 -> 32..47 (< VOCAB)
+
+
+def carry_spec(queries=1):
+    q = int(queries)
+    return dict(length=3 * CARRY_COLS + 1 + 2 * q, prefix=3 * CARRY_COLS + 1 + (1 if q == 1 else 0))
+
+
+def _carry_k(d):
+    """d (16,) column sums -> k (16,) dependency length into each column and carry (16,) into each column."""
+    k = np.zeros(CARRY_COLS, dtype=np.int64)
+    c = np.zeros(CARRY_COLS, dtype=np.int64)
+    for q in range(CARRY_COLS):
+        j = q - 1
+        while j >= 0 and d[j] == 9:
+            j -= 1
+        k[q] = q - j  # j = -1: no generating column below, carry 0
+        c[q] = int(j >= 0 and d[j] >= 10)
+    return k, c
+
+
+def _pair_with_sum(rng, s):
+    lo, hi = max(0, s - 9), min(9, s)
+    a = int(rng.integers(lo, hi + 1))
+    return a, s - a
+
+
+def _carry_row(perm, a, b):
+    row = np.zeros(3 * CARRY_COLS, dtype=np.int64)
+    for slot, j in enumerate(perm):
+        row[3 * slot:3 * slot + 3] = (CARRY_NAME0 + j, CARRY_DIGIT0 + a[j], CARRY_DIGIT0 + b[j])
+    return row
+
+
+def carry_batch(n, ks, rng, queries=8, p9=.5):
+    """Training rows: column sums are 9 with probability p9 (otherwise uniform over the other sums), then up to `queries`
+    distinct query columns whose dependency length is in ks (k levels balanced). Returns tokens (n, 49 + 2q) int64."""
+    q = int(queries)
+    levels = sorted({int(x) for x in ks})
+    spec = carry_spec(q)
+    out = np.zeros((n, spec['length']), dtype=np.int64)
+    sums_not9 = [s for s in range(19) if s != 9]
+    r = 0
+    while r < n:
+        d = np.where(rng.random(CARRY_COLS) < p9, 9, rng.choice(sums_not9, CARRY_COLS))
+        a, b = np.zeros(CARRY_COLS, dtype=np.int64), np.zeros(CARRY_COLS, dtype=np.int64)
+        for j in range(CARRY_COLS):
+            a[j], b[j] = _pair_with_sum(rng, int(d[j]))
+        k, c = _carry_k(d)
+        pool = {lv: [j for j in range(CARRY_COLS) if k[j] == lv] for lv in levels}
+        picks = []
+        while len(picks) < q:
+            avail = [lv for lv in levels if pool[lv]]
+            if not avail:
+                break
+            lv = avail[int(rng.integers(len(avail)))]
+            picks.append(pool[lv].pop(int(rng.integers(len(pool[lv])))))
+        if len(picks) < q:
+            continue  # resample the row (rare with p9 = 0.5)
+        perm = rng.permutation(CARRY_COLS)
+        out[r, :3 * CARRY_COLS] = _carry_row(perm, a, b)
+        out[r, 3 * CARRY_COLS] = SEP
+        for i, j in enumerate(picks):
+            out[r, 3 * CARRY_COLS + 1 + 2 * i] = CARRY_NAME0 + j
+            out[r, 3 * CARRY_COLS + 2 + 2 * i] = CARRY_DIGIT0 + (a[j] + b[j] + c[j]) % 10
+        r += 1
+    return out
+
+
+def carry_quads(n, k, rng):
+    """Test quads for dependency length k (one query per row, 4n rows in the order G, K, G2, K2 per quad):
+    G / K differ only in one digit of column j = q - k (sum >= 10 vs <= 8), columns j+1..q-1 sum to 9, so the answer flips
+    with the carry (counterfactual pair); for k >= 2, G2 / K2 are the same pair with one middle column changed from 9 to
+    8 or 10 (one digit), so toggling column j must NOT change the answer (dependency control). Returns (tokens, has_ctrl)."""
+    spec = carry_spec(1)
+    out = np.zeros((4 * n, spec['length']), dtype=np.int64)
+    for i in range(n):
+        qcol = int(rng.integers(k, CARRY_COLS))
+        j = qcol - k
+        a, b = rng.integers(0, 10, CARRY_COLS), rng.integers(0, 10, CARRY_COLS)
+        for m in range(j + 1, qcol):
+            a[m], b[m] = _pair_with_sum(rng, 9)
+        bj = int(rng.integers(2, 9))  # b_j in 2..8: a_j <= 8 - b_j (sum <= 8) and a'_j >= 10 - b_j (sum >= 10)
+        b[j] = bj
+        a_kill, a_gen = int(rng.integers(0, 9 - bj)), int(rng.integers(10 - bj, 10))
+        perm = rng.permutation(CARRY_COLS)
+        variants = []
+        for gen in (1, 0):
+            aa = a.copy(); aa[j] = a_gen if gen else a_kill
+            variants.append((aa, b.copy()))
+        if k >= 2:
+            m = int(rng.integers(j + 1, qcol))
+            up = bool(rng.integers(2))  # sum 9 -> 10 (carry 1 from m) or -> 8 (carry 0 from m), one digit; one choice per quad
+            for gen in (1, 0):
+                aa, bb = variants[1 - gen][0].copy(), b.copy()
+                if up and aa[m] < 9:
+                    aa[m] += 1
+                elif up:
+                    bb[m] += 1
+                elif aa[m] > 0:
+                    aa[m] -= 1
+                else:
+                    bb[m] -= 1
+                variants.append((aa, bb))
+        else:
+            variants += variants[:2]
+        for v, (aa, bb) in enumerate(variants):
+            dd = aa + bb
+            _, c = _carry_k(dd)
+            row = out[4 * i + v]
+            row[:3 * CARRY_COLS] = _carry_row(perm, aa, bb)
+            row[3 * CARRY_COLS] = SEP
+            row[3 * CARRY_COLS + 1] = CARRY_NAME0 + qcol
+            row[3 * CARRY_COLS + 2] = CARRY_DIGIT0 + (aa[qcol] + bb[qcol] + c[qcol]) % 10
+    return out, k >= 2
