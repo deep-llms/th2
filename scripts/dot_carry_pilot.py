@@ -33,22 +33,25 @@ QUADS = 512  # 2,048 rows per k and set
 SETS = dict(measurement=877, calibration=878)
 
 
+LINKED = False  # carry16_linked (Gemini R22): per-row random column labels, linked quadruples (L_j, L_{j-1}, a_j, b_j)
+
+
 def config(queries):
-    return Config(**cp.MODEL, **carry_spec(queries))
+    return Config(**cp.MODEL, **carry_spec(queries, LINKED))
 
 
 def eval_sets(quads=QUADS):
     out = {}
     for name, seed in SETS.items():
         rng = np.random.default_rng(seed)
-        out[name] = {k: carry_quads(quads, k, rng) for k in TEST_K}
+        out[name] = {k: carry_quads(quads, k, rng, LINKED) for k in TEST_K}
     return out
 
 
 def measure(model, arm, sets, depths, device):
     model.eval()
     res = {}
-    p0 = 3 * 16 + 1  # the query name; its answer follows
+    p0 = (4 if LINKED else 3) * 16 + 1  # the query name; its answer follows
     try:
         with torch.no_grad(), measurement_runtime(device), anchor_runtime(device):
             for name, by_k in sets.items():
@@ -72,6 +75,53 @@ def measure(model, arm, sets, depths, device):
     return res
 
 
+def stepread_loss(model, arm, x, kq, R):
+    """R22 (Claude's B): one R-pass forward with gradient through every pass; the answer of a query with dependency length k
+    is read at pass min(k + 1, R) (T_out / coda / head on that pass's state), all in the same run ('lastread': pass R)."""
+    states, ctx = [], {}
+    orig = model._recur
+
+    def rec(s, e, pos, segments, a=None, **kw):
+        out = orig(s, e, pos, segments, a, **kw)
+        states.append(out)
+        ctx.update(e=e, pos=pos, segments=segments, a=a)
+        return out
+    model._recur = rec
+    try:
+        model.eval_mode = dict(steps=int(R))
+        model.hidden(x, native_path(arm))
+    finally:
+        model._recur = orig
+        model.eval_mode = {}
+    base = (4 if LINKED else 3) * 16 + 1
+    q = kq.shape[1]
+    pos_q = torch.arange(q, device=x.device) * 2 + base  # the query name positions; their answers follow
+    target = x[:, pos_q + 1]
+    kk = kq
+    if MODE == 'retainperm':  # Gemini R22 control: the same multi-pass loss with the read passes permuted within each row
+        perm = torch.argsort(torch.rand(kq.shape, device=kq.device), dim=1)
+        kk = torch.gather(kq, 1, perm)
+    start = torch.clamp(kk + 1, max=R)
+    if MODE in ('retain', 'retainperm'):  # B-Retain (Gemini R22): read at every pass t >= k + 1 (compute, then keep)
+        sel = {t: (start <= t).float() for t in range(int(start.min()), R + 1)}
+    elif MODE == 'stepread':
+        sel = {t: (start == t).float() for t in sorted(set(start.flatten().tolist()))}
+    else:  # lastread
+        sel = {R: torch.ones_like(kq, dtype=torch.float32)}
+    loss, count = 0., 0.
+    for t, m in sel.items():
+        h = model.readout_hidden(model._out(states[t - 1], ctx['e'], ctx['pos'], ctx['segments'], ctx['a']))[:, pos_q]
+        logits = F.linear(h, model.embed.weight).float()
+        ce = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), target.reshape(-1), reduction='none').view_as(target)
+        loss = loss + (ce * m).sum()
+        count = count + m.sum()
+    return loss / count
+
+
+MODE = 'standard'  # 'standard' | 'depthk' (a2: R = k + 1 per step) | 'stepread' (B) | 'lastread' (B's control) |
+# 'retain' (B-Retain, Gemini R22: every pass t >= k + 1 up to max k + 2) | 'retainperm' (its permuted-read control)
+
+
 def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATCH, depths=TEST_R, quads=QUADS):
     out.mkdir(parents=True, exist_ok=False)
     SPECS[arm] = dict(SPECS[arm], steps=steps)
@@ -88,15 +138,32 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
         for step in range(steps):
             for g in opt.param_groups:
                 g['lr'] = model.lr(step, steps, peak)
-            R = int(rng.integers(r_train[0], r_train[1] + 1))
-            model.train()
-            model.train_steps = (max(R - 2, 0), min(R, 2))
             n_open = 1 + min(len(TRAIN_K) - 1, int(step / (.5 * steps / len(TRAIN_K))))  # open k one by one over half
-            x = torch.as_tensor(carry_batch(batch, TRAIN_K[:n_open], rng, QUERIES), device=device)
+            model.train()
             opt.zero_grad(set_to_none=True)
+            if MODE == 'standard':
+                R = int(rng.integers(r_train[0], r_train[1] + 1))
+                model.train_steps = (max(R - 2, 0), min(R, 2))
+                x = torch.as_tensor(carry_batch(batch, TRAIN_K[:n_open], rng, QUERIES, linked=LINKED), device=device)
+                with torch.autocast(device, dtype=torch.bfloat16, enabled=device == 'cuda'):
+                    tl = model.token_losses(x, native_path(arm))
+                    loss = tl[:, 1::2].mean()  # answers only
+            elif MODE == 'depthk':  # a2 (Fan 2409.15647 style): one k per step, R = k + 1, gradient through every pass
+                kk = int(TRAIN_K[int(rng.integers(n_open))])
+                R = kk + 1
+                model.train_steps = (0, R)
+                x = torch.as_tensor(carry_batch(batch, (kk,), rng, QUERIES, linked=LINKED), device=device)
+                with torch.autocast(device, dtype=torch.bfloat16, enabled=device == 'cuda'):
+                    tl = model.token_losses(x, native_path(arm))
+                    loss = tl[:, 1::2].mean()
+            else:  # stepread / lastread / retain / retainperm: mixed k in one batch, every pass with gradient
+                R = int(TRAIN_K[n_open - 1]) + (2 if MODE in ('retain', 'retainperm') else 1)
+                model.train_steps = (0, R)
+                xa, kq = carry_batch(batch, TRAIN_K[:n_open], rng, QUERIES, return_k=True, linked=LINKED)
+                x, kq = torch.as_tensor(xa, device=device), torch.as_tensor(kq, device=device)
+                with torch.autocast(device, dtype=torch.bfloat16, enabled=device == 'cuda'):
+                    loss = stepread_loss(model, arm, x, kq, R)
             with torch.autocast(device, dtype=torch.bfloat16, enabled=device == 'cuda'):
-                tl = model.token_losses(x, native_path(arm))
-                loss = tl[:, 1::2].mean()  # answers only
                 if getattr(model, 'aux', None) is not None:
                     loss = loss + model.aux
             loss.backward()
@@ -110,9 +177,15 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
                 (out/'progress.json').write_text(json.dumps(log[-1] | dict(total=steps)) + '\n')
     train_seconds = time.time() - started
     results = measure(model, arm, sets, depths, device)
+    matched = {}  # every k read at R = k + 1 (the depth-k recipes' rule), and k + 3
+    for k in TEST_K:
+        for extra in (1, 3):
+            r = measure(model, arm, {'measurement': {k: sets['measurement'][k]}}, (k + extra,), device)
+            matched[f'{k}+{extra}'] = r['measurement'][str(k + extra)][str(k)]
     torch.save(dict(model=model.state_dict(), arm=arm, seed=seed), out/'terminal.pt')
-    summary = dict(task='carry16', arm=arm, seed=seed, params=params, steps=steps, batch=batch, queries=QUERIES,
-                   r_train=list(r_train), backprop=2, train_k=TRAIN_K, train_seconds=train_seconds, results=results, log=log)
+    summary = dict(task='carry16_linked' if LINKED else 'carry16', arm=arm, seed=seed, mode=MODE, params=params, steps=steps, batch=batch, queries=QUERIES,
+                   r_train=list(r_train), backprop=2 if MODE == 'standard' else 'all', train_k=TRAIN_K,
+                   train_seconds=train_seconds, results=results, matched=matched, log=log)
     (out/'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     for R in depths:
         m = results['measurement'][str(R)]
@@ -131,7 +204,11 @@ def main():
     p.add_argument('--r-train', type=int, nargs=2, default=(2, 4))
     p.add_argument('--depths', type=int, nargs='+', default=list(TEST_R))
     p.add_argument('--quads', type=int, default=QUADS)
+    p.add_argument('--mode', default='standard', choices=('standard', 'depthk', 'stepread', 'lastread', 'retain', 'retainperm'))
+    p.add_argument('--linked', action='store_true')
     a = p.parse_args()
+    global MODE, LINKED
+    MODE, LINKED = a.mode, bool(a.linked)
     train(a.arm, a.seed, Path(a.out), a.device, a.steps, tuple(a.r_train), a.batch, tuple(a.depths), a.quads)
 
 

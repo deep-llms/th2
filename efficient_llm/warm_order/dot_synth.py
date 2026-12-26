@@ -224,9 +224,16 @@ def chainL_batch(n, ks, rng, chain_len, queries=1):
 CARRY_COLS, CARRY_DIGIT0, CARRY_NAME0 = 16, 16, 32  # digits 0..9 -> tokens 16..25, names P0..P15 -> 32..47 (< VOCAB)
 
 
-def carry_spec(queries=1):
-    q = int(queries)
-    return dict(length=3 * CARRY_COLS + 1 + 2 * q, prefix=3 * CARRY_COLS + 1 + (1 if q == 1 else 0))
+CARRY_LABEL0, CARRY_LABELS = 48, 64  # carry16_linked (Gemini R22): per-row random column labels from tokens 48..111
+
+
+def carry_width(linked=False):
+    return 4 if linked else 3
+
+
+def carry_spec(queries=1, linked=False):
+    q, w = int(queries), carry_width(linked)
+    return dict(length=w * CARRY_COLS + 1 + 2 * q, prefix=w * CARRY_COLS + 1 + (1 if q == 1 else 0))
 
 
 def _carry_k(d):
@@ -248,20 +255,37 @@ def _pair_with_sum(rng, s):
     return a, s - a
 
 
-def _carry_row(perm, a, b):
-    row = np.zeros(3 * CARRY_COLS, dtype=np.int64)
+def _carry_row(perm, a, b, labels=None):
+    """labels None: fixed names P_j (carry16); labels (16,): per-row random labels, each column written as the linked
+    quadruple (L_j, L_{j-1}, a_j, b_j) with L_{-1} = END (carry16_linked: one lookup per step down the columns)."""
+    if labels is None:
+        row = np.zeros(3 * CARRY_COLS, dtype=np.int64)
+        for slot, j in enumerate(perm):
+            row[3 * slot:3 * slot + 3] = (CARRY_NAME0 + j, CARRY_DIGIT0 + a[j], CARRY_DIGIT0 + b[j])
+        return row
+    row = np.zeros(4 * CARRY_COLS, dtype=np.int64)
     for slot, j in enumerate(perm):
-        row[3 * slot:3 * slot + 3] = (CARRY_NAME0 + j, CARRY_DIGIT0 + a[j], CARRY_DIGIT0 + b[j])
+        row[4 * slot:4 * slot + 4] = (labels[j], labels[j - 1] if j > 0 else END, CARRY_DIGIT0 + a[j], CARRY_DIGIT0 + b[j])
     return row
 
 
-def carry_batch(n, ks, rng, queries=8, p9=.5):
+def _carry_labels(rng, linked):
+    return (CARRY_LABEL0 + rng.choice(CARRY_LABELS, CARRY_COLS, replace=False)) if linked else None
+
+
+def _carry_name(j, labels):
+    return CARRY_NAME0 + j if labels is None else labels[j]
+
+
+def carry_batch(n, ks, rng, queries=8, p9=.5, return_k=False, linked=False):
     """Training rows: column sums are 9 with probability p9 (otherwise uniform over the other sums), then up to `queries`
     distinct query columns whose dependency length is in ks (k levels balanced). Returns tokens (n, 49 + 2q) int64."""
     q = int(queries)
     levels = sorted({int(x) for x in ks})
-    spec = carry_spec(q)
+    spec = carry_spec(q, linked)
+    W = carry_width(linked) * CARRY_COLS
     out = np.zeros((n, spec['length']), dtype=np.int64)
+    kq = np.zeros((n, q), dtype=np.int64)
     sums_not9 = [s for s in range(19) if s != 9]
     r = 0
     while r < n:
@@ -281,21 +305,24 @@ def carry_batch(n, ks, rng, queries=8, p9=.5):
         if len(picks) < q:
             continue  # resample the row (rare with p9 = 0.5)
         perm = rng.permutation(CARRY_COLS)
-        out[r, :3 * CARRY_COLS] = _carry_row(perm, a, b)
-        out[r, 3 * CARRY_COLS] = SEP
+        labels = _carry_labels(rng, linked)
+        out[r, :W] = _carry_row(perm, a, b, labels)
+        out[r, W] = SEP
         for i, j in enumerate(picks):
-            out[r, 3 * CARRY_COLS + 1 + 2 * i] = CARRY_NAME0 + j
-            out[r, 3 * CARRY_COLS + 2 + 2 * i] = CARRY_DIGIT0 + (a[j] + b[j] + c[j]) % 10
+            out[r, W + 1 + 2 * i] = _carry_name(j, labels)
+            out[r, W + 2 + 2 * i] = CARRY_DIGIT0 + (a[j] + b[j] + c[j]) % 10
+            kq[r, i] = k[j]
         r += 1
-    return out
+    return (out, kq) if return_k else out
 
 
-def carry_quads(n, k, rng):
+def carry_quads(n, k, rng, linked=False):
     """Test quads for dependency length k (one query per row, 4n rows in the order G, K, G2, K2 per quad):
     G / K differ only in one digit of column j = q - k (sum >= 10 vs <= 8), columns j+1..q-1 sum to 9, so the answer flips
     with the carry (counterfactual pair); for k >= 2, G2 / K2 are the same pair with one middle column changed from 9 to
     8 or 10 (one digit), so toggling column j must NOT change the answer (dependency control). Returns (tokens, has_ctrl)."""
-    spec = carry_spec(1)
+    spec = carry_spec(1, linked)
+    W = carry_width(linked) * CARRY_COLS
     out = np.zeros((4 * n, spec['length']), dtype=np.int64)
     for i in range(n):
         qcol = int(rng.integers(k, CARRY_COLS))
@@ -307,6 +334,7 @@ def carry_quads(n, k, rng):
         b[j] = bj
         a_kill, a_gen = int(rng.integers(0, 9 - bj)), int(rng.integers(10 - bj, 10))
         perm = rng.permutation(CARRY_COLS)
+        labels = _carry_labels(rng, linked)
         variants = []
         for gen in (1, 0):
             aa = a.copy(); aa[j] = a_gen if gen else a_kill
@@ -331,8 +359,8 @@ def carry_quads(n, k, rng):
             dd = aa + bb
             _, c = _carry_k(dd)
             row = out[4 * i + v]
-            row[:3 * CARRY_COLS] = _carry_row(perm, aa, bb)
-            row[3 * CARRY_COLS] = SEP
-            row[3 * CARRY_COLS + 1] = CARRY_NAME0 + qcol
-            row[3 * CARRY_COLS + 2] = CARRY_DIGIT0 + (aa[qcol] + bb[qcol] + c[qcol]) % 10
+            row[:W] = _carry_row(perm, aa, bb, labels)
+            row[W] = SEP
+            row[W + 1] = _carry_name(qcol, labels)
+            row[W + 2] = CARRY_DIGIT0 + (aa[qcol] + bb[qcol] + c[qcol]) % 10
     return out, k >= 2
