@@ -50,13 +50,15 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     res = {}
     for cfg in a.configs:
-        st['cfg'] = cfg
+        # 'tau<x>+<hook>' (R16): a fixed test tau together with a recurrence hook such as hfzm0.1
+        tau_part, hook = (cfg.split('+', 1) if '+' in cfg else (cfg, cfg))
+        st['cfg'] = hook if tau_part.startswith('tau') and '+' in cfg else cfg
         res[cfg] = {}
         for R in a.depths:
             t0 = time.time()
             model.eval_mode = dict(steps=int(R))
-            if cfg.startswith('tau'):  # R09 / R14 control for D2: a fixed test-time tau at every pass >= 2
-                model.eval_mode['cac_tau'] = float(cfg[3:])
+            if tau_part.startswith('tau'):  # R09 / R14 control for D2: a fixed test-time tau at every pass >= 2
+                model.eval_mode['cac_tau'] = float(tau_part[3:])
             tot, n = 0., 0
             with torch.inference_mode(), measurement_runtime(a.device), anchor_runtime(a.device):
                 for i in range(0, len(sel), a.batch):
