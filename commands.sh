@@ -1,27 +1,16 @@
-#1 +45+a
-#th2-wbpa-dot-dotgoc5-20261226-a01
+#1 +40+a
+#th2-wbpa-dot-c8read-20261226-p01
 set -uo pipefail
-export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
-printf 'Council R11 (agreed): SUBMIT DOT goc near equal time seed 5 (eqw2_eqtx_2x: mean R 1.5, 71%% one-loop steps, backprop 1, 214,976 steps = the data cap) on its own GPU, so the shallow Pareto point has a clean second seed; stops nothing\n'
+printf 'READ-ONLY: the chain8 milestone, the chain24 v2 D1 / D2 pilots, CQP progress and probe, fit progress and pool status; no process is touched\n'
 date -u
-hostname
-PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
 O=/mnt/local/_outputs/deep-llms_th2
-pooldir=$O/dot_pool_20261223
-pool=$pooldir/state
-out=$O/dot_wbpa_dotgoc5_20261226
-src=$out/src
+PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
 P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
-if [ -e "$out" ]; then echo BATCH_ALREADY_SUBMITTED; "$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" | tail -n 25; exit 0; fi
-test -x "$PY"
-mkdir -p "$src/docs/results/local_rows_20261126"
-cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
-cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
-(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
-wc -l "$out/src.sha256"
-(cd "$src" && "$PY" -u scripts/node_gpu_pool.py submit --pool "$pool" --base "$out/run" --log "$out/supervisor.log" --rows "$data/norm/local_rows_e2x" --requests "$data/downstream/requests.json" --downstream-r1 --downstream-depths 1 2 4 8 16 32 --downstream-meta "$src/resources/downstream_math_20261216/downstream_3task_meta.npz" --env DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 --jobs "5:${P}eqw2_eqtx_2x") || echo SUBMIT_FAILED
-sleep 30
-"$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" | head -n 30 | cut -c1-200 || true
-tail -n 6 "$pooldir/daemon.log" | cut -c1-250
-nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
+echo '=== chain8'; grep -v Warning $O/dot_chain8_20261226/log_job.txt 2>/dev/null | tail -n 16; cat $O/dot_chain8_20261226/cap4/s4/progress.json 2>/dev/null; echo
+echo '=== chain24 v2 D1 / D2'; grep -v Warning $O/dot_chainv2_20261226/log_job.txt 2>/dev/null | grep -E "START|END|^R(1|4|8|16|32) " | tail -n 16
+for f in $O/dot_wbpa_fixhxcqp_20261225/run/s4/${P}tr_m4b2_cqp_eqtx_2x $O/dot_wbpa_cap2_20261226/run/s4/${P}tr_cap2_eqtx_2x $O/dot_wbpa_cap2cac_20261226/run/s4/${P}tr_cap2_cac_eqtx_2x $O/dot_wbpa_r11_20261226/run/s4/${P}tr_cap2_apr_eqtx_2x $O/dot_wbpa_r11_20261226/run/s5/${P}tr_cap2_eqtx_2x $O/dot_wbpa_m3s6_20261226/run/s6/${P}tr_m2b2_eqt_2x $O/dot_wbpa_dotgoc5_20261226/run/s5/${P}eqw2_eqtx_2x; do
+  printf '%s ' "${f##*${P}}"; "$PY" -c "import json,sys;p=json.load(open(sys.argv[1]));print('step',p.get('step'),'/',p.get('total'),'elapsed',round(p.get('elapsed',0)))" "$f/progress.json" 2>/dev/null || echo 'no progress'; test -f "$f/summary.json" && echo "   summary present"
+done
+echo '=== r7 probes'; tail -n 8 $O/dot_r7probe_20261226/log_job.txt 2>/dev/null
+POOL=$O/dot_pool_20261223
+"$PY" "$POOL/src/scripts/node_gpu_pool.py" status --pool "$POOL/state" 2>/dev/null | sed -n '/"queue"/,/"notes"/p' | cut -c1-170
