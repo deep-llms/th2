@@ -1,27 +1,54 @@
-#1 +45+a
-#th2-wbpa-dot-sphlm-20261226-a01
+#1 +40+a
+#th2-wbpa-dot-sph3read-20261226-p01
 set -uo pipefail
-export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
-printf 'Council R14 (agreed by Codex / Gemini / Claude): SUBMIT the sphere T_in (state normalised to unit RMS before the anchor, zero parameters) on DCLM s4 - (a) on the DOT-Cap2 base (R 1 / 2 only, 195,904 steps) and (b) on E3 exact (mean R 5, backprop 2, 139,712 steps); both run when the next GPUs free; stops nothing\n'
+printf 'READ-ONLY: chain12 three-seed results (sphere-only s5 / s6, base s6, D2 s6 with the past-cap hard freeze), DCLM progress of the pool jobs, pool status and GPU memory; no process is touched\n'
 date -u
-hostname
-PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
 O=/mnt/local/_outputs/deep-llms_th2
-pooldir=$O/dot_pool_20261223
-pool=$pooldir/state
-out=$O/dot_wbpa_sphlm_20261226
-src=$out/src
-P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
-if [ -e "$out" ]; then echo BATCH_ALREADY_SUBMITTED; "$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" | tail -n 25; exit 0; fi
-test -x "$PY"
-mkdir -p "$src/docs/results/local_rows_20261126"
-cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
-cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
-(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
-wc -l "$out/src.sha256"
-(cd "$src" && "$PY" -u scripts/node_gpu_pool.py submit --pool "$pool" --base "$out/run" --log "$out/supervisor.log" --rows "$data/norm/local_rows_e2x" --requests "$data/downstream/requests.json" --downstream-r1 --downstream-depths 1 2 4 8 16 32 --downstream-meta "$src/resources/downstream_math_20261216/downstream_3task_meta.npz" --env DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 --jobs "4:${P}tr_cap2_sph_eqtx_2x" "4:${P}tr_m4b2_sph_eqtx_2x") || echo SUBMIT_FAILED
-sleep 30
-"$PY" "$pooldir/src/scripts/node_gpu_pool.py" status --pool "$pool" | head -n 30 | cut -c1-200 || true
-tail -n 6 "$pooldir/daemon.log" | cut -c1-250
+PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
+cat $O/dot_sph3_20261226/log_a.txt $O/dot_sph3_20261226/log_b.txt 2>/dev/null
+"$PY" - <<'PYEOF'
+import json, os, glob, time
+O = '/mnt/local/_outputs/deep-llms_th2'
+runs = {'sphere_s5': f'{O}/dot_sph3_20261226/chain24_sphere_s5', 'sphere_s6': f'{O}/dot_sph3_20261226/chain24_sphere_s6',
+        'base_s6': f'{O}/dot_sph3_20261226/chain24_dot_s6', 'D2_s6': f'{O}/dot_sph3_20261226/chain24_cac4_s6'}
+def view(tag, res, Rs=('4', '6', '8', '12', '16', '32')):
+    m, p = res['measurement'], res.get('measurement_in4', {})
+    out = []
+    for R in Rs:
+        if R not in m:
+            continue
+        H = sum(m[R][k] for k in ('9', '10', '11')) / 3
+        mean = sum(m[R].values()) / len(m[R])
+        k14 = sum(m[R][k] for k in ('1', '2', '3', '4')) / 4
+        s = f'R{R} mean {100*mean:.1f} k1-4 {100*k14:.1f} H {100*H:.1f}'
+        if R in p:
+            pp = sum(p[R][k] for k in ('9', '10', '11')) / 3
+            s += f' S {100*(4*H-pp)/3:.1f}'
+        out.append(s)
+    print(tag, ' | '.join(out))
+for tag, d in runs.items():
+    f = f'{d}/summary.json'
+    if not os.path.exists(f):
+        print(tag, 'NOT_DONE'); continue
+    view(tag, json.load(open(f))['results'])
+    pf = f'{d}/post/post_cap.json'
+    if os.path.exists(pf):
+        for cfg, r in json.load(open(pf)).items():
+            if cfg != 'base':
+                view(f'{tag}+{cfg}', r)
+now = time.time()
+for b in ('dot_wbpa_cap2_20261226', 'dot_wbpa_cap2cac_20261226', 'dot_wbpa_r11_20261226', 'dot_wbpa_m3s6_20261226',
+          'dot_wbpa_dotgoc5_20261226', 'dot_wbpa_sphlm_20261226'):
+    for pj in sorted(glob.glob(f'{O}/{b}/run/**/progress.json', recursive=True)):
+        try:
+            g = json.load(open(pj))
+        except Exception as ex:
+            print('PROGRESS', b, 'unreadable', ex); continue
+        st, tot = g.get('step'), g.get('steps') or g.get('total_steps')
+        el = g.get('elapsed') or g.get('elapsed_s')
+        print('PROGRESS', pj.replace(O + '/', '')[-110:], 'step', st, '/', tot, 'elapsed', el, 'age_s', int(now - os.path.getmtime(pj)))
+PYEOF
+POOL=$O/dot_pool_20261223
+"$PY" "$POOL/src/scripts/node_gpu_pool.py" status --pool "$POOL/state" 2>/dev/null | sed -n '/"queue"/,/"notes"/p' | cut -c1-150
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
+tmux ls 2>/dev/null | cut -c1-60
