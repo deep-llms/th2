@@ -9,6 +9,7 @@ changes only passes t > m = the training cap (or t >= 2 where stated) at test ti
   vhold        Codex's control: attend(q_t, k_t, v_m) (all values held at pass m, new queries / keys)
   sdc<d0>      Gemini E1: for t >= 2, s_t = (1 - w) s_{t-1} + w s~_t, w = delta^2 / (delta^2 + d0^2),
                delta = |s~_t - s_{t-1}| / |s_{t-1}| per token
+  sdcm<d0>     the same gate only for t > m (in-cap passes unchanged)
   rmc          Gemini E2 (eval-only version on a plain checkpoint): for t > m, s_t = (1 - b) s_{t-1} + b s~_t,
                b = max(0.2, (m / t)^(2/3))
   rmcrev       Codex's control: the same b values over passes m+1..R in reverse order (same sum and sum of squares)
@@ -37,8 +38,8 @@ def install(model, st):
         st['t'] += 1
         t, m, cfg = st['t'], st['m'], st['cfg']
         out = orig_recur(s, e, pos, segments, a, **kw)
-        if cfg.startswith('sdc') and t >= 2:
-            d0 = float(cfg[3:])
+        if (cfg.startswith('sdcm') and t > m) or (cfg.startswith('sdc') and not cfg.startswith('sdcm') and t >= 2):
+            d0 = float(cfg[4:] if cfg.startswith('sdcm') else cfg[3:])  # sdcm<d0>: the same gate only past the cap
             delta = (out.float() - s.float()).norm(dim=-1, keepdim=True) / (s.float().norm(dim=-1, keepdim=True) + 1e-6)
             w = delta.square() / (delta.square() + d0 * d0)
             out = ((1 - w) * s.float() + w * out.float()).to(out.dtype)
