@@ -69,6 +69,8 @@ SPECS['chain24_cacfix4'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24
 # R13 (Gemini 02): P1 / Async-DOT (sphere T_in + per-token pass skipping p = 0.4 in training) and P2 / GRR-DOT (gated
 # register overwrite, d + 1 parameters); efficient_llm/warm_order/dot_recurrent.py _recur_p12
 SPECS['chain24_async'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=.4)}))
+SPECS['chain24_sphere'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=0.)}))  # sphere T_in only
+SPECS['chain24_asyrow'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=.4, row=True)}))
 SPECS['chain24_grr'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], grr=dict(b0=1.)))
 
 

@@ -2396,7 +2396,8 @@ class DotRecurrent(EmbeddingAnchor):
             out = self._recur_plain(sh, e, pos, segments, a, **kw)
         asy = self.f.get('async')
         if asy is not None and self.training and self._p12_t >= 2 and float(asy.get('p', .4)) > 0:
-            keep = (torch.rand(out.shape[:-1], device=out.device) < float(asy['p'])).to(out.dtype)[..., None]
+            shp = (out.shape[0], 1) if asy.get('row') else out.shape[:-1]  # Codex R13 control: one mask per row and pass
+            keep = (torch.rand(shp, device=out.device) < float(asy['p'])).to(out.dtype)[..., None]
             out = keep * s.to(out.dtype) + (1 - keep) * out
         return out
 
