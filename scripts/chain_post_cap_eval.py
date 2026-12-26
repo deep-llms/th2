@@ -158,7 +158,10 @@ def main():
     res = {}
     for cfg in a.configs:
         st['cfg'] = cfg
+        if cfg.startswith('tau'):  # Codex R14: a fixed test-time tau at every pass >= 2 (needs a cac model; base weights load)
+            model.eval_mode['cac_tau'] = float(cfg[3:])
         r = cp.measure(model, a.arm_name, sets, tuple(a.depths), a.device)
+        model.eval_mode.pop('cac_tau', None)
         res[cfg] = r
         for R in a.depths:
             acc = r['measurement'][str(R)]

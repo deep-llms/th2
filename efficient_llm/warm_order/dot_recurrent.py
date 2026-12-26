@@ -2384,7 +2384,9 @@ class DotRecurrent(EmbeddingAnchor):
         def hat(x):
             xf = x.float()
             return (xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + 1e-6)).to(x.dtype)
-        sh = hat(s)
+        where = (self.f.get('async') or {}).get('sphere', 'all')  # Codex R14: 'first' (pass 1 only) / 'later' (passes >= 2)
+        apply = where == 'all' or (where == 'first' and self._p12_t == 1) or (where == 'later' and self._p12_t >= 2)
+        sh = hat(s) if (apply or self.f.get('grr') is not None) else s
         grr = self.f.get('grr')
         if grr is not None:
             T = self.translators[0]

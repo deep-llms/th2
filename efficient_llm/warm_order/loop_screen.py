@@ -3218,6 +3218,8 @@ SPECS[f'{_P50}tr_cap2_p1_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotre
     SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], **{'async': dict(p=.4)}))
 SPECS[f'{_P50}tr_cap2_sph_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotrec=dict(
     SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], **{'async': dict(p=0.)}))
+# R14 (Codex 01 agreed (b)): the sphere T_in on E3 exact (equal steps with E3; zero parameters)
+SPECS[f'{_P50}tr_m4b2_sph_eqtx_2x'] = dict(SPECS[_E3X], dotrec=dict(SPECS[_E3X]['dotrec'], **{'async': dict(p=0.)}))
 SPECS[f'{_P50}tr_m4b2_snbp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=138368, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], snbp=dict()))
 # G3 / CLPC-Tin (Gemini, 25 Dec; latent predictive coding, rank 64, eta_R = min(1, 8 / R)) on E3 exact, with the council's

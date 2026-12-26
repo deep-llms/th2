@@ -70,6 +70,8 @@ SPECS['chain24_cacfix4'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24
 # register overwrite, d + 1 parameters); efficient_llm/warm_order/dot_recurrent.py _recur_p12
 SPECS['chain24_async'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=.4)}))
 SPECS['chain24_sphere'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=0.)}))  # sphere T_in only
+SPECS['chain24_sph1'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=0., sphere='first')}))
+SPECS['chain24_sph2'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=0., sphere='later')}))
 SPECS['chain24_asyrow'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=.4, row=True)}))
 SPECS['chain24_grr'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], grr=dict(b0=1.)))
 
