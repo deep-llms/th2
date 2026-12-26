@@ -3220,6 +3220,14 @@ SPECS[f'{_P50}tr_cap2_sph_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotr
     SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], **{'async': dict(p=0.)}))
 # R14 (Codex 01 agreed (b)): the sphere T_in on E3 exact (equal steps with E3; zero parameters)
 SPECS[f'{_P50}tr_m4b2_sph_eqtx_2x'] = dict(SPECS[_E3X], dotrec=dict(SPECS[_E3X]['dotrec'], **{'async': dict(p=0.)}))
+# R15 (Codex 01 agreed): the closest prior, Chen et al. 2609.19107's whole boundary design (pass 1 reads e, Norm(s) + alpha e
+# between passes and before the coda, no T_in / T_out) on the Cap2 and E3 bases (same steps)
+# alpha fixed at 1 (Codex R15): their Algorithm 1 reads alpha e at pass 1 while this code reads e, so alpha = 1 is the only
+# value at which the two coincide; 1 is also their default (0.707 was tuned for Loop-2)
+_BO_ALL1 = dict(final_t=False, tin_off=True, bo=dict(where='all', alpha=1.))
+SPECS[f'{_P50}tr_cap2_boall_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], **_BO_ALL1))
+SPECS[f'{_P50}tr_m4b2_boall_eqtx_2x'] = dict(SPECS[_E3X], dotrec=dict(SPECS[_E3X]['dotrec'], **_BO_ALL1))
 SPECS[f'{_P50}tr_m4b2_snbp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=138368, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], snbp=dict()))
 # G3 / CLPC-Tin (Gemini, 25 Dec; latent predictive coding, rank 64, eta_R = min(1, 8 / R)) on E3 exact, with the council's
