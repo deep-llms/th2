@@ -73,7 +73,8 @@ def make_batch(n, ks, rng):
 
 
 def test_k():
-    return tuple(k for k in TEST_K if k < CHAIN_LEN) if CHAIN_LEN != 8 else (1, 2, 3, 4, 5, 6, 7)
+    """chain24: the registered list; shorter chains: every k from 1 to chain length - 1 (Codex R12: chain12 needs 9-11)."""
+    return TEST_K if CHAIN_LEN == 24 else tuple(range(1, CHAIN_LEN))
 
 
 def levels_at(step, steps):
