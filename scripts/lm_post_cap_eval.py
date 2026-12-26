@@ -55,6 +55,8 @@ def main():
         for R in a.depths:
             t0 = time.time()
             model.eval_mode = dict(steps=int(R))
+            if cfg.startswith('tau'):  # R09 / R14 control for D2: a fixed test-time tau at every pass >= 2
+                model.eval_mode['cac_tau'] = float(cfg[3:])
             tot, n = 0., 0
             with torch.inference_mode(), measurement_runtime(a.device), anchor_runtime(a.device):
                 for i in range(0, len(sel), a.batch):
