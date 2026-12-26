@@ -63,6 +63,9 @@ def nodes():
     return C24_CHAINS * CHAIN_LEN
 
 
+# R14 ablation: D2 trained with a FIXED tau = 0.675 (the mean of U[0.35, 1]) - random strength vs a weaker anchor
+SPECS['chain24_cacfix4'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'],
+                                                                  cac=dict(tmin=.35, rmax=4, fixed=.675)))
 # R13 (Gemini 02): P1 / Async-DOT (sphere T_in + per-token pass skipping p = 0.4 in training) and P2 / GRR-DOT (gated
 # register overwrite, d + 1 parameters); efficient_llm/warm_order/dot_recurrent.py _recur_p12
 SPECS['chain24_async'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=.4)}))

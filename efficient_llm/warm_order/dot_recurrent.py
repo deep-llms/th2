@@ -1735,7 +1735,8 @@ class DotRecurrent(EmbeddingAnchor):
             if self.training and torch.is_grad_enabled():
                 if getattr(self, '_cac_gen', None) is None:
                     self._cac_gen = torch.Generator().manual_seed(int(cac.get('seed', 20261226)))
-                self._cac_tau = tmin + (1. - tmin) * float(torch.rand((), generator=self._cac_gen))
+                fx = cac.get('fixed')  # ablation (R14): a fixed training tau instead of the random one
+                self._cac_tau = float(fx) if fx is not None else tmin + (1. - tmin) * float(torch.rand((), generator=self._cac_gen))
             else:
                 R, fixed = int(n) + int(k), self.eval_mode.get('cac_tau')
                 self._cac_tau = (float(fixed) if fixed is not None else
