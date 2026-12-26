@@ -81,6 +81,8 @@ SPECS['chain24_boall'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_d
                                                                 bo=dict(where='all', alpha=1.)))  # their default (0.707 = Loop-2 tuned)
 # the other closest prior (prior_sphere_agent.md): Bai et al. 2611.34276's exact flow alpha * N(s) + Delta * B N(e), as L250c
 SPECS['chain24_bai'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], final_t=False, tin_off=True, bai=True))
+SPECS['chain24_botin'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], tin_off=True,
+                                                                bo=dict(where='tin', alpha=1.)))  # R15: Chen at T_in only, T_out kept
 SPECS['chain24_asyrow'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=.4, row=True)}))
 SPECS['chain24_grr'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], grr=dict(b0=1.)))
 

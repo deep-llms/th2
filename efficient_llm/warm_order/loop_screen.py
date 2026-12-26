@@ -3228,6 +3228,10 @@ _BO_ALL1 = dict(final_t=False, tin_off=True, bo=dict(where='all', alpha=1.))
 SPECS[f'{_P50}tr_cap2_boall_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotrec=dict(
     SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], **_BO_ALL1))
 SPECS[f'{_P50}tr_m4b2_boall_eqtx_2x'] = dict(SPECS[_E3X], dotrec=dict(SPECS[_E3X]['dotrec'], **_BO_ALL1))
+# R15 (Gemini Job 1B, pending council): Chen's operator in place of T_in only, DOT's T_out kept (pass 1 reads e, later
+# passes Norm(s) + 1.0 e) - differs from the sphere T_in RMSNorm(rms(s) + W n(e)) only by W n(e) -> e and the outer norm
+SPECS[f'{_P50}tr_cap2_botin_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], tin_off=True, bo=dict(where='tin', alpha=1.)))
 SPECS[f'{_P50}tr_m4b2_snbp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=138368, dotrec=dict(
     SPECS[f'{_P50}tr_m4b2_eqtx_2x']['dotrec'], snbp=dict()))
 # G3 / CLPC-Tin (Gemini, 25 Dec; latent predictive coding, rank 64, eta_R = min(1, 8 / R)) on E3 exact, with the council's

@@ -2483,8 +2483,8 @@ class DotRecurrent(EmbeddingAnchor):
                     h = t1(s, e).to(h.dtype)
             if getattr(self, 'tout_lambda', None) is not None:  # L243: the scalar exit skip s + lambda * e
                 h = h + self.tout_lambda.to(h.dtype) * e.to(h.dtype)
-            if getattr(self, 'bo_alpha', None) is not None:  # L249: Chen et al.'s boundary operator Norm(s) + alpha e
-                h = _bo_norm(h) + self.bo_alpha.to(h.dtype) * e.to(h.dtype)
+            if getattr(self, 'bo_alpha', None) is not None and self.f['bo'].get('where') != 'tin':  # L249: Chen et al.'s
+                h = _bo_norm(h) + self.bo_alpha.to(h.dtype) * e.to(h.dtype)                     # Norm(s) + alpha e at the exit
             if self.f.get('bai'):  # L250c: Bai et al.'s cross-stage residual - the raw prelude output added before the coda
                 h = h + e.to(h.dtype)
             alt = self.f.get('tout_alt')  # L250f (the user's doc, 'most informative next test'): T_in kept, exit forms
@@ -3781,7 +3781,13 @@ class DotPair(DotRecurrent):
         #   bo=dict(where='all'), final_t=False, tin_off=True: their whole boundary design (pass 1 reads e, BO between
         #   passes and before the coda, one shared alpha) on the DOT backbone and recipe
         bo = f.get('bo')
-        if bo is not None:
+        if bo is not None and bo.get('where') == 'tin':
+            # R15 (Gemini Job 1B): Chen's operator in place of T_in only (pass 1 reads e, later passes Norm(s) + alpha e);
+            # DOT's own T_out is kept, so a comparison with the sphere T_in isolates W n(e) and the outer norm
+            if (not self.final_t or not f.get('tin_off') or f.get('layout') != 'pair' or f.get('t_roles')
+                    or f.get('tout_skip') or f.get('tout_every')):
+                raise ValueError("bo where='tin': pair layout, final_t=True, tin_off=True")
+        elif bo is not None:
             if (bo.get('where') not in ('out', 'all') or self.final_t or f.get('tout_skip') or f.get('tout_every')
                     or f.get('t_roles') or f.get('layout') != 'pair'
                     or bool(f.get('tin_off')) != (bo['where'] == 'all')):  # L250h: full backprop allowed (Chen's recipe)
@@ -4078,7 +4084,7 @@ class DotPair(DotRecurrent):
                 delta = F.softplus(self.bai_dt.float())
                 alpha = torch.exp(-torch.exp(self.bai_theta.float()))
                 h = (alpha * self.bai_norm_b(s).float() + delta * self.bai_B(emb).float()).to(s.dtype)
-        elif dsig is None and self.f.get('bo', {}).get('where') == 'all':
+        elif dsig is None and (self.f.get('bo') or {}).get('where') in ('all', 'tin'):
             # L249: Chen et al. 2609.19107's boundary operator in place of T_in - the first pass reads s0 = e unchanged,
             # every later pass Norm(s) + alpha e (the same parameter-free map and alpha as before the coda)
             h = s if int(loop or 1) < 2 else _bo_norm(s) + self.bo_alpha.to(s.dtype) * e.to(s.dtype)
