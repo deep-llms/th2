@@ -118,8 +118,13 @@ def stepread_loss(model, arm, x, kq, R):
     return loss / count
 
 
+RMAX_EXTRA = 2  # retain / retainperm: R = max k + RMAX_EXTRA (2 -> R 6 at k <= 4; --rmax-extra 6 -> R 10)
 MODE = 'standard'  # 'standard' | 'depthk' (a2: R = k + 1 per step) | 'stepread' (B) | 'lastread' (B's control) |
 # 'retain' (B-Retain, Gemini R22: every pass t >= k + 1 up to max k + 2) | 'retainperm' (its permuted-read control)
+
+
+POST = []
+MATCHED = True
 
 
 def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATCH, depths=TEST_R, quads=QUADS):
@@ -157,7 +162,7 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
                     tl = model.token_losses(x, native_path(arm))
                     loss = tl[:, 1::2].mean()
             else:  # stepread / lastread / retain / retainperm: mixed k in one batch, every pass with gradient
-                R = int(TRAIN_K[n_open - 1]) + (2 if MODE in ('retain', 'retainperm') else 1)
+                R = int(TRAIN_K[n_open - 1]) + (RMAX_EXTRA if MODE in ('retain', 'retainperm', 'lastread') else 1)
                 model.train_steps = (0, R)
                 xa, kq = carry_batch(batch, TRAIN_K[:n_open], rng, QUERIES, return_k=True, linked=LINKED)
                 x, kq = torch.as_tensor(xa, device=device), torch.as_tensor(kq, device=device)
@@ -178,13 +183,23 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
     train_seconds = time.time() - started
     results = measure(model, arm, sets, depths, device)
     matched = {}  # every k read at R = k + 1 (the depth-k recipes' rule), and k + 3
-    for k in TEST_K:
+    for k in (TEST_K if MATCHED else ()):
         for extra in (1, 3):
             r = measure(model, arm, {'measurement': {k: sets['measurement'][k]}}, (k + extra,), device)
             matched[f'{k}+{extra}'] = r['measurement'][str(k + extra)][str(k)]
+    post = {}
+    if POST:  # R22: the published stabilisers on this checkpoint (hard freeze 2510.14961, KV holding 2611.29704)
+        import scripts.chain_post_cap_eval as pce
+        cap = (int(TRAIN_K[-1]) + RMAX_EXTRA) if MODE in ('retain', 'retainperm', 'lastread') else int(TRAIN_K[-1]) + 1 if MODE != 'standard' else int(r_train[1])
+        st = dict(t=0, m=cap, cfg='base', vm={})
+        pce.install(model, st)
+        for cfg in POST:
+            st['cfg'] = cfg
+            post[cfg] = measure(model, arm, {'measurement': sets['measurement']}, tuple(R for R in depths if R >= 4), device)
+        st['cfg'] = 'base'
     torch.save(dict(model=model.state_dict(), arm=arm, seed=seed), out/'terminal.pt')
-    summary = dict(task='carry16_linked' if LINKED else 'carry16', arm=arm, seed=seed, mode=MODE, params=params, steps=steps, batch=batch, queries=QUERIES,
-                   r_train=list(r_train), backprop=2 if MODE == 'standard' else 'all', train_k=TRAIN_K,
+    summary = dict(post=post, task='carry16_linked' if LINKED else 'carry16', arm=arm, seed=seed, mode=MODE, params=params, steps=steps, batch=batch, queries=QUERIES,
+                   r_train=list(r_train), backprop=2 if MODE == 'standard' else 'all', train_k=TRAIN_K, rmax_extra=RMAX_EXTRA,
                    train_seconds=train_seconds, results=results, matched=matched, log=log)
     (out/'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     for R in depths:
@@ -206,9 +221,16 @@ def main():
     p.add_argument('--quads', type=int, default=QUADS)
     p.add_argument('--mode', default='standard', choices=('standard', 'depthk', 'stepread', 'lastread', 'retain', 'retainperm'))
     p.add_argument('--linked', action='store_true')
+    p.add_argument('--rmax-extra', type=int, default=2)
+    p.add_argument('--no-matched', action='store_true', help='skip the R = k + 1 / k + 3 readings (CPU smoke tests)')
+    p.add_argument('--post', nargs='*', default=[], help='evaluation-only hooks on the final checkpoint (chain_post_cap_eval '
+                   'configs: hfzm0.15, kvhold, vhold, ...) with m = the training R max')
     a = p.parse_args()
-    global MODE, LINKED
-    MODE, LINKED = a.mode, bool(a.linked)
+    global MODE, LINKED, RMAX_EXTRA
+    MODE, LINKED, RMAX_EXTRA = a.mode, bool(a.linked), int(a.rmax_extra)
+    POST[:] = list(a.post)
+    global MATCHED
+    MATCHED = not a.no_matched
     train(a.arm, a.seed, Path(a.out), a.device, a.steps, tuple(a.r_train), a.batch, tuple(a.depths), a.quads)
 
 
