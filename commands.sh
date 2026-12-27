@@ -1,42 +1,54 @@
-#1 +60+a
-#th2-o35g-dot-r31dbf-20261228-a01
-printf 'o35g (council R31, all three agree): DBF-DOT (dual-bus hand-off / exit sub-layer fork, +18,432 params) on M3 + sph1 d768, 2x, 170,752 steps, seeds 4 / 5 on GPUs 3 / 4 in place of the R30 DC-shared s4 / DC-exit s4 waiters (those controls now wait for DC-full to pass); a waiter that already started its job is kept; results go to the R30 run folder next to the M3 + sph1 base; stops only my own not-yet-started waiter sessions dot_r30w_3 / dot_r30w_4\n'
-date -u
+#1 +1500+a
+#th2-o35g-dot-dclm-pack-20261228-a01
 set -uo pipefail
-O=/mnt/local/_outputs/deep-llms_th2
+printf 'CPU-ONLY RESULTS PACK (o35g): the five DCLM direct runs (Cap2 s6, Cap2 + sphere T_in s5 / s6, Cap2 + sph1 s5 / s6; summary.json, calibration.jsonl, per-item downstream at every depth, compact native downstream) into one tar.gz; never signals a process\n'
+date -u
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
-r30=$O/dot_o35g_r30dc_20261228
-out=$O/dot_o35g_r31dbf_20261228
-src=$out/src
-P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
-if [ -e "$out" ]; then echo BATCH_ALREADY_STARTED; tmux ls | grep -E "dot_r31w|dot_r30w"; exit 0; fi
-mkdir -p "$src/docs/results/local_rows_20261126"
-cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
-cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
-grep -q "def install_dbf" "$src/scripts/dbf_dot.py" && grep -q "tr_m2b2_sph1_{_tag}_eqt_2x" "$src/efficient_llm/warm_order/loop_screen.py" && grep -q "only at the" "$src/scripts/dbf_dot.py" || { echo OLD_SRC; exit 0; }
-(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
-common="--base $r30/run --rows $data/norm/local_rows_e2x --requests $data/downstream/requests.json --downstream-r1 --downstream-depths 1 2 4 8 16 32 --downstream-meta $src/resources/downstream_math_20261216/downstream_3task_meta.npz --env DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1"
-(cd "$src" && "$PY" scripts/node_direct_jobs.py $common --gpu 3 --job "4:${P}tr_m2b2_sph1_dbf_eqt_2x" --dry-run 2>/dev/null | head -1 | cut -c1-160)
-s1=$O/dot_o35g_sph1_20261227/run
-for gj in "3 4:${P}tr_m2b2_sph1_dbf_eqt_2x $s1/direct_s5_${P}tr_cap2_sph1_eqtx_2x.json" "4 5:${P}tr_m2b2_sph1_dbf_eqt_2x $s1/direct_s6_${P}tr_cap2_sph1_eqtx_2x.json"; do
-  set -- $gj; i=$1; j=$2; st=$3
-  if grep -q "starting" "$r30/direct_$i.log" 2>/dev/null; then echo "GPU $i: the R30 waiter already started its job, kept: $(tail -1 $r30/direct_$i.log | cut -c1-100)"; continue; fi
-  tmux has-session -t dot_r30w_$i 2>/dev/null && tmux kill-session -t dot_r30w_$i && echo "stopped my waiter dot_r30w_$i (it had not started a job)"
-  cat > "$out/wait_$i.sh" <<RUN
-until grep -q '"ended"' "$st" 2>/dev/null; do sleep 60; done
-n=0
-while [ \$n -lt 5 ]; do
-  if [ "\$(nvidia-smi --id=$i --query-gpu=memory.used --format=csv,noheader,nounits | tr -d ' ')" -lt 8000 ]; then n=\$((n+1)); else n=0; fi
-  sleep 60
-done
-echo "GPU $i free at \$(date -u +%H:%M), starting $j"
-cd $src
-exec $PY -u scripts/node_direct_jobs.py $common --gpu $i --job $j
-RUN
-  tmux new-session -d -s dot_r31w_$i -c "$src" "bash $out/wait_$i.sh > $out/direct_$i.log 2>&1"
-  echo "WAITING GPU $i $j" | sed "s/$P//"
-done
-sleep 5
-tmux ls | grep -E "dot_r31w|dot_r30w|dot_r25dclm"
+O=/mnt/local/_outputs/deep-llms_th2
+n=0; until [ "$(cat $O/dot_o35g_r19c_20261227/run/direct_*.json $O/dot_o35g_sph1_20261227/run/direct_*.json 2>/dev/null | grep -c '"ended"')" -ge 5 ] || [ $n -ge 36 ]; do sleep 30; n=$((n+1)); done; echo "waited $((n*30)) s for the five DCLM jobs to end"
+cd "$O"
+CUDA_VISIBLE_DEVICES= nice -n 10 "$PY" -I - <<'PYEOF'
+import hashlib, json, shutil, sys, tarfile
+from pathlib import Path
+O = Path('/mnt/local/_outputs/deep-llms_th2')
+src = O/'dot_o35g_r19c_20261227'/'src'
+sys.path.insert(0, str(src))
+P = 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_'
+tgz = O/'dot_o35g_r19c_20261227'/'dclm_o35g_compact_a01.tar.gz'
+if tgz.exists():
+    print('EXPORT_EXISTS', tgz, tgz.stat().st_size, hashlib.sha256(tgz.read_bytes()).hexdigest()); sys.exit(0)
+import numpy as np
+from scripts.node_depth_items import compact
+meta = src/'resources'/'downstream_math_20261216'/'downstream_3task_meta.npz'
+stage = O/'dot_o35g_r19c_20261227'/'dclm_o35g_compact_a01'
+stage.mkdir()
+n, skipped = 0, []
+for batch in ('dot_o35g_r19c_20261227', 'dot_o35g_sph1_20261227'):
+    for st in sorted((O/batch/'run').glob('direct_*.json')):
+        print('STAGES', batch, st.name, {k: v['rc'] for k, v in json.loads(st.read_text())['stages'].items()})
+    for run in sorted((O/batch/'run').glob('s*/*')):
+        if run.name.startswith('qualification-') or not run.is_dir():
+            continue
+        s, a = run.parent.name, run.name.replace(P, '')
+        if not (run/'summary.json').exists():
+            skipped.append(f'{batch}/{s}/{a}')
+            continue
+        dst = stage/s/a
+        dst.mkdir(parents=True)
+        for f in sorted(run.iterdir()):
+            if f.name in ('summary.json', 'calibration.jsonl') or (f.name.startswith('downstream_items_r') and f.suffix == '.npz') \
+                    or (f.name.startswith('downstream_summary') and f.suffix == '.json'):
+                shutil.copy2(f, dst/f.name)
+        try:
+            arrays, summ = compact(json.loads((run/'downstream_scores.json').read_text()), meta)
+            np.savez_compressed(dst/'downstream_items_native.npz', **{k: v for k, v in arrays.items() if not k.endswith('_ll')})
+        except Exception as ex:
+            print('R1_COMPACT_FAILED', s, a, repr(ex)[:200])
+        print('RUN', s, a, sorted(p.name for p in dst.iterdir()))
+        n += 1
+print('NOT_YET', skipped)
+with tarfile.open(tgz, 'w:gz') as t:
+    t.add(stage, arcname='dclm_o35g_compact_a01')
+print('EXPORT', n, 'runs', tgz, tgz.stat().st_size, hashlib.sha256(tgz.read_bytes()).hexdigest())
+PYEOF
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
