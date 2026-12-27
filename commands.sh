@@ -1,66 +1,102 @@
-#d +a # o35g-dot-data-download-20261227-a01
-#models
---url https://huggingface.co/open-sci/open-sci-ref-v0.01-1.7b-dclm-300B-4096/resolve/9d02563017b25fd0a1e1849b7cd2bfd02b30d4e0/tokenizer.json /mnt/local/_data/deep-llms_th2/dot_data_20261128/tokenizer/tokenizer.json
---url https://huggingface.co/open-sci/open-sci-ref-v0.01-1.7b-dclm-300B-4096/resolve/9d02563017b25fd0a1e1849b7cd2bfd02b30d4e0/tokenizer_config.json /mnt/local/_data/deep-llms_th2/dot_data_20261128/tokenizer/tokenizer_config.json
---url https://huggingface.co/open-sci/open-sci-ref-v0.01-1.7b-dclm-300B-4096/resolve/9d02563017b25fd0a1e1849b7cd2bfd02b30d4e0/special_tokens_map.json /mnt/local/_data/deep-llms_th2/dot_data_20261128/tokenizer/special_tokens_map.json
-#datasets
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_02_of_10/local-shard_2_of_10/shard_00000249_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00000.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_05_of_10/local-shard_1_of_10/shard_00000144_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00001.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_01_of_10/local-shard_5_of_10/shard_00000048_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00002.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_09_of_10/local-shard_9_of_10/shard_00000157_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00003.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_01_of_10/local-shard_2_of_10/shard_00000138_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00004.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_07_of_10/local-shard_5_of_10/shard_00000006_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00005.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_06_of_10/local-shard_0_of_10/shard_00000089_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00006.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_06_of_10/local-shard_0_of_10/shard_00000027_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00007.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_02_of_10/local-shard_1_of_10/shard_00000110_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00008.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_06_of_10/local-shard_0_of_10/shard_00000084_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00009.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_08_of_10/local-shard_2_of_10/shard_00000119_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00010.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_07_of_10/local-shard_3_of_10/shard_00000148_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00011.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_03_of_10/local-shard_2_of_10/shard_00000022_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00012.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_06_of_10/local-shard_2_of_10/shard_00000175_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00013.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_03_of_10/local-shard_1_of_10/shard_00000051_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00014.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_09_of_10/local-shard_1_of_10/shard_00000140_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00015.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_06_of_10/local-shard_1_of_10/shard_00000036_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00016.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_06_of_10/local-shard_8_of_10/shard_00000236_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00017.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_08_of_10/local-shard_3_of_10/shard_00000200_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00018.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_03_of_10/local-shard_0_of_10/shard_00000214_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00019.parquet
---url https://huggingface.co/datasets/Rowan/hellaswag/resolve/218ec52e09a7e7462a5400043bb9a69a41d06b76/data/test-00000-of-00001.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/downstream/Rowan--hellaswag/data/test-00000-of-00001.parquet
---url https://huggingface.co/datasets/Rowan/hellaswag/resolve/218ec52e09a7e7462a5400043bb9a69a41d06b76/data/train-00000-of-00001.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/downstream/Rowan--hellaswag/data/train-00000-of-00001.parquet
---url https://huggingface.co/datasets/Rowan/hellaswag/resolve/218ec52e09a7e7462a5400043bb9a69a41d06b76/data/validation-00000-of-00001.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/downstream/Rowan--hellaswag/data/validation-00000-of-00001.parquet
---url https://huggingface.co/datasets/baber/piqa/resolve/142f6d7367fd9877f0fb3b5734ea6a545f54cdd1/piqa_test.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/downstream/baber--piqa/piqa_test.parquet
---url https://huggingface.co/datasets/baber/piqa/resolve/142f6d7367fd9877f0fb3b5734ea6a545f54cdd1/piqa_train.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/downstream/baber--piqa/piqa_train.parquet
---url https://huggingface.co/datasets/baber/piqa/resolve/142f6d7367fd9877f0fb3b5734ea6a545f54cdd1/piqa_validation.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/downstream/baber--piqa/piqa_validation.parquet
---url https://huggingface.co/datasets/allenai/ai2_arc/resolve/210d026faf9955653af8916fad021475a3f00453/ARC-Easy/test-00000-of-00001.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/downstream/allenai--ai2_arc/ARC-Easy/test-00000-of-00001.parquet
---url https://huggingface.co/datasets/allenai/ai2_arc/resolve/210d026faf9955653af8916fad021475a3f00453/ARC-Easy/train-00000-of-00001.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/downstream/allenai--ai2_arc/ARC-Easy/train-00000-of-00001.parquet
---url https://huggingface.co/datasets/allenai/ai2_arc/resolve/210d026faf9955653af8916fad021475a3f00453/ARC-Easy/validation-00000-of-00001.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/downstream/allenai--ai2_arc/ARC-Easy/validation-00000-of-00001.parquet
---url https://huggingface.co/datasets/EleutherAI/lambada_openai/resolve/900124bf3b8235c6daf21033af9948b3f07346c4/default/test/default.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/downstream/EleutherAI--lambada_openai/default/test/default.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_07_of_10/local-shard_5_of_10/shard_00000240_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00020.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_05_of_10/local-shard_8_of_10/shard_00000058_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00021.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_08_of_10/local-shard_6_of_10/shard_00000046_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00022.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_05_of_10/local-shard_2_of_10/shard_00000009_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00023.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_08_of_10/local-shard_4_of_10/shard_00000012_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00024.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_03_of_10/local-shard_7_of_10/shard_00000161_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00025.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_04_of_10/local-shard_6_of_10/shard_00000018_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00026.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_07_of_10/local-shard_2_of_10/shard_00000055_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00027.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_09_of_10/local-shard_3_of_10/shard_00000017_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00028.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_04_of_10/local-shard_0_of_10/shard_00000254_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00029.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_10_of_10/local-shard_1_of_10/shard_00000264_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00030.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_04_of_10/local-shard_0_of_10/shard_00000243_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00031.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_09_of_10/local-shard_2_of_10/shard_00000054_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00032.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_09_of_10/local-shard_0_of_10/shard_00000036_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00033.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_05_of_10/local-shard_1_of_10/shard_00000055_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00034.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_09_of_10/local-shard_6_of_10/shard_00000090_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00035.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_08_of_10/local-shard_1_of_10/shard_00000213_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00036.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_09_of_10/local-shard_6_of_10/shard_00000096_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00037.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_09_of_10/local-shard_6_of_10/shard_00000182_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00038.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_02_of_10/local-shard_4_of_10/shard_00000062_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00039.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_06_of_10/local-shard_9_of_10/shard_00000224_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00040.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_04_of_10/local-shard_6_of_10/shard_00000039_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00041.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_08_of_10/local-shard_4_of_10/shard_00000052_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00042.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_07_of_10/local-shard_3_of_10/shard_00000183_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00043.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_07_of_10/local-shard_4_of_10/shard_00000041_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00044.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_07_of_10/local-shard_1_of_10/shard_00000180_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00045.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_04_of_10/local-shard_4_of_10/shard_00000079_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00046.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_07_of_10/local-shard_6_of_10/shard_00000189_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00047.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_02_of_10/local-shard_2_of_10/shard_00000234_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00048.parquet
---url https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0-parquet/resolve/817d6752765f6a41261085171dd546b104f60626/filtered/OH_eli5_vs_rw_v2_bigram_200k_train/fasttext_openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train/processed_data/global-shard_02_of_10/local-shard_6_of_10/shard_00000059_processed.parquet /mnt/local/_data/deep-llms_th2/dot_data_20261128/raw/dclm/00049.parquet
+#1 +40+a
+#th2-o35g-dot-r25-20261227-a01
+set -uo pipefail
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1 CUBLAS_WORKSPACE_CONFIG=:4096:8 DOT_NO_CKPT_MAX=8
+printf 'New B200 (o35g). R25 phase 1 plus the four R24 training jobs (randR_fullbp, DASH-BP; the old node and its outputs are gone) on carry16_linked (sph1 base, R ~ U{1..6}, full backprop, last-pass loss, seeds 4 / 5): C0 plain; DC-DOT full / exit-adapter control / shared control; VPub value publication / generic gate / row-permuted change feature; lastread s5 reference; shared claim queue with a tmux waiter on free GPUs the pool does not need; stops nothing\n'
+date -u
+PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
+O=/mnt/local/_outputs/deep-llms_th2
+POOL=$O/dot_pool_20261223
+P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
+pout=$O/dot_r25_20261227
+if [ -e "$pout" ]; then echo R25_ALREADY_STARTED; exit 0; fi
+src=$pout/src
+mkdir -p "$src/docs/results/local_rows_20261126" "$pout/claim"
+cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
+cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
+grep -q "install_vpub" "$src/scripts/dot_carry_pilot.py" && [ -s "$src/scripts/dc_dot.py" ] && [ -s "$src/scripts/vpub_dot.py" ] && grep -q "pairbits" "$src/scripts/dot_carry_pilot.py" && grep -q "carry_width" "$src/efficient_llm/warm_order/dot_synth.py" || { echo OLD_SRC; exit 0; }
+J=$pout/jobs.txt
+C="\$PY -u -m scripts.dot_carry_pilot --arm chain24_sph1 --device cuda --linked --depths 1 2 3 4 5 6 8 10 12 16 24 32"
+F="--mode standard --full-bp --r-train 1 6"
+for s in 4 5; do
+  echo "$C $F --seed $s --out $pout/carryL_c0_s$s > $pout/carryL_c0_s$s.log 2>&1" >> $J
+  echo "$C $F --dc full --seed $s --out $pout/carryL_dcfull_s$s > $pout/carryL_dcfull_s$s.log 2>&1" >> $J
+  echo "$C $F --dc exit --seed $s --out $pout/carryL_dcexit_s$s > $pout/carryL_dcexit_s$s.log 2>&1" >> $J
+  echo "$C $F --vpub vpub --seed $s --out $pout/carryL_vpub_s$s > $pout/carryL_vpub_s$s.log 2>&1" >> $J
+  echo "$C $F --vpub generic --seed $s --out $pout/carryL_vgen_s$s > $pout/carryL_vgen_s$s.log 2>&1" >> $J
+  echo "$C $F --vpub perm --seed $s --out $pout/carryL_vperm_s$s > $pout/carryL_vperm_s$s.log 2>&1" >> $J
+  echo "$C $F --dc shared --seed $s --out $pout/carryL_dcshared_s$s > $pout/carryL_dcshared_s$s.log 2>&1" >> $J
+done
+echo "$C --r-train 2 4 --mode lastread --seed 5 --out $pout/carryL_lastread_s5 > $pout/carryL_lastread_s5.log 2>&1" >> $J
+# R24 training jobs (council-agreed R24; outputs were on the old node)
+echo "$C --r-train 2 6 --mode standard --full-bp --post hfzm0.15 --seed 4 --out $pout/carryL_randRfbp_s4 > $pout/carryL_randRfbp_s4.log 2>&1" >> $J
+echo "$C --r-train 2 4 --mode dash --dash-nmax 14 --post hfzm0.15 --seed 4 --out $pout/carryL_dash_s4 > $pout/carryL_dash_s4.log 2>&1" >> $J
+echo "$C --r-train 2 6 --mode standard --full-bp --post hfzm0.15 --seed 5 --out $pout/carryL_randRfbp_s5 > $pout/carryL_randRfbp_s5.log 2>&1" >> $J
+echo "$C --r-train 2 4 --mode dash --dash-nmax 14 --post hfzm0.15 --seed 5 --out $pout/carryL_dash_s5 > $pout/carryL_dash_s5.log 2>&1" >> $J
+# static value retention (vhold) on the C0 checkpoints: freeze points 2..6 scored on calibration and measurement (the point is
+# locked on calibration before measurement is read; Codex R25); each waits for its checkpoint
+for s in 4 5; do
+  echo "while [ ! -s $pout/carryL_c0_s$s/summary.json ]; do sleep 60; done; for m in 2 3 4 5 6; do $C --post vhold --cap \$m --eval-sets calibration measurement --eval-run $pout/carryL_c0_s$s --out $pout/vhold_c0_s${s}_m\$m; done > $pout/vhold_c0_s$s.log 2>&1" >> $J
+done
+wc -l < $J
+cat > "$pout/worker.sh" <<WORKER
+export CUBLAS_WORKSPACE_CONFIG=:4096:8 DOT_NO_CKPT_MAX=8 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1
+cd "$src"
+GPU=\$1; N=\$(wc -l < "$J"); PY="$PY"
+for i in \$(seq 1 \$N); do
+  mkdir "$pout/claim/\$i" 2>/dev/null || continue
+  line=\$(sed -n "\${i}p" "$J")
+  CUDA_VISIBLE_DEVICES=\$GPU bash -c "PY=\$PY; \$line"
+  echo "END \$i rc \$? GPU \$GPU \$(date -u +%H:%M) \$(echo \$line | cut -c1-90)"
+done
+echo "WORKER_DONE GPU \$GPU \$(date -u +%H:%M)"
+WORKER
+# waiter: every 60 s, start one worker per GPU that is free (< 1 GB, not in the pool's running map) beyond the pool's own
+# queued jobs, up to 4 workers; ends when 4 run or every job is claimed (at most 6 h)
+cat > "$pout/waiter.sh" <<WAITER
+pout="$pout"; PY="$PY"; POOL="$POOL"
+WAITER
+cat >> "$pout/waiter.sh" <<'WAITER'
+# idle GPUs for out-of-pool jobs: < 1 GB used AND not in the pool's "running" map (a pool job between its fit and its
+# downstream stages shows < 1 GB); prints a space-separated list
+pool_free_gpus() {
+  local busy
+  if [ ! -d "$POOL/state" ]; then  # fresh node, no pool yet: every GPU under 1 GB is free
+    nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits | awk -F', ' '$2 < 1024 {print $1}' | tr '\n' ' '
+    return 0
+  fi
+  busy=$("$PY" "$POOL/src/scripts/node_gpu_pool.py" status --pool "$POOL/state" 2>/dev/null | "$PY" -c "import json,sys
+try:
+    d = json.JSONDecoder().raw_decode(sys.stdin.read().lstrip())[0]; print(' '.join(str(k) for k in d.get('running', {})))
+except Exception:
+    print('ALL')" || echo ALL)
+  [ "$busy" = ALL ] && return 0
+  nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits | awk -F', ' -v busy=" $busy " '$2 < 1024 && index(busy, " " $1 " ") == 0 {print $1}' | tr '\n' ' '
+}
+for w in $(seq 1 90); do "$PY" -c "import torch, numpy" 2>/dev/null && break; sleep 60; done
+"$PY" -c "import torch; print('ENV_READY', torch.__version__, torch.cuda.device_count())" || { echo ENV_NOT_READY; exit 0; }
+started=""
+for it in $(seq 1 360); do
+  N=$(wc -l < "$pout/jobs.txt"); C=$(ls "$pout/claim" | wc -l)
+  [ "$C" -ge "$N" ] && { echo "ALL_CLAIMED $(date -u +%H:%M)"; break; }
+  [ -d "$POOL/state" ] || qlen=0
+  [ -d "$POOL/state" ] && qlen=$("$PY" "$POOL/src/scripts/node_gpu_pool.py" status --pool "$POOL/state" 2>/dev/null | "$PY" -c "import json,sys
+try:
+    print(len(json.JSONDecoder().raw_decode(sys.stdin.read().lstrip())[0].get('queue', [])))
+except Exception:
+    print(99)" || echo 99)
+  if [ "$qlen" -lt 99 ]; then
+    for g in $(pool_free_gpus | tr ' ' '\n' | sed '/^$/d' | tail -n +$((qlen + 1))); do
+      case " $started " in *" $g "*) continue;; esac
+      [ $(echo $started | wc -w) -ge 8 ] && break
+      tmux new-session -d -s dot_r25_$g "bash $pout/worker.sh $g > $pout/log_w$g.txt 2>&1"
+      started="$started $g"; echo "STARTED worker GPU $g $(date -u +%H:%M)"
+      sleep 50  # let the started job claim memory before the next free-GPU read
+    done
+  fi
+  [ $(echo $started | wc -w) -ge 8 ] && { echo "EIGHT_WORKERS $(date -u +%H:%M)"; break; }
+  sleep 60
+done
+WAITER
+tmux new-session -d -s dot_r25_wait "bash $pout/waiter.sh > $pout/log_waiter.txt 2>&1"
+sleep 3; tmux ls | grep dot_r25; wc -l < $J; nvidia-smi --query-gpu=index,memory.used --format=csv,noheader

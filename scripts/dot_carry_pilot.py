@@ -121,6 +121,8 @@ def stepread_loss(model, arm, x, kq, R):
 
 
 RMAX_EXTRA = 2  # retain / retainperm: R = max k + RMAX_EXTRA (2 -> R 6 at k <= 4; --rmax-extra 6 -> R 10)
+VPUB, VPUB_B0 = 'none', 3.  # VPub value publication (scripts/vpub_dot.py): 'vpub', 'generic', 'perm'
+DC, DC_RANK = 'none', 16  # DC-DOT draft / commit phases (scripts/dc_dot.py): 'full' or the 'shared' capacity control
 FULL_BP = False  # randR_fullbp (Gemini R23 job 1): the standard recipe with gradient through every pass
 DASH_NMAX = 14  # DASH-BP (Gemini R23 job 2): n ~ U{2..DASH_NMAX}
 
@@ -219,6 +221,15 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
     import scripts.loop_screen_study as study
     study.DEVICE = device
     model = study.build(config(QUERIES), arm, device, seed)
+    dc_core = None
+    if DC != 'none':  # DC-DOT (docs/DOT_DRAFT_COMMIT_RECURRENCE_20261226.md): installed before the optimizer is built
+        from scripts.dc_dot import install_dc
+        probe = torch.as_tensor(carry_batch(2, TRAIN_K, np.random.default_rng(7), QUERIES, linked=LINKED), device=device)
+        dc_core = install_dc(model, DC, probe, native_path(arm), rank=DC_RANK)
+    if VPUB != 'none':  # VPub (docs/DOT_RESEARCH_DIRECTIONS_20261226.md direction 1), before the optimizer is built
+        from scripts.vpub_dot import install_vpub
+        probe = torch.as_tensor(carry_batch(2, TRAIN_K, np.random.default_rng(7), QUERIES, linked=LINKED), device=device)
+        dc_core = install_vpub(model, VPUB, probe, native_path(arm), b0=VPUB_B0)
     peak = 6e-4 * SPECS[arm].get('lr_scale', 1.)
     opt = model.optimizer(peak)
     params = sum(p.numel() for p in model.parameters())
@@ -288,10 +299,25 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
             st['cfg'] = cfg
             post[cfg] = measure(model, arm, {'measurement': sets['measurement']}, tuple(R for R in depths if R >= 4), device)
         st['cfg'] = 'base'
-    torch.save(dict(model=model.state_dict(), arm=arm, seed=seed), out/'terminal.pt')
+    pdiv = None
+    if DC == 'full':
+        from scripts.dc_dot import phase_div
+        xs = torch.as_tensor(sets['measurement'][8][0][:256], device=device)
+        p0 = (4 if LINKED else 3) * 16 + 1
+        pdiv = {str(R): dict(zip(('all', 'query'), phase_div(model, xs, native_path(arm), R, p0))) for R in (2, 4, 8)}
+    gprof = None
+    if VPUB != 'none':
+        from scripts.vpub_dot import gate_profile
+        xs = torch.as_tensor(sets['measurement'][8][0][:256], device=device)
+        p0 = (4 if LINKED else 3) * 16 + 1
+        gprof = {str(R): gate_profile(model, xs, native_path(arm), R, p0) for R in (4, 8, 16)}
+    torch.save(dict(model=model.state_dict(), arm=arm, seed=seed, dc=DC, dc_rank=DC_RANK, vpub=VPUB, vpub_b0=VPUB_B0), out/'terminal.pt')
     summary = dict(post=post, task='carry16_linked' if LINKED else 'carry16', arm=arm, seed=seed, mode=MODE, params=params, steps=steps, batch=batch, queries=QUERIES,
                    r_train=list(r_train), backprop=('all' if FULL_BP else 2) if MODE == 'standard' else 'dash 2+2' if MODE == 'dash' else 'all',
                    dash_nmax=DASH_NMAX if MODE == 'dash' else None, train_k=TRAIN_K, rmax_extra=RMAX_EXTRA,
+                   dc=DC, dc_rank=DC_RANK if DC != 'none' else None, dc_core=dc_core, dc_params=sum(p.numel() for p in model.dc.parameters()) if DC != 'none' else 0,
+                   phase_div=pdiv, vpub=VPUB, vpub_b0=VPUB_B0 if VPUB != 'none' else None, gate_profile=gprof,
+                   vpub_params=sum(p.numel() for p in model.vpub.parameters()) if VPUB != 'none' else 0,
                    train_seconds=train_seconds, results=results, matched=matched, log=log)
     (out/'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     for R in depths:
@@ -313,6 +339,10 @@ def main():
     p.add_argument('--quads', type=int, default=QUADS)
     p.add_argument('--mode', default='standard', choices=('standard', 'depthk', 'stepread', 'lastread', 'retain', 'retainperm', 'dash'))
     p.add_argument('--full-bp', action='store_true', help='standard mode with gradient through every pass (randR_fullbp)')
+    p.add_argument('--dc', default='none', choices=('none', 'full', 'shared', 'exit'), help='DC-DOT draft / commit (scripts/dc_dot.py)')
+    p.add_argument('--vpub', default='none', choices=('none', 'vpub', 'generic', 'perm'), help='VPub (scripts/vpub_dot.py)')
+    p.add_argument('--vpub-b0', type=float, default=3.)
+    p.add_argument('--dc-rank', type=int, default=16)
     p.add_argument('--dash-nmax', type=int, default=14)
     p.add_argument('--linked', action='store_true')
     p.add_argument('--rmax-extra', type=int, default=2)
@@ -322,10 +352,18 @@ def main():
     p.add_argument('--eval-run', default=None, help='evaluation only: load DIR/terminal.pt and run --post configs '
                    '(incl. pcycle / pfix5) at --depths; writes DIR/post_eval.json')
     p.add_argument('--cap', type=int, default=6)
+    p.add_argument('--eval-sets', nargs='+', default=['measurement'], choices=('measurement', 'calibration'),
+                   help='--eval-run: the sets to score (calibration first to lock a freeze point, Codex R25)')
     a = p.parse_args()
     global MODE, LINKED, RMAX_EXTRA, FULL_BP, DASH_NMAX
     MODE, LINKED, RMAX_EXTRA = a.mode, bool(a.linked), int(a.rmax_extra)
     FULL_BP, DASH_NMAX = bool(a.full_bp), int(a.dash_nmax)
+    global DC, DC_RANK, VPUB, VPUB_B0
+    DC, DC_RANK, VPUB, VPUB_B0 = a.dc, int(a.dc_rank), a.vpub, float(a.vpub_b0)
+    if (DC != 'none' or VPUB != 'none') and (MODE != 'standard' or a.post or a.eval_run):
+        raise SystemExit('--dc / --vpub: standard mode only, without --post / --eval-run (their hooks would count passes too)')
+    if DC != 'none' and VPUB != 'none':
+        raise SystemExit('--dc and --vpub are separate arms')
     POST[:] = list(a.post)
     global MATCHED
     MATCHED = not a.no_matched
@@ -339,19 +377,19 @@ def main():
         for cfg in ['base'] + list(a.post):
             if cfg in ('pcycle', 'pfix5'):
                 undo = install_prefix_replay(model, cfg, a.cap)
-                res[cfg] = measure(model, a.arm, {'measurement': sets['measurement']}, tuple(a.depths), a.device)
+                res[cfg] = measure(model, a.arm, {k: sets[k] for k in a.eval_sets}, tuple(a.depths), a.device)
                 undo()
             elif cfg == 'base':
-                res[cfg] = measure(model, a.arm, {'measurement': sets['measurement']}, tuple(a.depths), a.device)
+                res[cfg] = measure(model, a.arm, {k: sets[k] for k in a.eval_sets}, tuple(a.depths), a.device)
             else:
                 import scripts.chain_post_cap_eval as pce
                 st = dict(t=0, m=a.cap, cfg=cfg, vm={})
                 o_r, o_h = model._recur, model.hidden
                 pce.install(model, st)
-                res[cfg] = measure(model, a.arm, {'measurement': sets['measurement']}, tuple(a.depths), a.device)
+                res[cfg] = measure(model, a.arm, {k: sets[k] for k in a.eval_sets}, tuple(a.depths), a.device)
                 model._recur, model.hidden = o_r, o_h
-            m = res[cfg]['measurement']
-            print('%-9s' % cfg, ' | '.join('R%s k5-8 %.1f k9-12 %.1f k1-2 %.1f' % (R, 100 * sum(m[R][str(k)]['pair'] for k in (5, 6, 7, 8)) / 4,
+            m = res[cfg][a.eval_sets[0]]
+            print('%-9s' % cfg, a.eval_sets[0][:5], ' | '.join('R%s k5-8 %.1f k9-12 %.1f k1-2 %.1f' % (R, 100 * sum(m[R][str(k)]['pair'] for k in (5, 6, 7, 8)) / 4,
                   100 * sum(m[R][str(k)]['pair'] for k in (9, 10, 11, 12)) / 4, 100 * sum(m[R][str(k)]['pair'] for k in (1, 2)) / 2)
                   for R in m), flush=True)
         Path(a.out).mkdir(parents=True, exist_ok=True)
