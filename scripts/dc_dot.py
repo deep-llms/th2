@@ -77,6 +77,29 @@ def find_core_blocks(model, probe_x, path, R=3):
     return core
 
 
+def core_modules(model, probe_x, path, R=3):
+    """The core blocks as modules: model.blocks entries and, on the LM DOT (1, 6, 1), the core_extra blocks, that run R
+    times in a forward of R passes (the carry / chain pilots have no core_extra: the same blocks as find_core_blocks)."""
+    mods = list(model.blocks) + list(getattr(model, 'core_extra', []))
+    counts = [0] * len(mods)
+    hs = [b.register_forward_hook(lambda m, i, o, j=j: counts.__setitem__(j, counts[j] + 1)) for j, b in enumerate(mods)]
+    try:
+        was = model.training
+        model.eval()
+        model.eval_mode['steps'] = R
+        with torch.no_grad():
+            model.hidden(probe_x, path)
+    finally:
+        model.eval_mode.pop('steps', None)
+        model.train(was)
+        for h in hs:
+            h.remove()
+    core = [mods[j] for j, c in enumerate(counts) if c == R]
+    if not core or any(c not in (1, R) for c in counts):
+        raise ValueError(f'unexpected block call counts {counts}')
+    return core
+
+
 def install_dc(model, kind, probe_x, path, rank=16):
     """Adds model.dc (registered before the optimizer is built) and the hooks; returns the core block indices."""
     if kind not in ('full', 'shared', 'exit'):
@@ -84,9 +107,10 @@ def install_dc(model, kind, probe_x, path, rank=16):
     if model.f.get('full_backprop'):
         raise ValueError('DC-DOT hooks count passes; activation checkpointing would re-run them')
     core = find_core_blocks(model, probe_x, path)
-    b0 = model.blocks[core[0]]
+    cmods = core_modules(model, probe_x, path)  # LM (1, 6, 1): blocks[1], blocks[2] and the four core_extra blocks
+    b0 = cmods[0]
     d, ff = b0.self_attn.o_proj.out_features, b0.mlp.down_proj.in_features
-    model.dc = DCParams(d, ff, len(core), kind, rank).to(next(model.parameters()).device)
+    model.dc = DCParams(d, ff, len(cmods), kind, rank).to(next(model.parameters()).device)
     dc = model.dc
     if kind == 'exit':
         return _install_exit(model, dc, core)
@@ -96,8 +120,7 @@ def install_dc(model, kind, probe_x, path, rank=16):
     def mode():
         return st['mode']  # None outside a core pass, else (phase, lora_on)
 
-    for ci, j in enumerate(core):
-        blk = model.blocks[j]
+    for ci, blk in enumerate(cmods):
 
         def norm_hook(m, i, o, ci=ci, sub=0):
             md = mode()
@@ -119,8 +142,11 @@ def install_dc(model, kind, probe_x, path, rank=16):
     orig_recur, orig_hidden = model._recur, model.hidden
 
     def hidden(x, path=None, **kw):
+        drawn = False
         if model.training and torch.is_grad_enabled():
-            n, k = model.train_steps if model.train_steps is not None else model.sample_steps(0)
+            if model.train_steps is None:  # Gemini R30: draw once and hand the same depth to the base forward
+                model.train_steps, drawn = model.sample_steps(0), True
+            n, k = model.train_steps
             R = int(n) + int(k)
         else:
             R = int(model.eval_mode.get('steps', model.mean_recurrence))
@@ -129,6 +155,8 @@ def install_dc(model, kind, probe_x, path, rank=16):
             return orig_hidden(x, path, **kw)
         finally:
             st['mode'] = None
+            if drawn:
+                model.train_steps = None
 
     def rec(s, e, pos, segments, a=None, *args, **kw):
         st['t'] += 1

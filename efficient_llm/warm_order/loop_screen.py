@@ -3238,6 +3238,16 @@ SPECS[f'{_P50}tr_m4b2_sph1_eqtx_2x'] = dict(SPECS[_E3X], dotrec=dict(SPECS[_E3X]
                                                                       **{'async': dict(p=0., sphere='first')}))
 SPECS[f'{_P50}tr_cap2_sph1_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_eqtx_2x'], dotrec=dict(
     SPECS[f'{_P50}tr_cap2_eqtx_2x']['dotrec'], **{'async': dict(p=0., sphere='first')}))
+# R30 (user, 28 Dec: "switch to DC-DOT if extrapolation is too hard"): DC-DOT on Cap2 + sph1 at d768 (rank 32), and the
+# capacity control (the same LoRA / gains at every pass, no phase); same steps as the base
+SPECS[f'{_P50}tr_cap2_sph1_dc_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_sph1_eqtx_2x'], dc=dict(kind='full', rank=32))
+SPECS[f'{_P50}tr_cap2_sph1_dcsh_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_sph1_eqtx_2x'], dc=dict(kind='shared', rank=32))
+# R30 round 2 (Gemini 02, Codex 01: Cap2 never trains draft -> draft): the M3 base (mean R 3, ~53% steps at R >= 3,
+# backprop 2, 170,752 steps) with pass-1 normalisation, and DC-DOT full / shared / exit (coda LoRA, matched count) on it
+_M3 = f'{_P50}tr_m2b2_eqt_2x'
+SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'] = dict(SPECS[_M3], dotrec=dict(SPECS[_M3]['dotrec'], **{'async': dict(p=0., sphere='first')}))
+for _k, _tag in (('full', 'dc'), ('shared', 'dcsh'), ('exit', 'dcex')):
+    SPECS[f'{_P50}tr_m2b2_sph1_{_tag}_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'], dc=dict(kind=_k, rank=32))
 SPECS[f'{_P50}tr_cap2_cacfix_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_cac_eqtx_2x'], dotrec=dict(
     SPECS[f'{_P50}tr_cap2_cac_eqtx_2x']['dotrec'], cac=dict(SPECS[f'{_P50}tr_cap2_cac_eqtx_2x']['dotrec']['cac'], fixed=.675)))
 SPECS[f'{_P50}tr_m4b2_snbp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=138368, dotrec=dict(
@@ -3324,7 +3334,14 @@ def make_model(config, arm):
     if spec.get('dotrec'):  # L24: recurrent DOT (fair recurrent-depth counterpart of Huginn); L27: the full cycling DOT
         from .dot_recurrent import DotCycle, DotPair, DotRecurrent
         kind = dict(cycle3=DotCycle, pair=DotPair).get(spec['dotrec'].get('layout'), DotRecurrent)
-        return kind(config, arm, spec)
+        model = kind(config, arm, spec)
+        if spec.get('dc'):  # R30 (user, 28 Dec): DC-DOT draft / commit phases (scripts/dc_dot.py), installed by hooks here
+            # so training and every evaluation stage (make_model + load_state_dict) get the same model.dc parameters
+            import torch
+            from scripts.dc_dot import install_dc
+            probe = torch.arange(32).remainder(97).view(2, 16)
+            install_dc(model, spec['dc']['kind'], probe, native_path(arm), rank=int(spec['dc'].get('rank', 32)))
+        return model
     if spec.get('schedule'):
         if spec.get('shared'):
             from .shared_heads import SharedHeadSchedule
