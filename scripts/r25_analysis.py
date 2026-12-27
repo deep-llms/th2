@@ -20,6 +20,8 @@ rng = np.random.default_rng(0)
 def load(B):
     runs = {}
     for d in glob.glob(f'{B}/carryL_*'):
+        if not os.path.isdir(d):
+            continue
         f = f'{d}/summary.json'
         if not os.path.exists(f):
             print('NO_SUMMARY', os.path.basename(d))
