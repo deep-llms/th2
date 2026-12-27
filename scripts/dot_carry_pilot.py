@@ -75,7 +75,8 @@ def measure(model, arm, sets, depths, device):
                         pb = (hq[:, 0] * hq[:, 1]).int().tolist()
                         row[str(k)] = dict(acc=float(hq.mean()), pair=float((hq[:, 0] * hq[:, 1]).mean()),
                                            quad=float(hq.prod(1).mean()) if has_ctrl else None,
-                                           pairbits=''.join(map(str, pb)))  # per-quad pair hits (Codex R23: paired bootstrap)
+                                           pairbits=''.join(map(str, pb)),  # per-quad pair hits (Codex R23: paired bootstrap)
+                                           quadbits=''.join(map(str, hq.prod(1).int().tolist())) if has_ctrl else None)  # R29
                     res[name][str(R)] = row
     finally:
         model.eval_mode.pop('steps', None)
@@ -199,6 +200,44 @@ def asos_loss(model, arm, x, kq, step):
     else:  # asosreplay
         w = torch.as_tensor(ASOS_REPLAY[step], device=x.device, dtype=L.dtype)[None].expand_as(L)
     return (w * L).sum(-1).mean()
+
+
+LDAC_SIGMA, LDAC_DELTA, LDAC_LAMBDA, LDAC_WARM = 0., .05, 0., 2000  # LDAC (Gemini R27 / council R29), off by default
+LDAC_LOG = {}
+
+
+def ldac_forward(model, arm, x, step):
+    """LDAC (council R29): standard last-pass CE with two training-only additions at every pass t >= 2. The input state
+    gets small sphere noise, s + sigma rms(s) xi (the sphere T_in then reads rms(s_hat + sigma xi)); and the Lorentz
+    penalty mean_i log(1 + |rms(s_t,i) - rms(s_{t-1,i})^detach|^2 / (d delta0^2)) over every token, averaged over the
+    passes 2..R, with lambda ramped 0 -> LDAC_LAMBDA over LDAC_WARM steps. Returns (CE, penalty)."""
+    orig, pen, cnt = model._recur, [], [0]
+
+    def hat(v):
+        vf = v.float()
+        return vf * torch.rsqrt(vf.square().mean(-1, keepdim=True) + 1e-6)
+
+    def rec(s, e, pos, segments, a=None, **kw):
+        cnt[0] += 1
+        s_in = s
+        if cnt[0] >= 2 and LDAC_SIGMA > 0:
+            r = s.float().square().mean(-1, keepdim=True).sqrt()
+            s_in = (s.float() + LDAC_SIGMA * r * torch.randn_like(s, dtype=torch.float32)).to(s.dtype)
+        out = orig(s_in, e, pos, segments, a, **kw)
+        if cnt[0] >= 2:
+            d2 = (hat(out) - hat(s).detach()).square().mean(-1)  # (B, T): squared sphere displacement / d
+            pen.append(torch.log1p(d2 / LDAC_DELTA ** 2).mean())
+        return out
+    model._recur = rec
+    try:
+        tl = model.token_losses(x, native_path(arm))
+    finally:
+        model._recur = orig
+    ce = tl[:, 1::2].mean()
+    p = torch.stack(pen).mean() if pen else ce.new_zeros(())
+    if step % 500 == 0:
+        LDAC_LOG[step] = dict(ce=float(ce.detach()), pen=float(p.detach()), passes=cnt[0])
+    return ce, p
 
 
 RMAX_EXTRA = 2  # retain / retainperm: R = max k + RMAX_EXTRA (2 -> R 6 at k <= 4; --rmax-extra 6 -> R 10)
@@ -341,8 +380,12 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
                 model.train_steps = (0, R) if FULL_BP else (max(R - 2, 0), min(R, 2))
                 x = torch.as_tensor(carry_batch(batch, TRAIN_K[:n_open], rng, QUERIES, linked=LINKED), device=device)
                 with torch.autocast(device, dtype=torch.bfloat16, enabled=device == 'cuda'):
-                    tl = model.token_losses(x, native_path(arm))
-                    loss = tl[:, 1::2].mean()  # answers only
+                    if LDAC_LAMBDA > 0 or LDAC_SIGMA > 0:  # LDAC (council R29)
+                        ce, pen = ldac_forward(model, arm, x, step)
+                        loss = ce + LDAC_LAMBDA * min(1., step / max(LDAC_WARM, 1)) * pen
+                    else:
+                        tl = model.token_losses(x, native_path(arm))
+                        loss = tl[:, 1::2].mean()  # answers only
             elif MODE == 'depthk':  # a2 (Fan 2409.15647 style): one k per step, R = k + 1, gradient through every pass
                 kk = int(TRAIN_K[int(rng.integers(n_open))])
                 R = kk + 1
@@ -413,7 +456,8 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
                    dc=DC, dc_rank=DC_RANK if DC != 'none' else None, dc_core=dc_core, dc_params=sum(p.numel() for p in model.dc.parameters()) if DC != 'none' else 0,
                    phase_div=pdiv, vpub=VPUB, vpub_b0=VPUB_B0 if VPUB != 'none' else None, gate_profile=gprof,
                    vpub_params=sum(p.numel() for p in model.vpub.parameters()) if VPUB != 'none' else 0,
-                   train_seconds=train_seconds, results=results, matched=matched, log=log)
+                   ldac=dict(sigma=LDAC_SIGMA, delta0=LDAC_DELTA, lam=LDAC_LAMBDA, warm=LDAC_WARM, log=LDAC_LOG) if (LDAC_LAMBDA > 0 or LDAC_SIGMA > 0) else None,
+                   fresh=SETS['fresh'], train_seconds=train_seconds, results=results, matched=matched, log=log)
     (out/'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     for R in depths:
         m = results['measurement'][str(R)]
@@ -438,6 +482,10 @@ def main():
     p.add_argument('--asos-warm', type=float, default=0., help='fraction of steps with flat pass weights before ASOS')
     p.add_argument('--asos-ramp-end', type=float, default=0., help='fraction of steps where the ASOS blend reaches --asos-alpha')
     p.add_argument('--asos-alpha', type=float, default=1., help='final blend weight of the ASOS weights (Gemini R28: 0.9)')
+    p.add_argument('--ldac-sigma', type=float, default=0., help='LDAC (council R29): sphere input noise at passes >= 2')
+    p.add_argument('--ldac-delta', type=float, default=.05, help='LDAC Lorentz width delta0')
+    p.add_argument('--ldac-lambda', type=float, default=0., help='LDAC penalty weight after the warm-up')
+    p.add_argument('--ldac-warm', type=int, default=2000, help='LDAC: steps of the linear lambda ramp from 0')
     p.add_argument('--asos-shrink', type=float, default=1., help='per-sample weight deviations scaled by this (Codex R28: 0.5)')
     p.add_argument('--fresh-seed', type=int, default=879, help='the fresh evaluation set (Codex R28: 880)')
     p.add_argument('--replay-from', default=None, help='asosreplay: the ASOS run folder (asos_weights.npy)')
@@ -469,6 +517,10 @@ def main():
     ASOS_WARM, ASOS_STEPS, ASOS_SHRINK = float(a.asos_warm), int(a.steps), float(a.asos_shrink)
     ASOS_RAMP_END, ASOS_ALPHA = float(a.asos_ramp_end), float(a.asos_alpha)
     SETS['fresh'] = int(a.fresh_seed)
+    global LDAC_SIGMA, LDAC_DELTA, LDAC_LAMBDA, LDAC_WARM
+    LDAC_SIGMA, LDAC_DELTA, LDAC_LAMBDA, LDAC_WARM = float(a.ldac_sigma), float(a.ldac_delta), float(a.ldac_lambda), int(a.ldac_warm)
+    if (LDAC_LAMBDA > 0 or LDAC_SIGMA > 0) and (a.mode != 'standard' or not a.full_bp):
+        raise ValueError('LDAC is defined on the standard full-backprop recipe')
     if a.mode == 'asosreplay':
         ASOS_REPLAY = np.load(Path(a.replay_from) / 'asos_weights.npy')
         if ASOS_REPLAY.shape[0] < a.steps or ASOS_REPLAY.shape[2] != ASOS_R:
