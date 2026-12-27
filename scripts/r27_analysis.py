@@ -41,6 +41,10 @@ def main(B):
             print(f'   {st[:5]} quad k9-12 ', ' '.join(f'R{R} {Q(m, R):5.1f}' for R in depths if R in m))
             print(f'   {st[:5]} quad k5-8  ', ' '.join(f'R{R} {Q(m, R, (5, 6, 7, 8)):5.1f}' for R in depths if R in m))
             print(f'   {st[:5]} pair k1-4  ', ' '.join(f'R{R} {Q(m, R, (1, 2, 3, 4), "pair"):5.1f}' for R in depths if R in m))
+        mf = sm['results']['fresh']
+        print('   fresh quad by k (rows k5..k12, cols R1..R12):')
+        for k in range(5, 13):
+            print('     k%-2d' % k, ' '.join('%5.1f' % (100 * (mf[R][str(k)].get('quad') or 0)) for R in ('1', '2', '3', '4', '5', '6', '8', '10', '12') if R in mf))
         mt = sm.get('matched') or {}
         if mt:
             print('   R=k+1 pair', ' '.join('%5.1f' % (100 * mt[f'{k}+1']['pair']) for k in range(1, 13)))

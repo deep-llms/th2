@@ -128,6 +128,10 @@ def stepread_loss(model, arm, x, kq, R):
 ASOS_R, ASOS_MU, ASOS_T = 5, .08, .15  # ASOS (Gemini R27): fixed R, per-pass completion cost, soft-min temperature
 ASOS_W = {}  # ASOS: recorded mean weights per (step, query slot) -> (R,) for the replay control
 ASOS_REPLAY = None  # asosreplay: (steps, Q, R) array of the ASOS run's mean weights, applied to every row
+ASOS_SHRINK = 1.  # Codex R28: w = wbar + s (w - wbar) per query slot (s 0.5: a quarter of the between-row variance)
+ASOS_WARM = 0.  # R28 candidate: fraction of the steps trained with flat weights (1 / R) before ASOS takes over
+ASOS_STEPS = 1
+ASOS_RAMP_END, ASOS_ALPHA = 0., 1.  # Gemini R28 candidate: alpha ramps 0 -> ASOS_ALPHA between ASOS_WARM and ASOS_RAMP_END
 
 
 def asos_loss(model, arm, x, kq, step):
@@ -169,6 +173,24 @@ def asos_loss(model, arm, x, kq, step):
             qtau = torch.softmax(-cost / ASOS_T, -1)
             inv = 1. / (R - torch.arange(R, device=x.device, dtype=Ld.dtype))  # 1 / (R - tau + 1) for tau = 1..R
             w = torch.cumsum(qtau * inv, -1)  # w_t = sum_{tau <= t} q_tau / (R - tau + 1)
+            frac = step / ASOS_STEPS  # Gemini R28 blend: w = (1 - alpha) / R + alpha w_ASOS; alpha 0 before ASOS_WARM,
+            if ASOS_RAMP_END > ASOS_WARM:  # then linear to ASOS_ALPHA at ASOS_RAMP_END, then held
+                alpha = ASOS_ALPHA * min(max((frac - ASOS_WARM) / (ASOS_RAMP_END - ASOS_WARM), 0.), 1.)
+            else:  # plain warm-up: flat weights for the first ASOS_WARM fraction of the steps
+                alpha = 0. if frac < ASOS_WARM else ASOS_ALPHA
+            if alpha < 1:
+                w = (1. - alpha) / R + alpha * w
+            if ASOS_SHRINK < 1:  # Codex R28: per-sample deviations shrunk toward the batch mean of each query slot
+                wbar = w.mean(0, keepdim=True)
+                w = wbar + ASOS_SHRINK * (w - wbar)
+            if step % 500 == 0:  # dispersion of the per-sample weights and their correlation with the CE (first query)
+                ld = Ld[:, 0].float(); w0 = w[:, 0].float()
+                cc = [float(torch.corrcoef(torch.stack([w0[:, t], ld[:, t]]))[0, 1]) if float(w0[:, t].std()) > 0 else 0.
+                      for t in range(R)]
+                ok = Ld[:, 0, -1] < 0.6931  # Codex R28: last-pass weight on rows the last pass gets right vs wrong (query 0)
+                wl = [float(w0[m_, -1].mean()) if bool(m_.any()) else None for m_ in (ok, ~ok)]
+                ASOS_W.setdefault('diag', {})[step] = dict(w_std=w.std(0).mean(0).float().cpu().tolist(), corr_q0=cc,
+                                                           w_last_right=wl[0], w_last_wrong=wl[1], frac_right=float(ok.float().mean()))
             ASOS_W[step] = w.mean(0).float().cpu().numpy()  # (Q, R)
             for k in range(1, 13):  # diagnosis: mean weights by dependency length
                 m = kq == k
@@ -382,10 +404,11 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
         np.save(out/'asos_weights.npy', steps_w)
         byk = {k: np.mean(v, 0).tolist() for k, v in ASOS_W.get('byk', {}).items()}
         (out/'asos_weights_by_k.json').write_text(json.dumps(byk) + '\n')
+        (out/'asos_diag.json').write_text(json.dumps(ASOS_W.get('diag', {})) + '\n')
     torch.save(dict(model=model.state_dict(), arm=arm, seed=seed, dc=DC, dc_rank=DC_RANK, vpub=VPUB, vpub_b0=VPUB_B0), out/'terminal.pt')
     summary = dict(post=post, task='carry16_linked' if LINKED else 'carry16', arm=arm, seed=seed, mode=MODE, params=params, steps=steps, batch=batch, queries=QUERIES,
                    r_train=list(r_train), cols=__import__('efficient_llm.warm_order.dot_synth', fromlist=['x']).CARRY_COLS,
-                   asos=dict(R=ASOS_R, mu=ASOS_MU, T=ASOS_T) if MODE in ('asos', 'asosreplay') else None, backprop=('all' if FULL_BP else 2) if MODE == 'standard' else 'dash 2+2' if MODE == 'dash' else 'all',
+                   asos=dict(R=ASOS_R, mu=ASOS_MU, T=ASOS_T, warm=ASOS_WARM, ramp_end=ASOS_RAMP_END, alpha=ASOS_ALPHA, shrink=ASOS_SHRINK, fresh=SETS['fresh']) if MODE in ('asos', 'asosreplay') else None, backprop=('all' if FULL_BP else 2) if MODE == 'standard' else 'dash 2+2' if MODE == 'dash' else 'all',
                    dash_nmax=DASH_NMAX if MODE == 'dash' else None, train_k=TRAIN_K, rmax_extra=RMAX_EXTRA,
                    dc=DC, dc_rank=DC_RANK if DC != 'none' else None, dc_core=dc_core, dc_params=sum(p.numel() for p in model.dc.parameters()) if DC != 'none' else 0,
                    phase_div=pdiv, vpub=VPUB, vpub_b0=VPUB_B0 if VPUB != 'none' else None, gate_profile=gprof,
@@ -412,6 +435,11 @@ def main():
     p.add_argument('--mode', default='standard', choices=('standard', 'depthk', 'stepread', 'lastread', 'retain', 'retainperm', 'dash', 'asos', 'asosreplay'))
     p.add_argument('--cols', type=int, default=16, help='carry columns (28: carry28_linked, council R27)')
     p.add_argument('--asos-r', type=int, default=5)
+    p.add_argument('--asos-warm', type=float, default=0., help='fraction of steps with flat pass weights before ASOS')
+    p.add_argument('--asos-ramp-end', type=float, default=0., help='fraction of steps where the ASOS blend reaches --asos-alpha')
+    p.add_argument('--asos-alpha', type=float, default=1., help='final blend weight of the ASOS weights (Gemini R28: 0.9)')
+    p.add_argument('--asos-shrink', type=float, default=1., help='per-sample weight deviations scaled by this (Codex R28: 0.5)')
+    p.add_argument('--fresh-seed', type=int, default=879, help='the fresh evaluation set (Codex R28: 880)')
     p.add_argument('--replay-from', default=None, help='asosreplay: the ASOS run folder (asos_weights.npy)')
     p.add_argument('--full-bp', action='store_true', help='standard mode with gradient through every pass (randR_fullbp)')
     p.add_argument('--dc', default='none', choices=('none', 'full', 'shared', 'exit'), help='DC-DOT draft / commit (scripts/dc_dot.py)')
@@ -437,6 +465,10 @@ def main():
     ds.CARRY_COLS = int(a.cols)
     global ASOS_R, ASOS_REPLAY
     ASOS_R = int(a.asos_r)
+    global ASOS_WARM, ASOS_STEPS, ASOS_SHRINK, ASOS_RAMP_END, ASOS_ALPHA
+    ASOS_WARM, ASOS_STEPS, ASOS_SHRINK = float(a.asos_warm), int(a.steps), float(a.asos_shrink)
+    ASOS_RAMP_END, ASOS_ALPHA = float(a.asos_ramp_end), float(a.asos_alpha)
+    SETS['fresh'] = int(a.fresh_seed)
     if a.mode == 'asosreplay':
         ASOS_REPLAY = np.load(Path(a.replay_from) / 'asos_weights.npy')
         if ASOS_REPLAY.shape[0] < a.steps or ASOS_REPLAY.shape[2] != ASOS_R:
