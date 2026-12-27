@@ -1,18 +1,12 @@
-#1 +600+a
-#th2-o35g-dot-r29read-20261228-a01
-printf 'READ-ONLY (o35g): R29 read - LDAC vs C0-Sphere on carry28_linked with the locked rule (scripts/r29_analysis.py: R* on calibration, fresh 881, new-solve count), the (c) step 2 pass-6 prefix swap, the (c) step 1 post-cap readings; R30 waiter state; no process is touched\n'
+#1 +40+a
+#th2-o35g-dot-state-r30-20261228-a01
+printf 'READ-ONLY (o35g): R30 DC-full progress and speed (progress.json), the five DCLM direct runs (stage rc, fit progress), the R30 waiters; GPUs; no process is touched\n'
 date -u
 O=/mnt/local/_outputs/deep-llms_th2
-PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-B=$O/dot_r29ldac_20261228
-n=0; until [ "$(cat $B/log_c0sph_s*.txt $B/log_ldac_s*.txt 2>/dev/null | grep -c '^END')" -ge 6 ] || [ $n -ge 18 ]; do sleep 30; n=$((n+1)); done; echo "waited $((n*30)) s"
-cat $B/log_*.txt 2>/dev/null
-for f in $B/*.log; do tail -c 600 "$f" | grep -q "Error\|Traceback" && { echo "ERR $f"; tail -4 "$f" | cut -c1-200; }; done
-"$PY" -I scripts/r29_analysis.py $B 2>&1 | cut -c1-420
-echo '=== (c) step 2: pass-6 prefix swap'
-grep -v "^PARITY" $B/patch.log 2>/dev/null | cut -c1-220
-echo '=== (c) step 1: post-cap readings (measurement set 877)'
-for f in $B/c1_*.log; do echo "--- $(basename $f .log)"; grep -E "^(base|pfix5|vhold) " "$f" | cut -c1-330; done
-echo '=== R30 waiters'
-for i in 0 1 2 3 4 5 6 7; do echo "GPU $i: $(tail -1 $O/dot_o35g_r30dc_20261228/direct_$i.log 2>/dev/null | cut -c1-150)"; done
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
+for d in $O/dot_o35g_r30dc_20261228 $O/dot_o35g_r19c_20261227 $O/dot_o35g_sph1_20261227; do
+  echo "== $(basename $d)"
+  for f in $d/run/direct_*.json; do [ -s "$f" ] && echo "$(basename $f | sed 's/dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_//') $(grep -o '"[a-z_0-9]*": {"rc": [0-9-]*' $f | tr '\n' ' ') $(grep -c '"ended"' $f)"; done
+  find $d/run -name progress.json -mmin -30 2>/dev/null | while read f; do echo "${f#$d/run/} $(tr -d '\n ' < $f | cut -c1-160)" | sed 's/dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_//'; done
+done
+for i in 0 1 2 3 4 5 6 7; do echo "R30 GPU $i: $(tail -1 $O/dot_o35g_r30dc_20261228/direct_$i.log 2>/dev/null | cut -c1-120 | sed 's/dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_//')"; done
