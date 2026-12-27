@@ -3248,6 +3248,9 @@ _M3 = f'{_P50}tr_m2b2_eqt_2x'
 SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'] = dict(SPECS[_M3], dotrec=dict(SPECS[_M3]['dotrec'], **{'async': dict(p=0., sphere='first')}))
 for _k, _tag in (('full', 'dc'), ('shared', 'dcsh'), ('exit', 'dcex')):
     SPECS[f'{_P50}tr_m2b2_sph1_{_tag}_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'], dc=dict(kind=_k, rank=32))
+# R31 (pending the council): DBF-DOT (dual-bus hand-off / exit sub-layer fork, +18,432 params) and its tied control
+for _k, _tag in (('dbf', 'dbf'), ('shared', 'dbfsh')):
+    SPECS[f'{_P50}tr_m2b2_sph1_{_tag}_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'], dbf=dict(kind=_k))
 SPECS[f'{_P50}tr_cap2_cacfix_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_cac_eqtx_2x'], dotrec=dict(
     SPECS[f'{_P50}tr_cap2_cac_eqtx_2x']['dotrec'], cac=dict(SPECS[f'{_P50}tr_cap2_cac_eqtx_2x']['dotrec']['cac'], fixed=.675)))
 SPECS[f'{_P50}tr_m4b2_snbp_eqtx_2x'] = dict(SPECS[f'{_P50}tr_m4b2_eqtx_2x'], steps=138368, dotrec=dict(
@@ -3341,6 +3344,11 @@ def make_model(config, arm):
             from scripts.dc_dot import install_dc
             probe = torch.arange(32).remainder(97).view(2, 16)
             install_dc(model, spec['dc']['kind'], probe, native_path(arm), rank=int(spec['dc'].get('rank', 32)))
+        if spec.get('dbf'):  # R31 (Gemini 02 design 1, pending the council): DBF-DOT dual-bus sub-layer fork
+            import torch
+            from scripts.dbf_dot import install_dbf
+            probe = torch.arange(32).remainder(97).view(2, 16)
+            install_dbf(model, spec['dbf']['kind'], probe, native_path(arm))
         return model
     if spec.get('schedule'):
         if spec.get('shared'):

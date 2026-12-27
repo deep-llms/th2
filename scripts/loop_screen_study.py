@@ -269,7 +269,7 @@ def qualify(base, seed, arm, config, rows, cal):
                         scale = .003 if name == 'attnres_dyn_b' else .02 if name.startswith('attnres_') else .3
                         p.copy_(torch.randn(p.shape, generator=g) * scale)
                         continue
-                    if name.startswith(('dc.gain', 'dc.gate')):  # R30 (Gemini): DC-DOT phase tables start at 1 for
+                    if name.startswith(('dc.gain', 'dc.gate', 'dbf.alpha', 'dbf.beta')):  # R30 / R31 (Gemini): DC / DBF tables start at 1 for
                         p.add_(torch.randn(p.shape, generator=g) * .05)  # both phases; perturb so parity tests both
                         continue
                     # code review F8 (12 Dec): every other all-zero-init tensor (sandwich / MASA / feedback / exit /
