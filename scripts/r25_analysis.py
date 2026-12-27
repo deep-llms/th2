@@ -32,8 +32,8 @@ def load(B):
     return runs
 
 
-def acc(m, R, g):
-    return 100 * float(np.mean([m[R][str(k)]['pair'] for k in GROUPS[g]]))
+def acc(m, R, g, key='pair'):
+    return 100 * float(np.mean([(m[R][str(k)].get(key) or 0) for k in GROUPS[g]]))
 
 
 def bits(m, R, g):
@@ -47,8 +47,10 @@ def boot(diffs):
     return 100 * d.mean(), 100 * np.quantile(bs, .025), 100 * np.quantile(bs, .975)
 
 
-def main(B):
-    runs = load(B)
+def main(*Bs):
+    runs, B = {}, Bs[0]
+    for b in Bs:  # several batch folders (e.g. seeds 4 / 5 and the seed-6 batch) merged by (arm, seed)
+        runs.update(load(b))
     seeds = sorted({s for _, s in runs})
     depths = ('1', '2', '4', '6', '8', '10', '12', '16', '32')
     print('== pair accuracy (%), measurement set; train seconds ==')
@@ -57,6 +59,8 @@ def main(B):
         print(f'{arm:9s} s{s} t={round(sm["train_seconds"])}s r_train={sm["r_train"]} dc={sm.get("dc")} vpub={sm.get("vpub")}')
         for g in GROUPS:
             print('   %-6s' % g, ' '.join('R%s %5.1f' % (R, acc(m, R, g)) for R in depths if R in m))
+        for g in HARD:  # Gemini R26: quad = G, K and both broken-middle controls right (no table-sum shortcut)
+            print('   quad %-6s' % g, ' '.join('R%s %5.1f' % (R, acc(m, R, g, 'quad')) for R in depths if R in m))
         if sm.get('phase_div'):
             print('   phase_div', {R: {k: round(v, 4) for k, v in d.items()} for R, d in sm['phase_div'].items()})
         if sm.get('gate_profile'):
@@ -67,7 +71,9 @@ def main(B):
     if ('c0', 4) not in runs:
         print('NO_C0_S4: rules not evaluated')
         return
-    vh = load_vhold(B)
+    vh = {}
+    for b in Bs:
+        vh.update(load_vhold(b))
     for A, controls, beyond in (('dcfull', ('c0', 'dcexit', 'dcshared'), '4'), ('vpub', ('c0', 'vgen', 'vperm'), '6')):
         if (A, 4) not in runs:
             continue
@@ -123,4 +129,4 @@ def load_vhold(B):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    main(*sys.argv[1:])

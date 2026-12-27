@@ -360,7 +360,7 @@ def main():
     FULL_BP, DASH_NMAX = bool(a.full_bp), int(a.dash_nmax)
     global DC, DC_RANK, VPUB, VPUB_B0
     DC, DC_RANK, VPUB, VPUB_B0 = a.dc, int(a.dc_rank), a.vpub, float(a.vpub_b0)
-    if (DC != 'none' or VPUB != 'none') and (MODE != 'standard' or a.post or a.eval_run):
+    if (DC != 'none' or VPUB != 'none') and (MODE != 'standard' or a.post or a.eval_run):  # train-time flags only
         raise SystemExit('--dc / --vpub: standard mode only, without --post / --eval-run (their hooks would count passes too)')
     if DC != 'none' and VPUB != 'none':
         raise SystemExit('--dc and --vpub are separate arms')
@@ -371,11 +371,22 @@ def main():
         from efficient_llm.warm_order.loop_screen import make_model
         model = make_model(config(QUERIES), a.arm).to(a.device)
         state = torch.load(Path(a.eval_run) / 'terminal.pt', map_location=a.device, weights_only=False)
+        probe = torch.as_tensor(carry_batch(2, TRAIN_K, np.random.default_rng(7), QUERIES, linked=LINKED), device=a.device)
+        if state.get('vpub', 'none') != 'none':  # Gemini R26 step 0b: evaluate VPub checkpoints with forced gates
+            from scripts.vpub_dot import install_vpub
+            install_vpub(model, state['vpub'], probe, native_path(a.arm), b0=state.get('vpub_b0', 3.))
+        if state.get('dc', 'none') != 'none':
+            from scripts.dc_dot import install_dc
+            install_dc(model, state['dc'], probe, native_path(a.arm), rank=state.get('dc_rank', 16))
         model.load_state_dict(state['model'])
         sets = eval_sets(a.quads)
         res = {}
         for cfg in ['base'] + list(a.post):
-            if cfg in ('pcycle', 'pfix5'):
+            if cfg in ('chg0', 'g1', 'chgrow', 'chgmean'):
+                model._vpub_state['force'] = cfg
+                res[cfg] = measure(model, a.arm, {k: sets[k] for k in a.eval_sets}, tuple(a.depths), a.device)
+                model._vpub_state['force'] = None
+            elif cfg in ('pcycle', 'pfix5'):
                 undo = install_prefix_replay(model, cfg, a.cap)
                 res[cfg] = measure(model, a.arm, {k: sets[k] for k in a.eval_sets}, tuple(a.depths), a.device)
                 undo()
@@ -389,8 +400,9 @@ def main():
                 res[cfg] = measure(model, a.arm, {k: sets[k] for k in a.eval_sets}, tuple(a.depths), a.device)
                 model._recur, model.hidden = o_r, o_h
             m = res[cfg][a.eval_sets[0]]
-            print('%-9s' % cfg, a.eval_sets[0][:5], ' | '.join('R%s k5-8 %.1f k9-12 %.1f k1-2 %.1f' % (R, 100 * sum(m[R][str(k)]['pair'] for k in (5, 6, 7, 8)) / 4,
-                  100 * sum(m[R][str(k)]['pair'] for k in (9, 10, 11, 12)) / 4, 100 * sum(m[R][str(k)]['pair'] for k in (1, 2)) / 2)
+            print('%-9s' % cfg, a.eval_sets[0][:5], ' | '.join('R%s k5-8 %.1f k9-12 %.1f quad9-12 %.1f k1-2 %.1f' % (R, 100 * sum(m[R][str(k)]['pair'] for k in (5, 6, 7, 8)) / 4,
+                  100 * sum(m[R][str(k)]['pair'] for k in (9, 10, 11, 12)) / 4,
+                  100 * sum((m[R][str(k)]['quad'] or 0) for k in (9, 10, 11, 12)) / 4, 100 * sum(m[R][str(k)]['pair'] for k in (1, 2)) / 2)
                   for R in m), flush=True)
         Path(a.out).mkdir(parents=True, exist_ok=True)
         (Path(a.out) / 'post_eval.json').write_text(json.dumps(dict(run=str(a.eval_run), cap=a.cap, res=res), indent=1) + '\n')

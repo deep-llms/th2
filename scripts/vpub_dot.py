@@ -85,8 +85,16 @@ def install_vpub(model, kind, probe_x, path, b0=3.):
                     chg = (r1 - r2.float()).abs() / (rms1 + 1e-6) if r2 is not None else torch.zeros_like(r1)
                     if kind == 'perm':  # Codex R25: the change signal of an earlier position j(i) < i of the same row
                         chg = chg[:, st['perm']] * st['perm_ok'].to(chg.dtype)[None, :, None]
+                if st.get('force') == 'chg0':  # evaluation (Gemini R26 step 0b): the change feature removed at test
+                    chg = torch.zeros_like(chg)
+                elif st.get('force') == 'chgrow':  # Codex R26: the same feature from an independent problem (another quad:
+                    chg = chg.roll(4, dims=0)        # rows come in quads of 4), same pass / layer / position / map
+                elif st.get('force') == 'chgmean':  # Codex R26: its mean over the evaluation batch at the same coordinates
+                    chg = chg.mean(0, keepdim=True).expand_as(chg)
                 feat = torch.cat([_hat(x).float(), r1 / (rms1 + 1e-6), chg], -1)
                 g = torch.sigmoid(feat @ vp.gate_w[_ci].float() + vp.bias[_ci].float())[..., None]  # (b, T, kv, 1)
+                if st.get('force') == 'g1':  # evaluation: the gate fully open at test (published = candidate values)
+                    g = torch.ones_like(g)
                 if st['record']:  # per layer and kv head, prefix positions vs the query position (author review)
                     qp = st.get('query_pos')
                     gm = g[..., 0].float()
