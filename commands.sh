@@ -1,13 +1,54 @@
-#1 +40+a
-#th2-o35g-dot-state-r30-20261228-a03
-printf 'READ-ONLY (o35g): R30 DC-full progress and speed (progress.json), the five DCLM direct runs (stage rc, fit progress), the R30 waiters; GPUs; no process is touched\n'
+#1 +300+a
+#th2-o35g-dot-dclm-pack-20261228-a02
+set -uo pipefail
+printf 'CPU-ONLY RESULTS PACK (o35g): the five DCLM direct runs (Cap2 s6, Cap2 + sphere T_in s5 / s6, Cap2 + sph1 s5 / s6; summary.json, calibration.jsonl, per-item downstream at every depth, compact native downstream) into one tar.gz; never signals a process\n'
 date -u
+PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
 O=/mnt/local/_outputs/deep-llms_th2
+n=0; until [ "$(cat $O/dot_o35g_r19c_20261227/run/direct_*.json $O/dot_o35g_sph1_20261227/run/direct_*.json 2>/dev/null | grep -c '"ended"')" -ge 5 ] || [ $n -ge 36 ]; do sleep 30; n=$((n+1)); done; echo "waited $((n*30)) s for the five DCLM jobs to end"
+cd "$O"
+CUDA_VISIBLE_DEVICES= nice -n 10 "$PY" -I - <<'PYEOF'
+import hashlib, json, shutil, sys, tarfile
+from pathlib import Path
+O = Path('/mnt/local/_outputs/deep-llms_th2')
+src = O/'dot_o35g_r19c_20261227'/'src'
+sys.path.insert(0, str(src))
+P = 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_'
+tgz = O/'dot_o35g_r19c_20261227'/'dclm_o35g_compact_a02.tar.gz'
+if tgz.exists():
+    print('EXPORT_EXISTS', tgz, tgz.stat().st_size, hashlib.sha256(tgz.read_bytes()).hexdigest()); sys.exit(0)
+import numpy as np
+from scripts.node_depth_items import compact
+meta = src/'resources'/'downstream_math_20261216'/'downstream_3task_meta.npz'
+stage = O/'dot_o35g_r19c_20261227'/'dclm_o35g_compact_a02'
+stage.mkdir()
+n, skipped = 0, []
+for batch in ('dot_o35g_r19c_20261227', 'dot_o35g_sph1_20261227'):
+    for st in sorted((O/batch/'run').glob('direct_*.json')):
+        print('STAGES', batch, st.name, {k: v['rc'] for k, v in json.loads(st.read_text())['stages'].items()})
+    for run in sorted((O/batch/'run').glob('s*/*')):
+        if run.name.startswith('qualification-') or not run.is_dir():
+            continue
+        s, a = run.parent.name, run.name.replace(P, '')
+        if not (run/'summary.json').exists():
+            skipped.append(f'{batch}/{s}/{a}')
+            continue
+        dst = stage/s/a
+        dst.mkdir(parents=True)
+        for f in sorted(run.iterdir()):
+            if f.name in ('summary.json', 'calibration.jsonl') or (f.name.startswith('downstream_items_r') and f.suffix == '.npz') \
+                    or (f.name.startswith('downstream_summary') and f.suffix == '.json'):
+                shutil.copy2(f, dst/f.name)
+        try:
+            arrays, summ = compact(json.loads((run/'downstream_scores.json').read_text()), meta)
+            np.savez_compressed(dst/'downstream_items_native.npz', **{k: v for k, v in arrays.items() if not k.endswith('_ll')})
+        except Exception as ex:
+            print('R1_COMPACT_FAILED', s, a, repr(ex)[:200])
+        print('RUN', s, a, sorted(p.name for p in dst.iterdir()))
+        n += 1
+print('NOT_YET', skipped)
+with tarfile.open(tgz, 'w:gz') as t:
+    t.add(stage, arcname='dclm_o35g_compact_a02')
+print('EXPORT', n, 'runs', tgz, tgz.stat().st_size, hashlib.sha256(tgz.read_bytes()).hexdigest())
+PYEOF
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
-for d in $O/dot_o35g_r30dc_20261228 $O/dot_o35g_r19c_20261227 $O/dot_o35g_sph1_20261227; do
-  echo "== $(basename $d)"
-  for f in $d/run/direct_*.json; do [ -s "$f" ] && echo "$(basename $f | sed 's/dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_//') $(grep -o '"[a-z_0-9]*": {"rc": [0-9-]*' $f | tr '\n' ' ') $(grep -c '"ended"' $f)"; done
-  find $d/run -name progress.json -mmin -30 2>/dev/null | while read f; do echo "${f#$d/run/} $(tr -d '\n ' < $f | cut -c1-160)" | sed 's/dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_//'; done
-done
-for i in 3 4; do echo "R31 GPU $i: $(tail -1 $O/dot_o35g_r31dbf_20261228/direct_$i.log 2>/dev/null | cut -c1-120 | sed "s/dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_//")"; done
-for i in 0 1 2 3 4 5 6 7; do echo "R30 GPU $i: $(tail -1 $O/dot_o35g_r30dc_20261228/direct_$i.log 2>/dev/null | cut -c1-120 | sed 's/dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_//')"; done
