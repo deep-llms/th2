@@ -325,7 +325,11 @@ def carry_quads(n, k, rng, linked=False):
     W = carry_width(linked) * CARRY_COLS
     out = np.zeros((4 * n, spec['length']), dtype=np.int64)
     for i in range(n):
-        qcol = int(rng.integers(k, CARRY_COLS))
+        # carry28_linked (council R27): with 28 columns, keep the source j = q - k and the query q at least 5 columns from
+        # both chain ends (k 9-12: q in 17..22 for every k, Codex R27); with 16 columns the original draw is unchanged
+        margin = 5 if CARRY_COLS >= 28 else 0
+        lo = max(k + margin, 17 if (margin and k >= 9) else 0)
+        qcol = int(rng.integers(lo, CARRY_COLS - margin))
         j = qcol - k
         a, b = rng.integers(0, 10, CARRY_COLS), rng.integers(0, 10, CARRY_COLS)
         for m in range(j + 1, qcol):

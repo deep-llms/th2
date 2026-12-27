@@ -30,7 +30,12 @@ TEST_K = tuple(range(1, 13))
 TEST_R = (1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32)
 QUERIES, STEPS, BATCH = 8, 8000, 512
 QUADS = 512  # 2,048 rows per k and set
-SETS = dict(measurement=877, calibration=878)
+SETS = dict(measurement=877, calibration=878, fresh=879)  # fresh: scored once after locking on calibration (Codex R27)
+
+
+def prefix_len():
+    import efficient_llm.warm_order.dot_synth as ds
+    return (4 if LINKED else 3) * ds.CARRY_COLS + 1  # the table plus SEP (16 or 28 columns)
 
 
 LINKED = False  # carry16_linked (Gemini R22): per-row random column labels, linked quadruples (L_j, L_{j-1}, a_j, b_j)
@@ -51,7 +56,7 @@ def eval_sets(quads=QUADS):
 def measure(model, arm, sets, depths, device):
     model.eval()
     res = {}
-    p0 = (4 if LINKED else 3) * 16 + 1  # the query name; its answer follows
+    p0 = prefix_len()  # the query name; its answer follows
     try:
         with torch.no_grad(), measurement_runtime(device), anchor_runtime(device):
             for name, by_k in sets.items():
@@ -95,7 +100,7 @@ def stepread_loss(model, arm, x, kq, R):
     finally:
         model._recur = orig
         model.eval_mode = {}
-    base = (4 if LINKED else 3) * 16 + 1
+    base = prefix_len()
     q = kq.shape[1]
     pos_q = torch.arange(q, device=x.device) * 2 + base  # the query name positions; their answers follow
     target = x[:, pos_q + 1]
@@ -118,6 +123,60 @@ def stepread_loss(model, arm, x, kq, R):
         loss = loss + (ce * m).sum()
         count = count + m.sum()
     return loss / count
+
+
+ASOS_R, ASOS_MU, ASOS_T = 5, .08, .15  # ASOS (Gemini R27): fixed R, per-pass completion cost, soft-min temperature
+ASOS_W = {}  # ASOS: recorded mean weights per (step, query slot) -> (R,) for the replay control
+ASOS_REPLAY = None  # asosreplay: (steps, Q, R) array of the ASOS run's mean weights, applied to every row
+
+
+def asos_loss(model, arm, x, kq, step):
+    """ASOS (Gemini R27, council-agreed): one R-pass forward with gradient through every pass; CE l_t(i) of every query
+    at every pass. Per query i, completion candidates tau with cost C_tau = mean_{t>=tau} l_t^detach + mu (tau - 1),
+    q_tau = softmax(-C_tau / T) (no gradient), weights w_t = sum_{tau<=t} q_tau / (R - tau + 1) (sum_t w_t = 1, non-
+    decreasing), loss = sum_t w_t l_t. 'asosreplay' (Codex R27 control): the ASOS run's per-step, per-query-slot mean
+    weights replayed for every row (same totals per pass and slot, no per-sample allocation)."""
+    R = ASOS_R
+    states, ctx = [], {}
+    orig = model._recur
+
+    def rec(s, e, pos, segments, a=None, **kw):
+        out = orig(s, e, pos, segments, a, **kw)
+        states.append(out)
+        ctx.update(e=e, pos=pos, segments=segments, a=a)
+        return out
+    model._recur = rec
+    try:
+        model.eval_mode = dict(steps=R)
+        model.hidden(x, native_path(arm))
+    finally:
+        model._recur = orig
+        model.eval_mode = {}
+    q = kq.shape[1]
+    pos_q = torch.arange(q, device=x.device) * 2 + prefix_len()
+    target = x[:, pos_q + 1]
+    ces = []
+    for t in range(R):
+        h = model.readout_hidden(model._out(states[t], ctx['e'], ctx['pos'], ctx['segments'], ctx['a']))[:, pos_q]
+        logits = F.linear(h, model.embed.weight).float()
+        ces.append(F.cross_entropy(logits.reshape(-1, logits.shape[-1]), target.reshape(-1), reduction='none').view_as(target))
+    L = torch.stack(ces, -1)  # (B, Q, R)
+    if MODE == 'asos':
+        with torch.no_grad():
+            Ld = L.detach()
+            suffix = torch.stack([Ld[..., tau:].mean(-1) for tau in range(R)], -1)  # (B, Q, R): C_tau without the step cost
+            cost = suffix + ASOS_MU * torch.arange(R, device=x.device, dtype=Ld.dtype)
+            qtau = torch.softmax(-cost / ASOS_T, -1)
+            inv = 1. / (R - torch.arange(R, device=x.device, dtype=Ld.dtype))  # 1 / (R - tau + 1) for tau = 1..R
+            w = torch.cumsum(qtau * inv, -1)  # w_t = sum_{tau <= t} q_tau / (R - tau + 1)
+            ASOS_W[step] = w.mean(0).float().cpu().numpy()  # (Q, R)
+            for k in range(1, 13):  # diagnosis: mean weights by dependency length
+                m = kq == k
+                if m.any():
+                    ASOS_W.setdefault('byk', {}).setdefault(k, []).append(w[m].mean(0).float().cpu().numpy())
+    else:  # asosreplay
+        w = torch.as_tensor(ASOS_REPLAY[step], device=x.device, dtype=L.dtype)[None].expand_as(L)
+    return (w * L).sum(-1).mean()
 
 
 RMAX_EXTRA = 2  # retain / retainperm: R = max k + RMAX_EXTRA (2 -> R 6 at k <= 4; --rmax-extra 6 -> R 10)
@@ -158,7 +217,7 @@ def dash_loss(model, arm, x, rng):
     finally:
         model._recur = orig
         model.eval_mode = {}
-    base = (4 if LINKED else 3) * 16 + 1
+    base = prefix_len()
     q = (x.shape[1] - base) // 2
     pos_q = torch.arange(q, device=x.device) * 2 + base
     target = x[:, pos_q + 1]
@@ -186,7 +245,7 @@ def install_prefix_replay(model, cfg, cap=6):
     cap-1 (P5 -> P6). Causal attention: the prefix never reads the query. Returns an uninstall callable."""
     orig = model._recur
     orig_hidden = model.hidden
-    W = (4 if LINKED else 3) * 16 + 1  # prefix length incl. SEP
+    W = prefix_len()  # prefix length incl. SEP
     st = {}
 
     def hidden(x, path=None, **kw):
@@ -243,7 +302,14 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
             n_open = 1 + min(len(TRAIN_K) - 1, int(step / (.5 * steps / len(TRAIN_K))))  # open k one by one over half
             model.train()
             opt.zero_grad(set_to_none=True)
-            if MODE == 'dash':  # dash_loss sets model.train_steps = (0, n + 2) itself
+            if MODE in ('asos', 'asosreplay'):
+                R = ASOS_R
+                model.train_steps = (0, R)
+                xa, kq = carry_batch(batch, TRAIN_K[:n_open], rng, QUERIES, return_k=True, linked=LINKED)
+                x, kq = torch.as_tensor(xa, device=device), torch.as_tensor(kq, device=device)
+                with torch.autocast(device, dtype=torch.bfloat16, enabled=device == 'cuda'):
+                    loss = asos_loss(model, arm, x, kq, step)
+            elif MODE == 'dash':  # dash_loss sets model.train_steps = (0, n + 2) itself
                 x = torch.as_tensor(carry_batch(batch, TRAIN_K[:n_open], rng, QUERIES, linked=LINKED), device=device)
                 with torch.autocast(device, dtype=torch.bfloat16, enabled=device == 'cuda'):
                     loss = dash_loss(model, arm, x, rng)
@@ -292,7 +358,7 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
     post = {}
     if POST:  # R22: the published stabilisers on this checkpoint (hard freeze 2510.14961, KV holding 2611.29704)
         import scripts.chain_post_cap_eval as pce
-        cap = DASH_NMAX + 2 if MODE == 'dash' else (int(TRAIN_K[-1]) + RMAX_EXTRA) if MODE in ('retain', 'retainperm', 'lastread') else int(TRAIN_K[-1]) + 1 if MODE != 'standard' else int(r_train[1])
+        cap = ASOS_R if MODE in ('asos', 'asosreplay') else DASH_NMAX + 2 if MODE == 'dash' else (int(TRAIN_K[-1]) + RMAX_EXTRA) if MODE in ('retain', 'retainperm', 'lastread') else int(TRAIN_K[-1]) + 1 if MODE != 'standard' else int(r_train[1])
         st = dict(t=0, m=cap, cfg='base', vm={})
         pce.install(model, st)
         for cfg in POST:
@@ -303,17 +369,23 @@ def train(arm, seed, out, device='cuda', steps=STEPS, r_train=(2, 4), batch=BATC
     if DC == 'full':
         from scripts.dc_dot import phase_div
         xs = torch.as_tensor(sets['measurement'][8][0][:256], device=device)
-        p0 = (4 if LINKED else 3) * 16 + 1
+        p0 = prefix_len()
         pdiv = {str(R): dict(zip(('all', 'query'), phase_div(model, xs, native_path(arm), R, p0))) for R in (2, 4, 8)}
     gprof = None
     if VPUB != 'none':
         from scripts.vpub_dot import gate_profile
         xs = torch.as_tensor(sets['measurement'][8][0][:256], device=device)
-        p0 = (4 if LINKED else 3) * 16 + 1
+        p0 = prefix_len()
         gprof = {str(R): gate_profile(model, xs, native_path(arm), R, p0) for R in (4, 8, 16)}
+    if MODE == 'asos':  # the replay control's schedule (Codex R27) and the by-k diagnosis
+        steps_w = np.stack([ASOS_W[s] for s in range(steps)])  # (steps, Q, R)
+        np.save(out/'asos_weights.npy', steps_w)
+        byk = {k: np.mean(v, 0).tolist() for k, v in ASOS_W.get('byk', {}).items()}
+        (out/'asos_weights_by_k.json').write_text(json.dumps(byk) + '\n')
     torch.save(dict(model=model.state_dict(), arm=arm, seed=seed, dc=DC, dc_rank=DC_RANK, vpub=VPUB, vpub_b0=VPUB_B0), out/'terminal.pt')
     summary = dict(post=post, task='carry16_linked' if LINKED else 'carry16', arm=arm, seed=seed, mode=MODE, params=params, steps=steps, batch=batch, queries=QUERIES,
-                   r_train=list(r_train), backprop=('all' if FULL_BP else 2) if MODE == 'standard' else 'dash 2+2' if MODE == 'dash' else 'all',
+                   r_train=list(r_train), cols=__import__('efficient_llm.warm_order.dot_synth', fromlist=['x']).CARRY_COLS,
+                   asos=dict(R=ASOS_R, mu=ASOS_MU, T=ASOS_T) if MODE in ('asos', 'asosreplay') else None, backprop=('all' if FULL_BP else 2) if MODE == 'standard' else 'dash 2+2' if MODE == 'dash' else 'all',
                    dash_nmax=DASH_NMAX if MODE == 'dash' else None, train_k=TRAIN_K, rmax_extra=RMAX_EXTRA,
                    dc=DC, dc_rank=DC_RANK if DC != 'none' else None, dc_core=dc_core, dc_params=sum(p.numel() for p in model.dc.parameters()) if DC != 'none' else 0,
                    phase_div=pdiv, vpub=VPUB, vpub_b0=VPUB_B0 if VPUB != 'none' else None, gate_profile=gprof,
@@ -337,7 +409,10 @@ def main():
     p.add_argument('--r-train', type=int, nargs=2, default=(2, 4))
     p.add_argument('--depths', type=int, nargs='+', default=list(TEST_R))
     p.add_argument('--quads', type=int, default=QUADS)
-    p.add_argument('--mode', default='standard', choices=('standard', 'depthk', 'stepread', 'lastread', 'retain', 'retainperm', 'dash'))
+    p.add_argument('--mode', default='standard', choices=('standard', 'depthk', 'stepread', 'lastread', 'retain', 'retainperm', 'dash', 'asos', 'asosreplay'))
+    p.add_argument('--cols', type=int, default=16, help='carry columns (28: carry28_linked, council R27)')
+    p.add_argument('--asos-r', type=int, default=5)
+    p.add_argument('--replay-from', default=None, help='asosreplay: the ASOS run folder (asos_weights.npy)')
     p.add_argument('--full-bp', action='store_true', help='standard mode with gradient through every pass (randR_fullbp)')
     p.add_argument('--dc', default='none', choices=('none', 'full', 'shared', 'exit'), help='DC-DOT draft / commit (scripts/dc_dot.py)')
     p.add_argument('--vpub', default='none', choices=('none', 'vpub', 'generic', 'perm'), help='VPub (scripts/vpub_dot.py)')
@@ -358,6 +433,14 @@ def main():
     global MODE, LINKED, RMAX_EXTRA, FULL_BP, DASH_NMAX
     MODE, LINKED, RMAX_EXTRA = a.mode, bool(a.linked), int(a.rmax_extra)
     FULL_BP, DASH_NMAX = bool(a.full_bp), int(a.dash_nmax)
+    import efficient_llm.warm_order.dot_synth as ds
+    ds.CARRY_COLS = int(a.cols)
+    global ASOS_R, ASOS_REPLAY
+    ASOS_R = int(a.asos_r)
+    if a.mode == 'asosreplay':
+        ASOS_REPLAY = np.load(Path(a.replay_from) / 'asos_weights.npy')
+        if ASOS_REPLAY.shape[0] < a.steps or ASOS_REPLAY.shape[2] != ASOS_R:
+            raise SystemExit(f'replay schedule {ASOS_REPLAY.shape} does not cover {a.steps} steps at R {ASOS_R}')
     global DC, DC_RANK, VPUB, VPUB_B0
     DC, DC_RANK, VPUB, VPUB_B0 = a.dc, int(a.dc_rank), a.vpub, float(a.vpub_b0)
     if (DC != 'none' or VPUB != 'none') and (MODE != 'standard' or a.post or a.eval_run):  # train-time flags only
