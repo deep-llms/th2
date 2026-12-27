@@ -1,5 +1,5 @@
 #1 +60+a
-#th2-o35g-dot-r27read-20261227-a01
+#th2-o35g-dot-r27read-20261227-a02
 printf 'READ-ONLY (o35g): R27 ASOS vs replay control on carry28_linked (scripts/r27_analysis.py), and the DCLM direct runs state; no process is touched\n'
 date -u
 O=/mnt/local/_outputs/deep-llms_th2
