@@ -1,5 +1,5 @@
 #1 +40+a
-#th2-o35g-dot-state-r30-20261228-a02
+#th2-o35g-dot-state-r30-20261228-a03
 printf 'READ-ONLY (o35g): R30 DC-full progress and speed (progress.json), the five DCLM direct runs (stage rc, fit progress), the R30 waiters; GPUs; no process is touched\n'
 date -u
 O=/mnt/local/_outputs/deep-llms_th2
