@@ -83,6 +83,35 @@ def measure(model, arm, sets, depths, device):
     return res
 
 
+def pta_means(model, arm, by_k, device, R):
+    """R34 'hidden clock' control (Codex 04): the mean PTA trace m_t per (pass t, core block, neuron) over every token of
+    the calibration quads at depth R (m_t does not depend on the depth beyond t). Returns one {t: tensor(ff)} per block."""
+    acc = [dict() for _ in model._pta]
+    cnt = [dict() for _ in model._pta]
+
+    def grab(i):
+        def h(mod, inp, out):
+            if mod._m is not None:
+                t = int(mod.loop) + 1
+                v = mod._m.float().reshape(-1, mod._m.shape[-1])
+                acc[i][t] = acc[i].get(t, 0.) + v.sum(0)
+                cnt[i][t] = cnt[i].get(t, 0) + v.shape[0]
+        return h
+    hooks = [mod.register_forward_hook(grab(i)) for i, mod in enumerate(model._pta)]
+    model.eval()
+    try:
+        with torch.no_grad(), measurement_runtime(device), anchor_runtime(device):
+            model.eval_mode['steps'] = int(R)
+            for k, (tokens, _) in by_k.items():
+                for i in range(0, len(tokens), 512):
+                    model.hidden(torch.as_tensor(tokens[i:i + 512], device=device), native_path(arm))
+    finally:
+        model.eval_mode.pop('steps', None)
+        for h in hooks:
+            h.remove()
+    return [{t: acc[i][t] / cnt[i][t] for t in acc[i]} for i in range(len(model._pta))]
+
+
 def stepread_loss(model, arm, x, kq, R):
     """R22 (Claude's B): one R-pass forward with gradient through every pass; the answer of a query with dependency length k
     is read at pass min(k + 1, R) (T_out / coda / head on that pass's state), all in the same run ('lastread': pass R)."""
@@ -553,6 +582,26 @@ def main():
                 model._vpub_state['force'] = cfg
                 res[cfg] = measure(model, a.arm, {k: sets[k] for k in a.eval_sets}, tuple(a.depths), a.device)
                 model._vpub_state['force'] = None
+            elif cfg.startswith('pta'):  # R34 (Codex 04): PTA test-time controls - kappa 0, frozen trace, calibration-mean trace
+                mods = getattr(model, '_pta', [])
+                if not mods:
+                    raise SystemExit('--post pta*: not a PTA checkpoint')
+                if cfg == 'ptamean':
+                    for mod, mm in zip(mods, pta_means(model, a.arm, sets['calibration'], a.device, max(a.depths))):
+                        mod.ev = {'mean': mm}
+                elif cfg == 'ptaoff':
+                    for mod in mods:
+                        mod.ev = {'off': True}
+                elif cfg.startswith('ptafrz'):
+                    for mod in mods:
+                        mod.ev = {'freeze': int(cfg[6:])}
+                else:
+                    raise SystemExit('unknown PTA control ' + cfg)
+                try:
+                    res[cfg] = measure(model, a.arm, {k: sets[k] for k in a.eval_sets}, tuple(a.depths), a.device)
+                finally:
+                    for mod in mods:
+                        mod.ev = {}
             elif cfg in ('pcycle', 'pfix5'):
                 undo = install_prefix_replay(model, cfg, a.cap)
                 res[cfg] = measure(model, a.arm, {k: sets[k] for k in a.eval_sets}, tuple(a.depths), a.device)
