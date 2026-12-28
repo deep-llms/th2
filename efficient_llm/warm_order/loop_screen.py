@@ -3267,9 +3267,11 @@ for _tag, _mix in (('M', dict(kind='M', n=5)), ('S', dict(kind='S', n=5)), ('D',
         **({'r35_mix': _mix} if _mix else {}))
 # R37 (council R37, temp/council/R37): the same continued training as R35 (16,384 steps from M3 + sph1, U{1..6} full
 # gradient, LR 10%) with real code / math rows: CM = 19 DCLM + 6 OpenCoder algorithmic + 2 CodeI/O + 5 FineMath-4+ rows
-# per step (DOT_R37_DATA = the scripts/r37_prep.py output); D = 32 DCLM rows (the same recipe as r35D)
+# per step (DOT_R37_DATA = the scripts/r37_prep.py output); D = 32 DCLM rows (the same recipe as r35D).
+# 29 Dec: the prepared CodeI/O train split holds 20,749 rows (< 2 x 16,384), so CM = 19 DCLM + 7 OpenCoder + 1 CodeI/O +
+# 5 FineMath (Codex R36: make up with Algorithmic, keep the code share at 25%, no repeated rows)
 SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r35D_ft'],
-                                            r37_mix=(('opc', 6), ('codeio', 2), ('finemath', 5)))
+                                            r37_mix=(('opc', 7), ('codeio', 1), ('finemath', 5)))
 SPECS[f'{_P50}tr_m2b2_sph1_r37D_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r35D_ft'])
 # R31 (pending the council): DBF-DOT (dual-bus hand-off / exit sub-layer fork, +18,432 params) and its tied control
 for _k, _tag in (('dbf', 'dbf'), ('shared', 'dbfsh')):
