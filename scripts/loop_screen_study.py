@@ -442,6 +442,10 @@ def fit(base, seed, arm, meta, config, rows, ids, cal, measurement):
     parts = int(SPECS[arm].get('keep_parts', KEEP_PARTS) or 0)
     keep_at = {int(round(total * k / parts)) for k in range(1, parts)} if parts > 1 else set()
     calibration(0)
+    mix35 = SPECS[arm].get('r35_mix')  # R35 (council R35): DCLM rows + multi-step lookup tables in one batch
+    if mix35:
+        from efficient_llm.warm_order.r35_tables import train_rows as r35_rows
+        binding['r35_mix'] = dict(mix35)
     started = time.time()
     with training_runtime(DEVICE, fast_attention=bool(SPECS[arm].get('fast_attn'))), anchor_runtime(DEVICE):
         for step in range(total):
@@ -451,6 +455,8 @@ def fit(base, seed, arm, meta, config, rows, ids, cal, measurement):
             model.train_progress = step / total  # exploration schedules (DOT stop sandwich)
             model.train()
             x = rows.batch(ids[step*BATCH:(step+1)*BATCH], DEVICE)
+            if mix35:  # R35: the last n rows of the step are lookup tables (efficient_llm/warm_order/r35_tables.py)
+                x[-int(mix35['n']):] = torch.as_tensor(r35_rows(seed, step, int(mix35['n']), mix35['kind']), device=x.device)
             if SPECS[arm]['var'] == 'token':
                 model.token_passes = token_pass_targets(x.shape, step, seed, DEVICE)
             opt.zero_grad(set_to_none=True)

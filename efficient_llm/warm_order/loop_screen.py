@@ -3254,6 +3254,17 @@ SPECS[f'{_P50}tr_m2b2_sph1_pta_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x
 # R34 speed gate only: the same PTA arm with the eager element-wise path (timing calibration of the fused path)
 SPECS[f'{_P50}tr_m2b2_sph1_ptaeager_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'], dotrec=dict(
     SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x']['dotrec'], pta=dict(kmax=1.5, eta_max=.65, eta_min=.18, fuse=False)))
+# R35 (council R35, temp/council/R35/08_claude_final.md): continued training of the finished M3 + sph1 fits on fresh
+# DCLM rows (row offset 170,752), 16,384 steps, LR restarted at 10% of the plateau peak (warm-up 128, linear decay over
+# the last half), the source optimizer state, R ~ U{1..6} with gradient through every pass; M / S: the last 5 of the 32
+# rows of each step are lookup tables asking at k ~ U{1..8} (M) or k = 1 (S), the same tables and answers; D: DCLM only
+_M3S = f'{_P50}tr_m2b2_sph1_eqt_2x'
+for _tag, _mix in (('M', dict(kind='M', n=5)), ('S', dict(kind='S', n=5)), ('D', None)):
+    SPECS[f'{_P50}tr_m2b2_sph1_r35{_tag}_ft'] = dict(
+        SPECS[_M3S], steps=16384,
+        ft=dict(row_offset=170752, lr_frac=.1, warmup=128, decay=.5, from_arm=_M3S, from_batches=('dot_o35g_r30dc_20261228',)),
+        dotrec=dict(SPECS[_M3S]['dotrec'], depth_mix=tuple((1 / 6, r) for r in range(1, 7)), backprop=6),
+        **({'r35_mix': _mix} if _mix else {}))
 # R31 (pending the council): DBF-DOT (dual-bus hand-off / exit sub-layer fork, +18,432 params) and its tied control
 for _k, _tag in (('dbf', 'dbf'), ('shared', 'dbfsh')):
     SPECS[f'{_P50}tr_m2b2_sph1_{_tag}_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'], dbf=dict(kind=_k))
