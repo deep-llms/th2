@@ -1,5 +1,5 @@
 #1 +40+a
-#th2-o35g-dot-state-r30-20261228-b01
+#th2-o35g-dot-state-r30-20261228-b02
 printf 'READ-ONLY (o35g): finished R30 runs (summary NLL by depth, stage status) and the progress of the rest; GPUs; no process is touched\n'
 date -u
 O=/mnt/local/_outputs/deep-llms_th2
