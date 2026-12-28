@@ -1,5 +1,5 @@
 #1 +30+a
-#th2-o35g-dot-r37state-20261229-a04
+#th2-o35g-dot-r37state-20261229-a05
 printf 'o35g read-only: R37 D / CM progress and summaries, base / D evaluations so far, PTA progress; never signals a process\n'
 date -u
 O=/mnt/local/_outputs/deep-llms_th2
@@ -14,3 +14,6 @@ import json,sys; d=json.load(open(sys.argv[1])); n=d['nll']; print('train_s', ro
 for s in 4 5; do for t in D CM; do f=$r/eval_s${s}_$t.log; [ -f $f ] && { echo "== eval s$s $t"; grep -E "^R[0-9]" $f | sed 's/nll_arithmetic_/a/g' | cut -c1-330; }; done; done
 p=$O/dot_o35g_r34pta_20261228; for f in $p/run/s*/*/progress.json; do echo "$(echo $f | sed "s|$p/run/||; s|$P||") $(tr -d '\n ' < $f | cut -c1-120)"; done
 tmux ls | grep -E "dot_r3"
+for f in $p/run/s*/*/summary.json; do echo "PTA $(echo $f | sed "s|$p/run/||; s|$P||") $($PY -I -c "
+import json,sys; d=json.load(open(sys.argv[1])); n=d['nll']; print('train_s', round(d.get('train_seconds',0)), ' '.join(f'{k} {n[k]:.4f}' for k in ('r1','r2','r4','r8','r16','r32') if k in n))" $f)"; done
+for i in 2 3 4; do echo "PTA GPU $i: $(tail -2 $p/direct_$i.log | tr '\n' ' ' | cut -c1-200)"; done
