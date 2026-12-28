@@ -3248,6 +3248,9 @@ _M3 = f'{_P50}tr_m2b2_eqt_2x'
 SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'] = dict(SPECS[_M3], dotrec=dict(SPECS[_M3]['dotrec'], **{'async': dict(p=0., sphere='first')}))
 for _k, _tag in (('full', 'dc'), ('shared', 'dcsh'), ('exit', 'dcex')):
     SPECS[f'{_P50}tr_m2b2_sph1_{_tag}_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'], dc=dict(kind=_k, rank=32))
+# R34 (council R34, all three agree): PTA-DOT on the M3 + sph1 base, +12,288 params (6 core FFNs x 2,048 neurons)
+SPECS[f'{_P50}tr_m2b2_sph1_pta_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x']['dotrec'], pta=dict(kmax=1.5, eta_max=.65, eta_min=.18)))
 # R31 (pending the council): DBF-DOT (dual-bus hand-off / exit sub-layer fork, +18,432 params) and its tied control
 for _k, _tag in (('dbf', 'dbf'), ('shared', 'dbfsh')):
     SPECS[f'{_P50}tr_m2b2_sph1_{_tag}_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'], dbf=dict(kind=_k))

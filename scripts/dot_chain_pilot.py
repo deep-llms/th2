@@ -71,6 +71,7 @@ SPECS['chain24_cacfix4'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24
 SPECS['chain24_async'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=.4)}))
 SPECS['chain24_sphere'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=0.)}))  # sphere T_in only
 SPECS['chain24_sph1'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=0., sphere='first')}))
+SPECS['chain24_sph1_pta'] = dict(SPECS['chain24_sph1'], dotrec=dict(SPECS['chain24_sph1']['dotrec'], pta=dict(kmax=1.5, eta_max=.65, eta_min=.18)))  # R34 PTA-DOT
 SPECS['chain24_sph2'] = dict(SPECS['chain24_dot'], dotrec=dict(SPECS['chain24_dot']['dotrec'], **{'async': dict(p=0., sphere='later')}))
 # R14: the sphere T_in + D2 (eval-time tau schedule on a sphere checkpoint; training only if the council agrees) and the
 # closest prior, Chen et al. 2609.19107's whole boundary design (pass 1 reads e, Norm(s) + 0.707 e between passes and

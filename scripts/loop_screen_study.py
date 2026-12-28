@@ -269,6 +269,9 @@ def qualify(base, seed, arm, config, rows, cal):
                         scale = .003 if name == 'attnres_dyn_b' else .02 if name.startswith('attnres_') else .3
                         p.copy_(torch.randn(p.shape, generator=g) * scale)
                         continue
+                    if name.endswith('pta_theta'):  # R34: PTA thresholds start at 0 (kappa = 0); test kappa != 0
+                        p.copy_(torch.randn(p.shape, generator=g) * .3)
+                        continue
                     if name.startswith(('dc.gain', 'dc.gate', 'dbf.alpha', 'dbf.beta')):  # R30 / R31 (Gemini): DC / DBF tables start at 1 for
                         p.add_(torch.randn(p.shape, generator=g) * .05)  # both phases; perturb so parity tests both
                         continue

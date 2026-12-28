@@ -186,6 +186,54 @@ class LoopModMLP(nn.Module):
         return aux
 
 
+class PTAMLP(nn.Module):
+    """R34 PTA-DOT (Gemini R34 02; agreed by Codex 04 / Claude 03): a phasic-tonic adaptive threshold on a core SwiGLU
+    FFN. Pass 1 is the plain FFN, down(silu(g) * u) with g = W_gate x. Pass t >= 2 shifts the gate's pre-activation by
+    a per-neuron trace of this token's earlier gate openings in the same block:
+        g~_t = g_t - kappa * m_t,  kappa = kmax tanh(theta)  (theta in R^ff, zero init: the model starts as DOT),
+        m_{t+1} = (1 - eta) m_t + eta sigmoid(g~_t),  m_1 = 0,
+    eta a fixed geometric bank over the neurons from eta_max to eta_min (no parameters). The trace keeps its graph
+    inside the backprop window (Codex 04) and is not written after the last pass (R set by hidden via reset; the loop
+    index arrives through loop_mods). No activation checkpointing (a recomputed pass would read a later trace).
+    ev (evaluation only): {'off': True} kappa = 0; {'freeze': f} m stops changing from pass f on (m_t = m_f, t >= f);
+    {'mean': {t: tensor(ff)}} a calibration mean trace per pass replaces the token's own (the 'hidden clock' control)."""
+
+    def __init__(self, base, ff, kmax=1.5, eta_max=.65, eta_min=.18):
+        super().__init__()
+        self.base, self.kmax, self.loop, self.R = base, float(kmax), 1, None
+        self.pta_theta = nn.Parameter(torch.zeros(ff))
+        j = torch.arange(ff, dtype=torch.float32)
+        self.register_buffer('pta_eta', float(eta_max) * (float(eta_min) / float(eta_max)) ** (j / max(ff - 1, 1)),
+                             persistent=False)
+        self._m, self.ev = None, {}
+
+    def pop_aux(self):  # listed in loop_mods for the recurrence index; no auxiliary loss
+        return []
+
+    def reset(self, R):
+        self._m, self.R = None, int(R)
+
+    def forward(self, x):
+        b = self.base
+        g, u = b.gate_proj(x), b.up_proj(x)
+        t = int(self.loop or 1)
+        m = None if t == 1 else self._m
+        mean = self.ev.get('mean')
+        if mean is not None and t >= 2:
+            m = mean.get(t, mean[max(mean)]).to(device=g.device, dtype=g.dtype)
+        if m is not None and not self.ev.get('off'):
+            g = g - (self.kmax * torch.tanh(self.pta_theta)).to(g.dtype) * m
+        if self.R is not None and t >= self.R:
+            self._m = None  # the last pass: no trace for a pass that never runs
+        elif m is not None and self.ev.get('freeze') is not None and t >= int(self.ev['freeze']):
+            self._m = m
+        else:
+            sg = torch.sigmoid(g)
+            eta = self.pta_eta.to(g.dtype)
+            self._m = eta * sg if m is None else m + eta * (sg - m)
+        return b.down_proj(F.silu(g) * u)
+
+
 class _SwiGLUExpert(nn.Module):
     """A SwiGLU FFN expert d -> h -> d (the standard expert type), weights N(0, 0.02) as OLMoE."""
 
@@ -1720,6 +1768,8 @@ class DotRecurrent(EmbeddingAnchor):
             n, k = self.train_steps if self.train_steps is not None else self.sample_steps(0)
         else:
             n, k = self.eval_mode.get('steps', self.mean_recurrence), 0
+        for mod in getattr(self, '_pta', ()):  # R34: a fresh trace per forward; the last pass writes none
+            mod.reset(int(n) + int(k))
         if self.f.get('apr') is not None:
             self._apr_u, self._apr_t = None, 0  # D1: the register's previous T_in output (normalised); the pass index
         if self.f.get('async') is not None or self.f.get('grr') is not None:
@@ -2636,7 +2686,7 @@ class DotRecurrent(EmbeddingAnchor):
         # lens - refuse the configurations it would silently get wrong (none of L97-L104 used them)
         bad = [k for k in ('loop_mod', 'loop_mod_attn', 'loop_bank', 'loop_heads', 'loop_layers', 'loop_rows',
                            'loop_slice_attn', 'loop_slice_mlp', 'exit_lens', 'masa_loop', 'qkv_bank', 'loop_blocks',
-                           'layerdrop', 'udrop', 'sand') if self.f.get(k)]
+                           'layerdrop', 'udrop', 'sand', 'pta') if self.f.get(k)]
         if self.f.get('s0') == 'zero' or bad:
             raise ValueError(f'self-distillation is not implemented with s0=zero / per-loop options {bad}')
         segments = None
@@ -3385,6 +3435,17 @@ class DotPair(DotRecurrent):
             for i, block in enumerate((self.blocks[1], self.blocks[2], *self.core_extra)):
                 block.mlp = LoopModMLP(block.mlp, config.d, config.ff, seed=i, **lm)
                 self.loop_mods.append(block.mlp)
+        # R34 PTA-DOT (council R34): a per-neuron adaptive threshold on the core FFN gates across passes (PTAMLP)
+        self._pta = []
+        pt = f.get('pta')
+        if pt is not None:
+            if (lm is not None or f.get('mlp') is not None or f.get('t_form') in PREV_FORMS or f.get('delta')
+                    or f.get('full_backprop')):
+                raise ValueError('pta is defined for the SwiGLU core of the plain pair layout without checkpointing')
+            for block in (self.blocks[1], self.blocks[2], *self.core_extra):
+                block.mlp = PTAMLP(block.mlp, config.ff, **pt)
+                self.loop_mods.append(block.mlp)
+                self._pta.append(block.mlp)
         # L152 (user, 5 Dec: B1): one large product-key bank shared by the core blocks and loops, read beside each core FFN
         self.loop_bank = None
         if f.get('loop_bank') is not None:
