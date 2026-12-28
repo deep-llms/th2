@@ -186,6 +186,43 @@ class LoopModMLP(nn.Module):
         return aux
 
 
+def _pta_first_eager(g, u, eta):
+    sg = torch.sigmoid(g)
+    return g * sg * u, eta * sg
+
+
+def _pta_mid_eager(g, u, m, kappa, eta):
+    gt = g - kappa * m
+    sg = torch.sigmoid(gt)
+    return gt * sg * u, m + eta * (sg - m)
+
+
+def _pta_last_eager(g, u, m, kappa):
+    gt = g - kappa * m
+    return gt * torch.sigmoid(gt) * u
+
+
+_PTA_FNS = {}
+
+
+def _pta_compiled(name, fn):
+    if name not in _PTA_FNS:  # compiled on first use (training only), so imports and CPU tests stay eager-cheap
+        _PTA_FNS[name] = torch.compile(fn, dynamic=None)
+    return _PTA_FNS[name]
+
+
+def _pta_first():
+    return _pta_compiled('first', _pta_first_eager)
+
+
+def _pta_mid():
+    return _pta_compiled('mid', _pta_mid_eager)
+
+
+def _pta_last():
+    return _pta_compiled('last', _pta_last_eager)
+
+
 class PTAMLP(nn.Module):
     """R34 PTA-DOT (Gemini R34 02; agreed by Codex 04 / Claude 03): a phasic-tonic adaptive threshold on a core SwiGLU
     FFN. Pass 1 is the plain FFN, down(silu(g) * u) with g = W_gate x. Pass t >= 2 shifts the gate's pre-activation by
@@ -198,9 +235,10 @@ class PTAMLP(nn.Module):
     ev (evaluation only): {'off': True} kappa = 0; {'freeze': f} m stops changing from pass f on (m_t = m_f, t >= f);
     {'mean': {t: tensor(ff)}} a calibration mean trace per pass replaces the token's own (the 'hidden clock' control)."""
 
-    def __init__(self, base, ff, kmax=1.5, eta_max=.65, eta_min=.18):
+    def __init__(self, base, ff, kmax=1.5, eta_max=.65, eta_min=.18, fuse=True):
         super().__init__()
         self.base, self.kmax, self.loop, self.R = base, float(kmax), 1, None
+        self.fuse = bool(fuse)  # training: the element-wise part as one compiled kernel per pass kind (same function)
         self.pta_theta = nn.Parameter(torch.zeros(ff))
         j = torch.arange(ff, dtype=torch.float32)
         self.register_buffer('pta_eta', float(eta_max) * (float(eta_min) / float(eta_max)) ** (j / max(ff - 1, 1)),
@@ -221,6 +259,17 @@ class PTAMLP(nn.Module):
         mean = self.ev.get('mean')
         if mean is not None and t >= 2:
             m = mean.get(t, mean[max(mean)]).to(device=g.device, dtype=g.dtype)
+        if self.fuse and g.is_cuda and self.training and not self.ev and self.R is not None and self.R > 1:
+            eta = self.pta_eta.to(g.dtype)
+            if m is None:  # pass 1 of a multi-pass forward: plain output, first trace
+                h, self._m = _pta_first()(g, u, eta)
+                return b.down_proj(h)
+            kappa = (self.kmax * torch.tanh(self.pta_theta)).to(g.dtype)
+            if t >= self.R:
+                self._m = None
+                return b.down_proj(_pta_last()(g, u, m, kappa))
+            h, self._m = _pta_mid()(g, u, m, kappa, eta)
+            return b.down_proj(h)
         if m is not None and not self.ev.get('off'):
             g = g - (self.kmax * torch.tanh(self.pta_theta)).to(g.dtype) * m
         if self.R is not None and t >= self.R:
