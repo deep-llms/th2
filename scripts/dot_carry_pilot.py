@@ -532,7 +532,7 @@ def main():
     p.add_argument('--eval-run', default=None, help='evaluation only: load DIR/terminal.pt and run --post configs '
                    '(incl. pcycle / pfix5) at --depths; writes DIR/post_eval.json')
     p.add_argument('--cap', type=int, default=6)
-    p.add_argument('--eval-sets', nargs='+', default=['measurement'], choices=('measurement', 'calibration'),
+    p.add_argument('--eval-sets', nargs='+', default=['measurement'], choices=('measurement', 'calibration', 'fresh'),
                    help='--eval-run: the sets to score (calibration first to lock a freeze point, Codex R25)')
     a = p.parse_args()
     global MODE, LINKED, RMAX_EXTRA, FULL_BP, DASH_NMAX
