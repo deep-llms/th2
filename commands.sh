@@ -1,17 +1,25 @@
-#d +a # th2-o35g-dot-r36sft-download-20261229-a01 (council R36b SFT: smol-smoltalk, everyday-conversations, GSM8K train, OpenMathInstruct-2 train_1M, MetaMathQA, OpenCoder SFT stage 2 educational / mceval, self-oss-instruct-sc2; 2.21 GB; resources/r36_sft_manifest.json)
-#datasets
---url https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk/resolve/f73fe857d519ff6ac5af2ea67c4d3834da7b8bcc/data/train-00000-of-00004.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/HuggingFaceTB--smol-smoltalk/data/train-00000-of-00004.parquet
---url https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk/resolve/f73fe857d519ff6ac5af2ea67c4d3834da7b8bcc/data/train-00001-of-00004.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/HuggingFaceTB--smol-smoltalk/data/train-00001-of-00004.parquet
---url https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk/resolve/f73fe857d519ff6ac5af2ea67c4d3834da7b8bcc/data/train-00002-of-00004.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/HuggingFaceTB--smol-smoltalk/data/train-00002-of-00004.parquet
---url https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk/resolve/f73fe857d519ff6ac5af2ea67c4d3834da7b8bcc/data/train-00003-of-00004.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/HuggingFaceTB--smol-smoltalk/data/train-00003-of-00004.parquet
---url https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk/resolve/f73fe857d519ff6ac5af2ea67c4d3834da7b8bcc/data/test-00000-of-00001.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/HuggingFaceTB--smol-smoltalk/data/test-00000-of-00001.parquet
---url https://huggingface.co/datasets/HuggingFaceTB/everyday-conversations-llama3.1-2k/resolve/14f543216b9ba42b6b951dc5bd199460d193b162/data/train_sft-00000-of-00001.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/HuggingFaceTB--everyday-conversations-llama3.1-2k/data/train_sft-00000-of-00001.parquet
---url https://huggingface.co/datasets/HuggingFaceTB/everyday-conversations-llama3.1-2k/resolve/14f543216b9ba42b6b951dc5bd199460d193b162/data/test_sft-00000-of-00001.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/HuggingFaceTB--everyday-conversations-llama3.1-2k/data/test_sft-00000-of-00001.parquet
---url https://huggingface.co/datasets/openai/gsm8k/resolve/740312add88f781978c0658806c59bc2815b9866/main/train-00000-of-00001.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/openai--gsm8k/main/train-00000-of-00001.parquet
---url https://huggingface.co/datasets/nvidia/OpenMathInstruct-2/resolve/469216e3f46f4dacf476b382e192485ea51a143e/data/train_1M-00000-of-00003.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/nvidia--OpenMathInstruct-2/data/train_1M-00000-of-00003.parquet
---url https://huggingface.co/datasets/nvidia/OpenMathInstruct-2/resolve/469216e3f46f4dacf476b382e192485ea51a143e/data/train_1M-00001-of-00003.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/nvidia--OpenMathInstruct-2/data/train_1M-00001-of-00003.parquet
---url https://huggingface.co/datasets/nvidia/OpenMathInstruct-2/resolve/469216e3f46f4dacf476b382e192485ea51a143e/data/train_1M-00002-of-00003.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/nvidia--OpenMathInstruct-2/data/train_1M-00002-of-00003.parquet
---url https://huggingface.co/datasets/meta-math/MetaMathQA/resolve/aa4f34d3d2d3231299b5b03d9b3e5a20da45aa18/MetaMathQA-395K.json /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/meta-math--MetaMathQA/MetaMathQA-395K.json
---url https://huggingface.co/datasets/OpenCoder-LLM/opc-sft-stage2/resolve/7d28f40d579edd7c24402d17d0c7639f991e6f8d/educational_instruct/train-00000-of-00001.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/OpenCoder-LLM--opc-sft-stage2/educational_instruct/train-00000-of-00001.parquet
---url https://huggingface.co/datasets/OpenCoder-LLM/opc-sft-stage2/resolve/7d28f40d579edd7c24402d17d0c7639f991e6f8d/mceval_instruct/train-00000-of-00001.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/OpenCoder-LLM--opc-sft-stage2/mceval_instruct/train-00000-of-00001.parquet
---url https://huggingface.co/datasets/bigcode/self-oss-instruct-sc2-exec-filter-50k/resolve/356bb069eee815daa6e23e9a282eeefe1490ad44/data/train-00000-of-00001.parquet /mnt/local/_data/deep-llms_th2/dot_r36_data_20261229/sft/bigcode--self-oss-instruct-sc2-exec-filter-50k/data/train-00000-of-00001.parquet
+#1 +45+a
+#th2-o35g-dot-r35read-20261229-a02
+printf 'o35g read-only (council R35 / R36): R35 results (fit NLL by depth, downstream r4 / r8 summaries, table evaluation Q by depth for M / S s4 / s5 and the source checkpoints), the R36 download layout, the R36 sha256 report and the SFT download layout; never signals a process\n'
+date -u
+O=/mnt/local/_outputs/deep-llms_th2
+PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
+P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
+r=$O/dot_o35g_r35_20261228; D=/mnt/local/_data/deep-llms_th2/dot_r36_data_20261229
+for i in 0 1 5 6; do echo "GPU $i: $(tail -3 $r/direct_$i.log | tr '\n' ' ' | sed "s/$P//g" | cut -c1-200)"; done
+for f in $r/run/s*/*/summary.json; do echo "$(echo $f | sed "s|$r/run/||; s|$P||") $($PY -I -c "
+import json,sys; d=json.load(open(sys.argv[1])); n=d['nll']; print('train_s', round(d.get('train_seconds',0)), ' '.join(f'{k} {n[k]:.4f}' for k in ('r1','r2','r4','r8','r16','r32') if k in n))" $f)"; done
+for f in $r/run/s*/*/downstream_summary*.json; do echo "$(echo $f | sed "s|$r/run/||; s|$P||") $($PY -I -c "
+import json,sys; d=json.load(open(sys.argv[1]))['tasks']; print(' '.join(f'{t[:4]} {100*v[\"accuracy\"]:.2f}' for t,v in d.items()))" $f)"; done
+for s in 4 5; do for t in M S base; do echo "== eval s$s $t"; grep -E "^R[0-9]" $r/eval_s${s}_$t.log 2>/dev/null; tail -1 $r/eval_s${s}_$t.log 2>/dev/null | cut -c1-150; done; done
+echo "== R36 verify"; cat $D/verify_a01.log 2>/dev/null | tail -5; tmux has-session -t dot_r36verify 2>/dev/null && echo "verify still running"
+echo "== R36 SFT files"; find $D/sft -type f 2>/dev/null | wc -l; du -sh $D/sft 2>/dev/null
+for s in 4 5; do for t in M S; do echo "-- k-curve s$s $t (test_quad, R8)"; $PY -I -c "
+import json,sys
+d=json.load(open(sys.argv[1]))['res']
+for nm in ('test_quad','cal_single'):
+    for R in ('1','4','6','8','12','16'):
+        if R in d.get(nm,{}): print(nm, 'R'+R, ' '.join(f\"k{k}:{100*v['acc']:.0f}/{100*(v['quad'] or 0):.0f}\" for k,v in d[nm][R].items()))
+" $r/eval/s$s/$t/r35_eval.json 2>/dev/null | head -14; done; done
+tmux ls | grep -E "dot_r3"
+nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
