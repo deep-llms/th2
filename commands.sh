@@ -1,25 +1,19 @@
-#1 +45+a
-#th2-o35g-dot-r35read-20261229-a02
-printf 'o35g read-only (council R35 / R36): R35 results (fit NLL by depth, downstream r4 / r8 summaries, table evaluation Q by depth for M / S s4 / s5 and the source checkpoints), the R36 download layout, the R36 sha256 report and the SFT download layout; never signals a process\n'
+#1 +60+a
+#th2-o35g-dot-r37prep-20261229-a01
+printf 'o35g (council R37, all three agree): CPU-only data preparation for the code / math continued training - splits by family, decontamination against every evaluation set (13-gram, NUM skeleton, arithmetic expressions, CRUXEval code windows / token 12-grams / AST), packing into 512-token rows (scripts/r37_prep.py); nice 10, 16 workers, own tmux; touches no GPU and no running job\n'
 date -u
 O=/mnt/local/_outputs/deep-llms_th2
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
-r=$O/dot_o35g_r35_20261228; D=/mnt/local/_data/deep-llms_th2/dot_r36_data_20261229
-for i in 0 1 5 6; do echo "GPU $i: $(tail -3 $r/direct_$i.log | tr '\n' ' ' | sed "s/$P//g" | cut -c1-200)"; done
-for f in $r/run/s*/*/summary.json; do echo "$(echo $f | sed "s|$r/run/||; s|$P||") $($PY -I -c "
-import json,sys; d=json.load(open(sys.argv[1])); n=d['nll']; print('train_s', round(d.get('train_seconds',0)), ' '.join(f'{k} {n[k]:.4f}' for k in ('r1','r2','r4','r8','r16','r32') if k in n))" $f)"; done
-for f in $r/run/s*/*/downstream_summary*.json; do echo "$(echo $f | sed "s|$r/run/||; s|$P||") $($PY -I -c "
-import json,sys; d=json.load(open(sys.argv[1]))['tasks']; print(' '.join(f'{t[:4]} {100*v[\"accuracy\"]:.2f}' for t,v in d.items()))" $f)"; done
-for s in 4 5; do for t in M S base; do echo "== eval s$s $t"; grep -E "^R[0-9]" $r/eval_s${s}_$t.log 2>/dev/null; tail -1 $r/eval_s${s}_$t.log 2>/dev/null | cut -c1-150; done; done
-echo "== R36 verify"; cat $D/verify_a01.log 2>/dev/null | tail -5; tmux has-session -t dot_r36verify 2>/dev/null && echo "verify still running"
-echo "== R36 SFT files"; find $D/sft -type f 2>/dev/null | wc -l; du -sh $D/sft 2>/dev/null
-for s in 4 5; do for t in M S; do echo "-- k-curve s$s $t (test_quad, R8)"; $PY -I -c "
-import json,sys
-d=json.load(open(sys.argv[1]))['res']
-for nm in ('test_quad','cal_single'):
-    for R in ('1','4','6','8','12','16'):
-        if R in d.get(nm,{}): print(nm, 'R'+R, ' '.join(f\"k{k}:{100*v['acc']:.0f}/{100*(v['quad'] or 0):.0f}\" for k,v in d[nm][R].items()))
-" $r/eval/s$s/$t/r35_eval.json 2>/dev/null | head -14; done; done
+data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
+R36=/mnt/local/_data/deep-llms_th2/dot_r36_data_20261229
+out=/mnt/local/_data/deep-llms_th2/dot_r37_data_20261229
+src=$O/dot_o35g_r37prep_20261229/src
+if [ -e "$out" ]; then echo ALREADY_STARTED; tmux ls | grep dot_r37prep; tail -5 $out/../r37prep.log 2>/dev/null; exit 0; fi
+mkdir -p "$src" "$out"
+cp -r efficient_llm scripts eval resources run_experiments.py docs "$src/" 2>/dev/null
+grep -q "def prune_boiler" "$src/scripts/r37_prep.py" || { echo OLD_SRC; exit 0; }
+nproc; free -g | head -2
+tmux new-session -d -s dot_r37prep -c "$src" "OMP_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false nice -n 10 $PY -u scripts/r37_prep.py --root $R36 --requests $data/downstream/requests.json --math-requests resources/downstream_math_20261216/requests_math.json.gz --rows $data/norm/local_rows_e2x --tokenizer $data/tokenizer/tokenizer.json --out $out --workers 16 > $O/dot_o35g_r37prep_20261229/r37prep.log 2>&1; echo PREP_EXIT \$? >> $O/dot_o35g_r37prep_20261229/r37prep.log"
+sleep 45
+tail -5 $O/dot_o35g_r37prep_20261229/r37prep.log
 tmux ls | grep -E "dot_r3"
-nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader

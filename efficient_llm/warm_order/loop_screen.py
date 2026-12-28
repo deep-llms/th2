@@ -3265,6 +3265,12 @@ for _tag, _mix in (('M', dict(kind='M', n=5)), ('S', dict(kind='S', n=5)), ('D',
         ft=dict(row_offset=170752, lr_frac=.1, warmup=128, decay=.5, from_arm=_M3S, from_batches=('dot_o35g_r30dc_20261228',)),
         dotrec=dict(SPECS[_M3S]['dotrec'], depth_mix=tuple((1 / 6, r) for r in range(1, 7)), backprop=6),
         **({'r35_mix': _mix} if _mix else {}))
+# R37 (council R37, temp/council/R37): the same continued training as R35 (16,384 steps from M3 + sph1, U{1..6} full
+# gradient, LR 10%) with real code / math rows: CM = 19 DCLM + 6 OpenCoder algorithmic + 2 CodeI/O + 5 FineMath-4+ rows
+# per step (DOT_R37_DATA = the scripts/r37_prep.py output); D = 32 DCLM rows (the same recipe as r35D)
+SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r35D_ft'],
+                                            r37_mix=(('opc', 6), ('codeio', 2), ('finemath', 5)))
+SPECS[f'{_P50}tr_m2b2_sph1_r37D_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r35D_ft'])
 # R31 (pending the council): DBF-DOT (dual-bus hand-off / exit sub-layer fork, +18,432 params) and its tied control
 for _k, _tag in (('dbf', 'dbf'), ('shared', 'dbfsh')):
     SPECS[f'{_P50}tr_m2b2_sph1_{_tag}_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'], dbf=dict(kind=_k))
