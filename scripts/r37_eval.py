@@ -129,7 +129,8 @@ def main():
         pair_items[split] = (items, fams)
     # CRUXEval-O
     crux = []
-    for line in open(args.cruxeval):
+    from scripts.r37_prep import resolve
+    for line in open(resolve(args.cruxeval)):
         r = json.loads(line)
         p, c = enc(r['code'] + '\nassert f(' + r['input'] + ') =='), enc(' ' + r['output'] + '\n')
         if len(p) + len(c) <= ROW:

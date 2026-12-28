@@ -53,6 +53,17 @@ FM_EVAL = '00063'
 GENERIC = re.compile(r'^(def (main|solve|solution)\b|class solution\b|if __name__|int main\b|public class main\b)')
 
 
+def resolve(path):
+    """A runner #d destination can be a directory holding the one downloaded file (as in node_dot_data_prep)."""
+    path = Path(path)
+    if path.is_dir():
+        inner = [x for x in path.iterdir() if x.is_file()]
+        if len(inner) != 1:
+            raise FileNotFoundError(f'{path}: {len(inner)} files inside')
+        return inner[0]
+    return path
+
+
 def h64(s):
     return int.from_bytes(hashlib.blake2b(s.encode('utf-8', 'ignore'), digest_size=8).digest(), 'little')
 
@@ -149,7 +160,7 @@ def build_refs(a, tok):
             for i in range(0, len(ids[name]), 64):
                 for row in rows.batch(ids[name][i:i + 64], 'cpu').numpy():
                     texts.append(tok.decode(row.tolist()))
-    cx = [json.loads(l) for l in open(a.cruxeval)]
+    cx = [json.loads(l) for l in open(resolve(a.cruxeval))]
     for r in cx:
         texts.append(r['code'] + '\n' + r['input'] + '\n' + r['output'])
         cx_codes.append(r['code'])
@@ -424,11 +435,12 @@ def main():
     rp = a.out/'refs.pkl'
     pickle.dump(refs, open(rp, 'wb'))
     print('REFS', {k: len(v) for k, v in refs.items()}, flush=True)
-    fm = sorted((a.root/'HuggingFaceTB--finemath'/'finemath-4plus').glob('train-*.parquet'))
+    fm = [resolve(x) for x in sorted((a.root/'HuggingFaceTB--finemath'/'finemath-4plus').glob('train-*.parquet'))]
     opc = sorted((a.root/'OpenCoder-LLM--opc-annealing-corpus'/'algorithmic_corpus').glob('*.jsonl'),
                  key=lambda x: int(x.stem))[:a.opc_files]
-    cio = a.root/'hkust-nlp--CodeIO-PyEdu-Reasoning-Raw'/'0_368500_filtered_v2_ds25.sced.jsonl'
-    edu = a.root/'HuggingFaceFW--fineweb-edu'/'sample'/'10BT'/'001_00000.parquet'
+    opc = [resolve(x) for x in opc]
+    cio = resolve(a.root/'hkust-nlp--CodeIO-PyEdu-Reasoning-Raw'/'0_368500_filtered_v2_ds25.sced.jsonl')
+    edu = resolve(a.root/'HuggingFaceFW--fineweb-edu'/'sample'/'10BT'/'001_00000.parquet')
     jobs = [('finemath', f, a.limit_docs, 0, 1) for f in fm] + [('opc', f, a.limit_docs, 0, 1) for f in opc] + \
            [('codeio', cio, a.limit_docs, i, a.codeio_parts) for i in range(a.codeio_parts)] + [('edu', edu, a.limit_docs, 0, 1)]
     prune_boiler(a, refs, opc[:3], cio, tok, report_box := {})
