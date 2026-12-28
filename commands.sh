@@ -1,6 +1,6 @@
 #1 +40+a
-#th2-o35g-dot-state-r30-20261228-a08
-printf 'READ-ONLY (o35g): progress and the calibration NLL of every R30 / R31 run at the same steps 71680 / 81920 / 92160 / 102400 (monitoring only, no decision); GPUs; no process is touched\n'
+#th2-o35g-dot-state-r30-20261228-a09
+printf 'READ-ONLY (o35g): progress and the calibration NLL of every R30 / R31 run at the same steps 92160 / 102400 / 112640 / 122880 (monitoring only, no decision); GPUs; no process is touched\n'
 date -u
 O=/mnt/local/_outputs/deep-llms_th2
 P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
@@ -19,7 +19,7 @@ for d in sorted(glob.glob(f'{R}/s*/*/')):
     rows = {}
     for line in open(f'{d}/calibration.jsonl'):
         r = json.loads(line)
-        if r['step'] in (71680, 81920, 92160, 102400):
+        if r['step'] in (92160, 102400, 112640, 122880):
             rows[r['step']] = r
     print(f"{name} step {pr['step']} elapsed {round(pr['elapsed'])} |",
           ' | '.join(f"{s}: nll {r['nll']:.4f}" + (' r1 %.4f r4 %.4f' % (r['nll_r']['1'], r['nll_r']['4']) if r.get('nll_r') and '1' in r['nll_r'] and '4' in r['nll_r'] else '') for s, r in sorted(rows.items())))
