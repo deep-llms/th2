@@ -1,27 +1,24 @@
-#1 +40+a
-#th2-o35g-dot-state-r30-20261228-b06
-printf 'READ-ONLY (o35g): finished R30 runs (summary NLL by depth, stage status) and the progress of the rest; GPUs; no process is touched\n'
+#1 +60+a
+#th2-o35g-dot-r33timing-20261228-a02
+printf 'o35g (council R33): the a01 timing runs failed on import (scripts/r33_timing.py run as a file did not see the repo root); copy the fixed script into the timing source copy and rerun the five-arm same-GPU timing on GPUs 5 / 6 now, and on any of GPUs 0-2 whose waiter already ran and failed (the others pick up the fixed file when they start); stops nothing\n'
 date -u
 O=/mnt/local/_outputs/deep-llms_th2
-P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
-PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
+src=$O/dot_o35g_r31dbf_20261228/src
+out=$O/dot_o35g_r33timing_20261228
+cp scripts/r33_timing.py "$src/scripts/" && grep -c "make the repo root importable" "$src/scripts/r33_timing.py"
+for i in 5 6; do
+  if tmux has-session -t dot_r33t_$i 2>/dev/null; then echo "dot_r33t_$i still running, kept"; continue; fi
+  mv "$out/log_$i.txt" "$out/log_${i}_a01_failed.txt" 2>/dev/null
+  tmux new-session -d -s dot_r33t_$i -c "$src" "bash $out/now_$i.sh > $out/log_$i.txt 2>&1" && echo "TIMING GPU $i restarted"
+done
+for i in 0 1 2; do
+  if tmux has-session -t dot_r33t_$i 2>/dev/null; then echo "dot_r33t_$i waiting or running, kept (it reads the fixed file when it starts)"; continue; fi
+  if grep -q "END timing" "$out/log_$i.txt" 2>/dev/null; then
+    mv "$out/log_$i.txt" "$out/log_${i}_a01_failed.txt"
+    tmux new-session -d -s dot_r33t_$i -c "$src" "bash $out/wait_$i.sh > $out/log_$i.txt 2>&1" && echo "TIMING GPU $i restarted"
+  fi
+done
+sleep 60
+tmux ls | grep dot_r33t
+for i in 0 1 2 5 6; do echo "GPU $i: $(tail -2 $out/log_$i.txt 2>/dev/null | tr '\n' ' ' | cut -c1-200)"; done
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
-"$PY" -I - <<'PYEOF'
-import glob, json, os
-R = '/mnt/local/_outputs/deep-llms_th2/dot_o35g_r30dc_20261228/run'
-P = 'dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_'
-for f in sorted(glob.glob(f'{R}/direct_*.json')):
-    r = json.load(open(f))
-    print(os.path.basename(f).replace(P, ''), {k: v['rc'] for k, v in r['stages'].items()}, 'ended' if 'ended' in r else 'running')
-for d in sorted(glob.glob(f'{R}/s*/*/')):
-    name = d[len(R) + 1:].replace(P, '')
-    if os.path.exists(f'{d}/summary.json'):
-        s = json.load(open(f'{d}/summary.json'))
-        n = s['nll']
-        print(name, 'train', round(s.get('train_seconds') or 0), 'NLL', ' '.join(f'{k} {n[k]:.4f}' for k in ('r1', 'native', 'r3', 'r4', 'r6', 'r8', 'r16', 'r32') if k in n))
-    elif os.path.exists(f'{d}/progress.json'):
-        p = json.load(open(f'{d}/progress.json'))
-        print(name, 'step', p['step'], '/', p['total'], 'elapsed', round(p['elapsed']))
-PYEOF
-for i in 5 6 7; do echo "waiter GPU $i: $(tail -1 $O/dot_o35g_r31dbf_20261228/direct_$i.log 2>/dev/null | cut -c1-110 | sed "s/$P//")"; done
-for i in 0 1 2 5 6; do echo "timing GPU $i:"; grep -E "ms / step|END|Error|Traceback" /mnt/local/_outputs/deep-llms_th2/dot_o35g_r33timing_20261228/log_$i.txt 2>/dev/null | sed "s/dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_//g" | cut -c1-160; done

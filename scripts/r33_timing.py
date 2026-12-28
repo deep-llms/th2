@@ -7,10 +7,13 @@ Usage: CUDA_VISIBLE_DEVICES=0 python -u scripts/r33_timing.py --arms ARM ARM ...
 """
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
 
 import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # run as a file: make the repo root importable
 
 
 def time_arm(arm, steps, warm, seed=4):
