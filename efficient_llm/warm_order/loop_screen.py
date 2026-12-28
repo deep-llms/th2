@@ -3251,6 +3251,9 @@ for _k, _tag in (('full', 'dc'), ('shared', 'dcsh'), ('exit', 'dcex')):
 # R34 (council R34, all three agree): PTA-DOT on the M3 + sph1 base, +12,288 params (6 core FFNs x 2,048 neurons)
 SPECS[f'{_P50}tr_m2b2_sph1_pta_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'], dotrec=dict(
     SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x']['dotrec'], pta=dict(kmax=1.5, eta_max=.65, eta_min=.18)))
+# R34 speed gate only: the same PTA arm with the eager element-wise path (timing calibration of the fused path)
+SPECS[f'{_P50}tr_m2b2_sph1_ptaeager_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'], dotrec=dict(
+    SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x']['dotrec'], pta=dict(kmax=1.5, eta_max=.65, eta_min=.18, fuse=False)))
 # R31 (pending the council): DBF-DOT (dual-bus hand-off / exit sub-layer fork, +18,432 params) and its tied control
 for _k, _tag in (('dbf', 'dbf'), ('shared', 'dbfsh')):
     SPECS[f'{_P50}tr_m2b2_sph1_{_tag}_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'], dbf=dict(kind=_k))
