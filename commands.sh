@@ -1,19 +1,17 @@
-#1 +60+a
-#th2-o35g-dot-r41prep-20261229-a01
-printf 'o35g (R41 H1 data, CPU only; council R39/10-11 agree to prepare now): the R37 preparation (same splits by family / shard, the same decontamination) with larger train quotas for a from-scratch pretraining mix - all 54 OpenCoder algorithmic files, OPC 650k / FineMath 470k train rows, FineMath 200k documents per train shard; nice 10, 32 workers; touches no GPU and no running job\n'
+#1 +30+a
+#th2-o35g-dot-r40read-20261229-a05
+printf 'o35g read-only: R40 P1 CM-deep evaluations (r37_eval, loop dynamics, downstream), R41 H2 / R40 P2 progress; never signals a process\n'
 date -u
 O=/mnt/local/_outputs/deep-llms_th2
-PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
-R36=/mnt/local/_data/deep-llms_th2/dot_r36_data_20261229
-out=/mnt/local/_data/deep-llms_th2/dot_r41_data_20261229
-log=$O/dot_o35g_r41prep_20261229
-src=$log/src
-if [ -e "$out/manifest.json" ] || tmux has-session -t dot_r41prep 2>/dev/null; then echo ALREADY_DONE_OR_RUNNING; tail -5 $log/r41prep.log; exit 0; fi
-mkdir -p "$src" "$out"
-cp -r efficient_llm scripts eval resources run_experiments.py docs "$src/" 2>/dev/null; grep -q "quota-opc" "$src/scripts/r37_prep.py" || { echo OLD_SRC; exit 0; }
-df -h /mnt/local | tail -1; free -g | head -2
-tmux new-session -d -s dot_r41prep -c "$src" "OMP_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false nice -n 10 $PY -u scripts/r37_prep.py --root $R36 --requests $data/downstream/requests.json --math-requests resources/downstream_math_20261216/requests_math.json.gz --rows $data/norm/local_rows_e2x --tokenizer $data/tokenizer/tokenizer.json --out $out --workers 32 --opc-files 54 --quota-opc 650000 --quota-finemath 470000 --fm-cap 200000 > $log/r41prep.log 2>&1; echo PREP_EXIT \$? >> $log/r41prep.log"
-sleep 45
-tail -5 $log/r41prep.log
+p1=$O/dot_o35g_r40p1_20261229; h2=$O/dot_o35g_r41h2_20261229; p2=$O/dot_o35g_r40p2_20261229
+P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_
+for s in 4 5 6; do echo "P1 s$s: $(tail -3 $p1/direct_s$s.log 2>/dev/null | tr '\n' ' ' | cut -c1-260)"; done
+for f in $p1/eval_s*.log; do echo "== $(basename $f)"; grep -E "^R[0-9]|Error|Traceback" $f | sed 's/nll_arithmetic_/a/g' | cut -c1-260; done
+for f in $p1/diag_s*.log; do echo "== $(basename $f)"; grep -E "^(edu|opc) |Error|Trace" $f | cut -c1-420; done
+for s in 4 5 6; do d=$p1/run/s$s/${P}m2b2_sph1_r37CMdeep_ft; ls $d/downstream_items*.npz 2>/dev/null | sed "s#$d/##" | tr '\n' ' '; echo; done
+echo "== H2 queue: $(cat $h2/queue.log | tr '\n' ' ')"
+for s in 4 5; do for t in CMdeep_lr45_ft CM_lr45_ft; do f=$h2/run/s$s/${P}m2b2_sph1_r37$t/progress.json; [ -f $f ] && echo "H2 s$s $t: $(tr -d '\n ' < $f | cut -c1-140)"; done; done
+for a in m2b2 m6b2; do f=$p2/run/s4/${P}${a}_sph1_d1536_eqt_2x/progress.json; [ -f $f ] && echo "P2 $a: $(tr -d '\n ' < $f | cut -c1-140)"; done
+echo "== H1 prep: $(tail -3 $O/dot_o35g_r41prep_20261229/r41prep.log | tr "\n" " " | cut -c1-300)"
 tmux ls | grep -E "dot_r4"
+nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
