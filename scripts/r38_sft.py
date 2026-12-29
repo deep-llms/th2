@@ -66,6 +66,7 @@ def main():
     for k in ('--src', '--data', '--out'):
         a.add_argument(k, type=Path, required=True)
     a.add_argument('--arm', required=True)
+    a.add_argument('--src-arm', default=None, help='R39: the source checkpoint arm when ARM adds new modules')
     a.add_argument('--mode', choices=('answer', 'full'), required=True)
     a.add_argument('--seed', type=int, required=True)
     a.add_argument('--steps', type=int, default=4096)
@@ -81,14 +82,33 @@ def main():
     if not (spec.get('ft') and (spec.get('dotrec') or {}).get('depth_mix')):
         raise ValueError(f'{a.arm} is not a depth-mixture fine-tune arm')
     src = a.src/'terminal.pt'
+    src_arm = a.src_arm or a.arm
     state = torch.load(src, map_location='cpu', weights_only=False)
-    if state.get('arm') != a.arm or state.get('seed') not in (None, a.seed):
+    if state.get('arm') != src_arm or state.get('seed') not in (None, a.seed):
         raise ValueError(f"source is {state.get('arm')} seed {state.get('seed')}")
     a.out.mkdir(parents=True, exist_ok=False)
     model = L.build(config_for(a.arm), a.arm, a.device, a.seed)
-    model.load_state_dict(state['model'])
     opt = L.make_optimizer(model, a.arm)
-    opt.load_state_dict(state['optimizer'])
+    if src_arm == a.arm:
+        model.load_state_dict(state['model'])
+        opt.load_state_dict(state['optimizer'])
+    else:  # R39: the new modules start from their own initialisation; every source tensor and its optimizer moments by name
+        new_prefix = tuple(k + '.' for k in ('sbr', 'asm'))
+        missing, unexpected = model.load_state_dict(state['model'], strict=False)
+        if unexpected or not missing or any(not k.startswith(new_prefix) for k in missing):
+            raise ValueError(f'R39 load: missing {missing} unexpected {unexpected}')
+        ref = L.build(config_for(src_arm), src_arm, a.device, a.seed)
+        ref.load_state_dict(state['model'])
+        ref_opt = L.make_optimizer(ref, src_arm)
+        ref_opt.load_state_dict(state['optimizer'])
+        mine = dict(model.named_parameters())
+        copied = 0
+        for n, p in ref.named_parameters():
+            if p in ref_opt.state:
+                opt.state[mine[n]] = {k: (v.clone() if torch.is_tensor(v) else v) for k, v in ref_opt.state[p].items()}
+                copied += 1
+        print(f'R39 load: {len(missing)} new tensors, optimizer state copied for {copied} source tensors', flush=True)
+        del ref, ref_opt
     if hasattr(opt, 't'):
         opt.t = max(int(STEPS[a.arm]), 300)  # as loop_screen_study.fit for a fine-tune (Muon decay 0, momentum final)
     src_sha = hashlib.sha256(src.read_bytes()).hexdigest()
@@ -100,7 +120,7 @@ def main():
         raise ValueError(f'{len(data)} train examples < {need}')
     order = np.random.default_rng((38, a.seed)).permutation(len(data))[:need]
     path = native_path(a.arm)
-    binding = dict(r38=dict(mode=a.mode, steps=a.steps, batch=a.batch, src=str(src), src_sha256=src_sha,
+    binding = dict(r38=dict(mode=a.mode, steps=a.steps, batch=a.batch, src=str(src), src_sha256=src_sha, src_arm=src_arm,
                             data=str(a.data), train_sha256=hashlib.sha256((a.data/'train.npz').read_bytes()).hexdigest()))
     log, started = [], time.time()
     scored = 0

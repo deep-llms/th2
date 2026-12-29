@@ -1,33 +1,58 @@
-#1 +45+a
-#th2-o35g-dot-r39diag-20261229-a01
-printf 'o35g (R39 step 0, eval only): loop dynamics (state change per loop, local gain of the loop map, update cosine, KL between consecutive depths) of five s4 checkpoints (M3 + sph1, DC-full, R37 CM, R37 D, R38 A) on held-out edu / opc / finemath rows, on GPU 0 after its R38 evaluations; plus R38 / R38b state; stops nothing\n'
+#1 +60+a
+#th2-o35g-dot-r39-20261229-a01
+printf 'o35g (council R39, temp/council/R39/03_claude_plan.md): the R38-A answer-loss recipe (4,096 steps from R37 CM, R ~ U{1..6} full gradient) with two inter-loop links: SBR (mid-core minus end-core, 49k params) s4 / s5 on GPUs 1 / 5, ASM (antisymmetric doubling segment merge, 98k params) s4 on GPU 6 and s5 on GPU 0 after the R39 diagnostic; each scored on the full R38 cal / test at R1-R6 and with the link off at R4-R6; GPUs 1 / 5 then rescore R38-A s4 / s5 on the same full sets; stops nothing\n'
 date -u
 set -uo pipefail
 O=/mnt/local/_outputs/deep-llms_th2
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-R37D=/mnt/local/_data/deep-llms_th2/dot_r37_data_20261229
-out=$O/dot_o35g_r39diag_20261229
+data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
+R38D=/mnt/local/_data/deep-llms_th2/dot_r38_data_20261229
+out=$O/dot_o35g_r39_20261229
 src=$out/src
 P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_m2b2_sph1
-if [ -e "$out" ]; then echo BATCH_ALREADY_STARTED; exit 0; fi
-mkdir -p "$src" "$out/res"
-cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
-grep -q "def wrap" "$src/scripts/r39_contraction.py" || { echo OLD_SRC; exit 0; }
-{
-  echo "while tmux has-session -t dot_r38_0 2>/dev/null; do sleep 30; done"
-  echo "n=0; while [ \$n -lt 3 ]; do if [ \"\$(nvidia-smi --id=0 --query-gpu=memory.used --format=csv,noheader,nounits | tr -d ' ')\" -lt 8000 ]; then n=\$((n+1)); else n=0; fi; sleep 30; done"
-  echo "cd $src"
-  for spec in "M3|$O/dot_o35g_r30dc_20261228/run/s4/${P}_eqt_2x|${P}_eqt_2x" "DC|$O/dot_o35g_r30dc_20261228/run/s4/${P}_dc_eqt_2x|${P}_dc_eqt_2x" "CM|$O/dot_o35g_r37_20261229/run/s4/${P}_r37CM_ft|${P}_r37CM_ft" "D|$O/dot_o35g_r37_20261229/run/s4/${P}_r37D_ft|${P}_r37D_ft" "A|$O/dot_o35g_r38_20261229/run/s4/A|${P}_r37CM_ft"; do
-    IFS='|' read -r tag run arm <<< "$spec"
-    echo "CUDA_VISIBLE_DEVICES=0 CUBLAS_WORKSPACE_CONFIG=:4096:8 $PY -u scripts/r39_contraction.py --run $run --arm $arm --rows $R37D --out $out/res/$tag --rmax 8 --n 32 --sources edu opc finemath > $out/diag_$tag.log 2>&1"
-    echo "echo \"END $tag rc \$? \$(date -u +%H:%M)\""
-  done
-} > $out/wait_0.sh
-tmux new-session -d -s dot_r39diag_0 -c "$src" "bash $out/wait_0.sh > $out/direct_0.log 2>&1" && echo "WAITING GPU 0 diag"
-r=$O/dot_o35g_r38_20261229; b=$O/dot_o35g_r38b_20261229
-for i in 0 1 5 6 7; do echo "R38 GPU $i: $(tail -2 $r/direct_$i.log | tr '\n' ' ' | cut -c1-160)"; done
-for f in $r/eval37_s*_*.log; do echo "== $(basename $f)"; grep -E "^R[0-9]|Error|Traceback" $f | sed 's/nll_arithmetic_/a/g' | cut -c1-300; done
-for i in 2 3 4 7; do echo "R38b GPU $i: $(tail -2 $b/direct_$i.log | tr '\n' ' ' | cut -c1-200)"; done
-for s in 4 5 6; do for a in dc_r37CM_ft r37CM_ft; do f=$b/run/s$s/${P}_$a/progress.json; [ -f $f ] && echo "R38b s$s $a: $(tr -d '\n ' < $f | cut -c1-160)"; done; done
+CMA=${P}_r37CM_ft
+CM=$O/dot_o35g_r37_20261229/run
+R38=$O/dot_o35g_r38_20261229
+TOKJ=$data/tokenizer/tokenizer.json
+if [ -e "$out" ]; then echo BATCH_ALREADY_STARTED; tmux ls | grep dot_r39_; exit 0; fi
+mkdir -p "$src/docs/results/local_rows_20261126" "$out/eval"
+cp -r efficient_llm scripts eval resources run_experiments.py tests "$src/"
+cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
+grep -q "def install_link" "$src/scripts/r39_links.py" && grep -q "src-arm" "$src/scripts/r38_sft.py" && grep -q "link-off" "$src/scripts/r38_eval.py" || { echo OLD_SRC; exit 0; }
+(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
+ENV="CUBLAS_WORKSPACE_CONFIG=:4096:8 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1"
+EVF="--data $R38D --tokenizer $TOKJ --limit 100000 --pairs 100000"
+waitgpu() {
+  cat <<W
+n=0
+while [ \$n -lt 3 ]; do
+  if [ "\$(nvidia-smi --id=$1 --query-gpu=memory.used --format=csv,noheader,nounits | tr -d ' ')" -lt 8000 ]; then n=\$((n+1)); else n=0; fi
+  sleep 30
+done
+echo "GPU $1 free at \$(date -u +%H:%M)"
+W
+}
+for gj in "1 4 sbr" "5 5 sbr" "6 4 asm" "0 5 asm"; do
+  set -- $gj; i=$1; s=$2; k=$3; A=${P}_r37CM_${k}_ft
+  {
+    [ "$i" = 0 ] && echo "while tmux has-session -t dot_r39diag_0 2>/dev/null; do sleep 30; done"
+    waitgpu $i
+    echo "cd $src"
+    echo "CUDA_VISIBLE_DEVICES=$i $ENV $PY -u scripts/r38_sft.py --src $CM/s$s/$CMA --src-arm $CMA --arm $A --data $R38D --mode answer --seed $s --out $out/run/s$s/$k > $out/train_s${s}_$k.log 2>&1"
+    echo "echo \"END train rc \$? \$(date -u +%H:%M)\""
+    echo "CUDA_VISIBLE_DEVICES=$i $ENV $PY -u scripts/r38_eval.py --run $out/run/s$s/$k --arm $A $EVF --depths 1 2 3 4 5 6 --out $out/eval/s$s/$k > $out/eval_s${s}_$k.log 2>&1"
+    echo "echo \"END eval rc \$? \$(date -u +%H:%M)\""
+    echo "CUDA_VISIBLE_DEVICES=$i $ENV $PY -u scripts/r38_eval.py --run $out/run/s$s/$k --arm $A $EVF --depths 4 5 6 --link-off --out $out/eval/s$s/${k}_off > $out/eval_s${s}_${k}_off.log 2>&1"
+    echo "echo \"END eval off rc \$? \$(date -u +%H:%M)\""
+    if [ "$k" = sbr ]; then
+      echo "CUDA_VISIBLE_DEVICES=$i $ENV $PY -u scripts/r38_eval.py --run $R38/run/s$s/A --arm $CMA $EVF --depths 1 2 3 4 5 6 --out $out/eval/s$s/A > $out/eval_s${s}_A.log 2>&1"
+      echo "echo \"END eval A rc \$? \$(date -u +%H:%M)\""
+    fi
+  } > "$out/wait_$i.sh"
+  tmux new-session -d -s dot_r39_$i -c "$src" "bash $out/wait_$i.sh > $out/direct_$i.log 2>&1" && echo "WAITING GPU $i $k s$s"
+done
+sleep 30
+d=$O/dot_o35g_r39diag_20261229; echo "== diag: $(tail -2 $d/direct_0.log | tr '\n' ' ')"; for f in $d/diag_*.log; do echo "-- $(basename $f)"; grep -E "^(edu|opc|finemath) |Error|Trace" $f | cut -c1-900; done
+b=$O/dot_o35g_r38b_20261229; for i in 2 3 4 7; do echo "R38b GPU $i: $(tail -2 $b/direct_$i.log | tr '\n' ' ' | cut -c1-200)"; done
 tmux ls | grep -E "dot_r3"
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader

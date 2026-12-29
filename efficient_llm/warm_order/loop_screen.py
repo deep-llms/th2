@@ -3273,6 +3273,11 @@ for _tag, _mix in (('M', dict(kind='M', n=5)), ('S', dict(kind='S', n=5)), ('D',
 SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r35D_ft'],
                                             r37_mix=(('opc', 7), ('codeio', 1), ('finemath', 5)))
 SPECS[f'{_P50}tr_m2b2_sph1_r37D_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r35D_ft'])
+# R39 (council R39, temp/council/R39): two inter-loop links on the R37 CM model, trained with the R38 answer-loss recipe
+# (scripts/r38_sft.py --src-arm CM): SBR (Gemini: mid-core minus end-core state, rank 32, 49,152 params) and ASM (Codex:
+# antisymmetric merge of two segments whose span doubles each pass, 98,304 params); both zero at initialisation
+for _k in ('sbr', 'asm'):
+    SPECS[f'{_P50}tr_m2b2_sph1_r37CM_{_k}_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft'], link=dict(kind=_k, rank=32))
 # R38b (user 29 Dec: "has code / math data been added to training?" - never for DC-DOT; the DC-DOT author recommended
 # code / math data, R34): the R37 CM continued training (16,384 steps, R ~ U{1..6} with gradient through every pass, LR 10%,
 # the same CM mix 19 DCLM + 7 OpenCoder + 1 CodeI/O + 5 FineMath rows per step) from the finished DC-full fits (R30); paired
@@ -3384,6 +3389,9 @@ def make_model(config, arm):
             from scripts.dbf_dot import install_dbf
             probe = torch.arange(32).remainder(97).view(2, 16)
             install_dbf(model, spec['dbf']['kind'], probe, native_path(arm))
+        if spec.get('link'):  # R39 (council R39): SBR / ASM inter-loop links on the T_in anchor (scripts/r39_links.py)
+            from scripts.r39_links import install_link
+            install_link(model, spec['link']['kind'], rank=int(spec['link'].get('rank', 32)))
         return model
     if spec.get('schedule'):
         if spec.get('shared'):

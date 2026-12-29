@@ -28,6 +28,7 @@ def main():
     a.add_argument('--limit', type=int, default=2048, help='examples per split')
     a.add_argument('--pairs', type=int, default=2048, help='pairs per split')
     a.add_argument('--device', default='cuda')
+    a.add_argument('--link-off', action='store_true', help='R39: score with the inter-loop link switched off')
     args = a.parse_args()
     from tokenizers import Tokenizer
     from efficient_llm.warm_order.adaptation_runtime import measurement_runtime
@@ -44,6 +45,10 @@ def main():
     model = model.to(args.device).eval()
     model.passes = SPECS[args.arm].get('passes', 3)
     path = native_path(args.arm)
+    if args.link_off:
+        if not hasattr(model, '_link_off'):
+            raise ValueError('--link-off needs an R39 link arm')
+        model._link_off = True
     sets, fams = {}, {}
     for split in ('cal', 'test'):
         z = np.load(args.data/f'{split}.npz')
