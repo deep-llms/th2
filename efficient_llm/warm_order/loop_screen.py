@@ -3273,6 +3273,16 @@ for _tag, _mix in (('M', dict(kind='M', n=5)), ('S', dict(kind='S', n=5)), ('D',
 SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r35D_ft'],
                                             r37_mix=(('opc', 7), ('codeio', 1), ('finemath', 5)))
 SPECS[f'{_P50}tr_m2b2_sph1_r37D_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r35D_ft'])
+# R38b (user 29 Dec: "has code / math data been added to training?" - never for DC-DOT; the DC-DOT author recommended
+# code / math data, R34): the R37 CM continued training (16,384 steps, R ~ U{1..6} with gradient through every pass, LR 10%,
+# the same CM mix 19 DCLM + 7 OpenCoder + 1 CodeI/O + 5 FineMath rows per step) from the finished DC-full fits (R30); paired
+# with R37 CM (the same recipe from the M3 + sph1 base) by seed, equal steps
+_DCF = f'{_P50}tr_m2b2_sph1_dc_eqt_2x'
+SPECS[f'{_P50}tr_m2b2_sph1_dc_r37CM_ft'] = dict(
+    SPECS[_DCF], steps=16384,
+    ft=dict(row_offset=170752, lr_frac=.1, warmup=128, decay=.5, from_arm=_DCF, from_batches=('dot_o35g_r30dc_20261228',)),
+    dotrec=dict(SPECS[_DCF]['dotrec'], depth_mix=tuple((1 / 6, r) for r in range(1, 7)), backprop=6),
+    r37_mix=(('opc', 7), ('codeio', 1), ('finemath', 5)))
 # R31 (pending the council): DBF-DOT (dual-bus hand-off / exit sub-layer fork, +18,432 params) and its tied control
 for _k, _tag in (('dbf', 'dbf'), ('shared', 'dbfsh')):
     SPECS[f'{_P50}tr_m2b2_sph1_{_tag}_eqt_2x'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'], dbf=dict(kind=_k))
