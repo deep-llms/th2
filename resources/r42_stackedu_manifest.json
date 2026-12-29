@@ -1,0 +1,167 @@
+{
+ "created": "R42 (30 Dec 2026)",
+ "note": "stack-edu Python (HuggingFaceTB/stack-edu eeec5caa, ID files 0-2, int_score >= 4) contents from Software Heritage S3",
+ "files": [
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "e88981bdc16517ee23668b155769b74a46d1064e",
+   "path": "data/shard_0_000.parquet",
+   "size": 130377327,
+   "sha256": "15614439f7f64a2801c1bf00a637487f4c63ff6fb23a66d36d6c127c91147dd2",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_0_000.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_0_001.parquet",
+   "size": 130272293,
+   "sha256": "55f83c364398e05d38f23b1a73eba1e2fa3f9ee76c418e5bda5076052d7a1630",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_0_001.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_0_001.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_0_002.parquet",
+   "size": 128882543,
+   "sha256": "6435c9000e2ff46c204d39efdf50e8976f7566f1b5c9755f4f718c43786f499b",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_0_002.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_0_002.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_0_003.parquet",
+   "size": 130540788,
+   "sha256": "466e446b94672602cb8163681cd78db1f07c2d9ca85f242e85d8d8906d91a4fb",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_0_003.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_0_003.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_0_004.parquet",
+   "size": 128848499,
+   "sha256": "33c917efa75f8d0131d4ca004c17e1dccd60a9e96ffbdd2baca7c36e933042de",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_0_004.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_0_004.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_0_005.parquet",
+   "size": 76990130,
+   "sha256": "970a89fe0b51c7be12d52079beffd0594821c8e52d63c22ac1e90214c2d50915",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_0_005.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_0_005.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_1_000.parquet",
+   "size": 129577069,
+   "sha256": "90d7f1fb5a1832defecad7063528149375f27e1e8a0e63de6cd4ce0f0103d58d",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_1_000.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_1_000.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_1_001.parquet",
+   "size": 129751359,
+   "sha256": "b4587baf4b4b999ef26d3a2748eab3984eaeb5f1789af5ab7f207b31fdeb9ccb",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_1_001.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_1_001.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_1_002.parquet",
+   "size": 128779516,
+   "sha256": "699b638dbd39e61baf459bf8ee1dfb9fbde3651448868227449772c1471e8e48",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_1_002.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_1_002.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_1_003.parquet",
+   "size": 130037283,
+   "sha256": "4368f29f55dc857b5375bce2bf94c14dfc193f92f4ea8617063c844e57e8f905",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_1_003.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_1_003.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_1_004.parquet",
+   "size": 131424489,
+   "sha256": "99d48ca8c94d8227061b77ad58dfafce348f9cbdb081ec860ec9257a11d734ea",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_1_004.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_1_004.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_1_005.parquet",
+   "size": 78271305,
+   "sha256": "9c5097142ac361e51d632838afc9a45253fa9d81809cbf161b5026ca1d278fc2",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_1_005.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_1_005.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_2_000.parquet",
+   "size": 130963353,
+   "sha256": "f49a6b0fa506fd058c64b7173f86881a053d7b00b8f958dd1ca961e02aa22cb5",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_2_000.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_2_000.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_2_001.parquet",
+   "size": 130678665,
+   "sha256": "1b30a7b8ac1097b2ac6c392199010c4bdb4b256cc9f4b0b229c050dd48c7db89",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_2_001.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_2_001.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_2_002.parquet",
+   "size": 130430385,
+   "sha256": "0f0b3af82b9e809c3c0bc9770c9cd7b56f579b96c3201c2276dfa89382450457",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_2_002.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_2_002.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_2_003.parquet",
+   "size": 129783138,
+   "sha256": "1b780b40458229102700fadfc06a4ccf6485cdcc0f52d238e9cdc669475d0c4d",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_2_003.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_2_003.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_2_004.parquet",
+   "size": 130434232,
+   "sha256": "a41907685793d907643d39c89e61aebfde781f98af96728cd7699f8d30c8a6ae",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_2_004.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_2_004.parquet"
+  },
+  {
+   "repo": "nguyenhuuthuat09/dot-r42-stack-edu-python-s4",
+   "revision": "f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5",
+   "path": "data/shard_2_005.parquet",
+   "size": 77798241,
+   "sha256": "baaa1526d4db11a933de8f418db9a63fd01864d461e85ee53c583a692d2c29e0",
+   "url": "https://huggingface.co/datasets/nguyenhuuthuat09/dot-r42-stack-edu-python-s4/resolve/f0a8ad67796f2ad16f625531d8b4c6ebd3252ab5/data/shard_2_005.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/stack-edu-python-s4/data/shard_2_005.parquet"
+  }
+ ]
+}
