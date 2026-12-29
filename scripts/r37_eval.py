@@ -67,6 +67,8 @@ def main():
     a.add_argument('--rows', type=int, default=256, help='held-out rows per source')
     a.add_argument('--pairs', type=int, default=2048)
     a.add_argument('--device', default='cuda')
+    a.add_argument('--crux-limit', type=int, default=0, help='smoke only')
+    a.add_argument('--arith-limit', type=int, default=500)
     args = a.parse_args()
     from tokenizers import Tokenizer
     from efficient_llm.warm_order.adaptation_runtime import measurement_runtime
@@ -135,6 +137,8 @@ def main():
         p, c = enc(r['code'] + '\nassert f(' + r['input'] + ') =='), enc(' ' + r['output'] + '\n')
         if len(p) + len(c) <= ROW:
             crux.append((p, c))
+        if args.crux_limit and len(crux) >= args.crux_limit:
+            break
     # arithmetic
     mreq = json.load(gzip.open(args.math_requests, 'rt'))['requests']
     meta = np.load(args.math_meta)
@@ -142,7 +146,7 @@ def main():
     for k in meta.files:
         if k.startswith('arithmetic_') and k.endswith('_idx'):
             items = []
-            for i in np.asarray(meta[k]).reshape(-1)[:500]:
+            for i in np.asarray(meta[k]).reshape(-1)[:args.arith_limit]:
                 r = mreq[int(i)]
                 items.append((json.loads(r['context']) if isinstance(r['context'], str) else r['context'],
                               json.loads(r['continuation']) if isinstance(r['continuation'], str) else r['continuation']))
