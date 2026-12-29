@@ -3284,11 +3284,12 @@ SPECS[f'{_P50}tr_m2b2_sph1_r37CMdeep_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r37C
     SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft']['dotrec'], depth_mix=tuple((1 / 6, r) for r in range(3, 9)), backprop=8))
 # R40 P2 (user 29 Dec: "try all three"; council R39/05-06): the M3 + sph1 recipe at d1536 (MHA 12 x 128, SwiGLU 4096, the L184
 # d1536 config) at Muon peak 2e-3 (the L184 / L185 d1536 bracket), mean R 3 (M3) vs mean R 7 (M7: mean_recurrence 6),
-# backprop 2, 2x, equal time 18,600 s each (2 x the d1536 1x budget); steps from the measured step times (provisional here)
+# backprop 2, 2x, equal time 18,600 s each (2 x the d1536 1x budget); steps from the step times measured on o35g GPU 0
+# (scripts/r33_timing.py, 29 Dec 09:39 UTC): M3 0.3152 s, M7 0.4600 s -> 59,008 / 40,384 steps (multiples of 64)
 _M3S6 = SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x']
 _C1536 = dict(d=1536, heads=12, kv_heads=12, head_dim=128, ff=4096)
-SPECS[f'{_P50}tr_m2b2_sph1_d1536_eqt_2x'] = dict(_M3S6, steps=89600, config=_C1536, lr_scale=2e-3 / 6e-4)
-SPECS[f'{_P50}tr_m6b2_sph1_d1536_eqt_2x'] = dict(_M3S6, steps=64000, config=_C1536, lr_scale=2e-3 / 6e-4, dotrec=dict(
+SPECS[f'{_P50}tr_m2b2_sph1_d1536_eqt_2x'] = dict(_M3S6, steps=59008, config=_C1536, lr_scale=2e-3 / 6e-4)
+SPECS[f'{_P50}tr_m6b2_sph1_d1536_eqt_2x'] = dict(_M3S6, steps=40384, config=_C1536, lr_scale=2e-3 / 6e-4, dotrec=dict(
     _M3S6['dotrec'], mean_recurrence=6))
 # R38b (user 29 Dec: "has code / math data been added to training?" - never for DC-DOT; the DC-DOT author recommended
 # code / math data, R34): the R37 CM continued training (16,384 steps, R ~ U{1..6} with gradient through every pass, LR 10%,
