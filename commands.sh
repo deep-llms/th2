@@ -1,13 +1,19 @@
-#1 +30+a
-#th2-o35g-dot-r42check-20261229-a02
-printf 'o35g read-only: is the gated StarCoderData file a real parquet (size + sha256 vs the HF LFS record)? R41 H1 / P2 state; never signals a process\n'
-date -u
-f=$(find /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata -type f -name '*.parquet' | head -1)
-echo "file: $(basename $f) size $(stat -c %s $f) (expected 399133539)"; echo "sha256 $(sha256sum $f | cut -c1-16) (expected 407cf6628d01fe2d)"; head -c 4 $f | od -c | head -1
-O=/mnt/local/_outputs/deep-llms_th2; h1=$O/dot_o35g_r41h1_20261229; p2=$O/dot_o35g_r40p2_20261229
-P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_tr_
-echo "== H1 queue: $(cat $h1/queue.log | tr '\n' ' ')"
-for s in 4 5; do for t in m2b2 u38b2; do f=$h1/run/s$s/${P}${t}_sph1_cmpre_1x/progress.json; [ -f $f ] && echo "H1 s$s $t: $(tr -d '\n ' < $f | cut -c1-140)"; done; done
-for a in m2b2 m6b2; do f=$p2/run/s4/${P}${a}_sph1_d1536_eqt_2x/progress.json; [ -f $f ] && echo "P2 $a: $(tr -d '\n ' < $f | cut -c1-140)"; done
-tmux ls | grep -E "dot_r4"
-nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
+#d +a # th2-o35g-dot-r42-download-20261229-a02 (gated sets via the runner monitor token, checked by a02 test: Nemotron-CC-Math-v1 4plus 8 shards (10.7 GB), StarCoderData python 9 more files (3.5 GB); resources/r42_gated_manifest.json)
+#datasets
+--url https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000000.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000000.parquet
+--url https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000001.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000001.parquet
+--url https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000002.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000002.parquet
+--url https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000003.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000003.parquet
+--url https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000004.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000004.parquet
+--url https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000005.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000005.parquet
+--url https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000006.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000006.parquet
+--url https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000007.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000007.parquet
+--url https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00001-of-00059.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00001-of-00059.parquet
+--url https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00002-of-00059.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00002-of-00059.parquet
+--url https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00003-of-00059.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00003-of-00059.parquet
+--url https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00004-of-00059.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00004-of-00059.parquet
+--url https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00005-of-00059.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00005-of-00059.parquet
+--url https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00006-of-00059.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00006-of-00059.parquet
+--url https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00007-of-00059.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00007-of-00059.parquet
+--url https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00008-of-00059.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00008-of-00059.parquet
+--url https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00009-of-00059.parquet /mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00009-of-00059.parquet

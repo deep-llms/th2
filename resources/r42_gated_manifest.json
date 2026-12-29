@@ -1,0 +1,158 @@
+{
+ "created": "R42 (29 Dec 2026)",
+ "files": [
+  {
+   "repo": "nvidia/Nemotron-CC-Math-v1",
+   "revision": "f0fd1110231866c0b74b45b7d372994a019cae12",
+   "path": "4plus/part_000000.parquet",
+   "size": 1139076682,
+   "sha256": "d5b639927bb50b5f49f5a3841d21fd16c96f290175d387f8ed0c3574f9c568d6",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000000.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000000.parquet"
+  },
+  {
+   "repo": "nvidia/Nemotron-CC-Math-v1",
+   "revision": "f0fd1110231866c0b74b45b7d372994a019cae12",
+   "path": "4plus/part_000001.parquet",
+   "size": 1436993413,
+   "sha256": "321b543eaa8cc600d6d5731c34776551857d68f7df92669a0b0afe2e7f882a3b",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000001.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000001.parquet"
+  },
+  {
+   "repo": "nvidia/Nemotron-CC-Math-v1",
+   "revision": "f0fd1110231866c0b74b45b7d372994a019cae12",
+   "path": "4plus/part_000002.parquet",
+   "size": 1328118505,
+   "sha256": "fe72a4293c80b4ddf9f281cca8210773329860dc5cb867ed99b313065b5d87d9",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000002.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000002.parquet"
+  },
+  {
+   "repo": "nvidia/Nemotron-CC-Math-v1",
+   "revision": "f0fd1110231866c0b74b45b7d372994a019cae12",
+   "path": "4plus/part_000003.parquet",
+   "size": 1375722704,
+   "sha256": "622ec7ab0ad890b17e54eb48057e990c79b3365bf2446d06315d5818a0eaef6b",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000003.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000003.parquet"
+  },
+  {
+   "repo": "nvidia/Nemotron-CC-Math-v1",
+   "revision": "f0fd1110231866c0b74b45b7d372994a019cae12",
+   "path": "4plus/part_000004.parquet",
+   "size": 1317714359,
+   "sha256": "01367269c2d9e69fb78fef0c658d33aeb77b71bf0155fbc1f10d8b6eb67546a0",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000004.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000004.parquet"
+  },
+  {
+   "repo": "nvidia/Nemotron-CC-Math-v1",
+   "revision": "f0fd1110231866c0b74b45b7d372994a019cae12",
+   "path": "4plus/part_000005.parquet",
+   "size": 1403280624,
+   "sha256": "0c720d00f4fdb850b9b4d37388ca3cc92406b985dc67b72efc19f5ce24dbe92c",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000005.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000005.parquet"
+  },
+  {
+   "repo": "nvidia/Nemotron-CC-Math-v1",
+   "revision": "f0fd1110231866c0b74b45b7d372994a019cae12",
+   "path": "4plus/part_000006.parquet",
+   "size": 1406293084,
+   "sha256": "5d28b6d0d846e445bf427ae72c16f00a31388ce3dc532f4fa95f6d4c6a57d351",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000006.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000006.parquet"
+  },
+  {
+   "repo": "nvidia/Nemotron-CC-Math-v1",
+   "revision": "f0fd1110231866c0b74b45b7d372994a019cae12",
+   "path": "4plus/part_000007.parquet",
+   "size": 1279148905,
+   "sha256": "c04ad6b4d6953f94eb761bd920d04ae873ec2b46395b8a09713747df06607537",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-CC-Math-v1/resolve/f0fd1110231866c0b74b45b7d372994a019cae12/4plus/part_000007.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/nvidia--Nemotron-CC-Math-v1/4plus/part_000007.parquet"
+  },
+  {
+   "repo": "bigcode/starcoderdata",
+   "revision": "9fc30b578cedaec69e47302df72cf00feed7c8c4",
+   "path": "python/train-00001-of-00059.parquet",
+   "size": 392204274,
+   "sha256": "d70b8a5d7ea3201110bb21ea04b2a9dfed23e46bc40233e5f5b879a16e82d834",
+   "url": "https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00001-of-00059.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00001-of-00059.parquet"
+  },
+  {
+   "repo": "bigcode/starcoderdata",
+   "revision": "9fc30b578cedaec69e47302df72cf00feed7c8c4",
+   "path": "python/train-00002-of-00059.parquet",
+   "size": 390970907,
+   "sha256": "29200be6c8fc5ee7185ea5c3eb71e0997d1c5cb774eb0c264dde71b7bc0f4c1b",
+   "url": "https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00002-of-00059.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00002-of-00059.parquet"
+  },
+  {
+   "repo": "bigcode/starcoderdata",
+   "revision": "9fc30b578cedaec69e47302df72cf00feed7c8c4",
+   "path": "python/train-00003-of-00059.parquet",
+   "size": 389821885,
+   "sha256": "3803644efbc73ac5aff411fe89e8bb608e708eaf3fe1732ff520d1572863871c",
+   "url": "https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00003-of-00059.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00003-of-00059.parquet"
+  },
+  {
+   "repo": "bigcode/starcoderdata",
+   "revision": "9fc30b578cedaec69e47302df72cf00feed7c8c4",
+   "path": "python/train-00004-of-00059.parquet",
+   "size": 390508507,
+   "sha256": "e146d81f0729c15efcc1c4be5b15f31a094f2c3c44195d55a0c54ac77b52fcf4",
+   "url": "https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00004-of-00059.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00004-of-00059.parquet"
+  },
+  {
+   "repo": "bigcode/starcoderdata",
+   "revision": "9fc30b578cedaec69e47302df72cf00feed7c8c4",
+   "path": "python/train-00005-of-00059.parquet",
+   "size": 389288067,
+   "sha256": "deffc68751a3aed8b8ab61a8fed2d73cac8c0e517c4c4e46edb3497ac5691e81",
+   "url": "https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00005-of-00059.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00005-of-00059.parquet"
+  },
+  {
+   "repo": "bigcode/starcoderdata",
+   "revision": "9fc30b578cedaec69e47302df72cf00feed7c8c4",
+   "path": "python/train-00006-of-00059.parquet",
+   "size": 397242510,
+   "sha256": "33b1c6375af6a83bf678a8b91afa1f8645054736c78b6bbf20e066979ef5a9f8",
+   "url": "https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00006-of-00059.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00006-of-00059.parquet"
+  },
+  {
+   "repo": "bigcode/starcoderdata",
+   "revision": "9fc30b578cedaec69e47302df72cf00feed7c8c4",
+   "path": "python/train-00007-of-00059.parquet",
+   "size": 394144463,
+   "sha256": "1c30f2d3750c57129c3589e1002b37c73f6ed81aab480fe414e6c70bfd205d7a",
+   "url": "https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00007-of-00059.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00007-of-00059.parquet"
+  },
+  {
+   "repo": "bigcode/starcoderdata",
+   "revision": "9fc30b578cedaec69e47302df72cf00feed7c8c4",
+   "path": "python/train-00008-of-00059.parquet",
+   "size": 395801762,
+   "sha256": "6d7a5e5689cc7be5aacf16c83be389b43af107083a5dfb4d62f1a0c4cc27488e",
+   "url": "https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00008-of-00059.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00008-of-00059.parquet"
+  },
+  {
+   "repo": "bigcode/starcoderdata",
+   "revision": "9fc30b578cedaec69e47302df72cf00feed7c8c4",
+   "path": "python/train-00009-of-00059.parquet",
+   "size": 393861970,
+   "sha256": "e914f5d57c691f70c3e95c61479d7c2e0108f02a9e8097ec922adae21397db3a",
+   "url": "https://huggingface.co/datasets/bigcode/starcoderdata/resolve/9fc30b578cedaec69e47302df72cf00feed7c8c4/python/train-00009-of-00059.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/bigcode--starcoderdata/python/train-00009-of-00059.parquet"
+  }
+ ]
+}
