@@ -3291,6 +3291,13 @@ _C1536 = dict(d=1536, heads=12, kv_heads=12, head_dim=128, ff=4096)
 SPECS[f'{_P50}tr_m2b2_sph1_d1536_eqt_2x'] = dict(_M3S6, steps=59008, config=_C1536, lr_scale=2e-3 / 6e-4)
 SPECS[f'{_P50}tr_m6b2_sph1_d1536_eqt_2x'] = dict(_M3S6, steps=40384, config=_C1536, lr_scale=2e-3 / 6e-4, dotrec=dict(
     _M3S6['dotrec'], mean_recurrence=6))
+# R41 H2 (the DC-DOT author, 29 Dec: the 10% LR fine-tune may be too weak to undo the pretraining contraction): R40 P1
+# CM-deep with the LR re-warmed to 45% of the plateau peak (warm-up 512, hold to half, linear decay); paired with P1
+_CMD = SPECS[f'{_P50}tr_m2b2_sph1_r37CMdeep_ft']
+SPECS[f'{_P50}tr_m2b2_sph1_r37CMdeep_lr45_ft'] = dict(_CMD, ft=dict(_CMD['ft'], lr_frac=.45, warmup=512))
+# its control (council R41: Codex 10, Gemini 11): R37 CM (U{1..6}) with the same re-warmed LR, so deep-vs-shallow is read at LR 45%
+_CMC = SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft']
+SPECS[f'{_P50}tr_m2b2_sph1_r37CM_lr45_ft'] = dict(_CMC, ft=dict(_CMC['ft'], lr_frac=.45, warmup=512))
 # R38b (user 29 Dec: "has code / math data been added to training?" - never for DC-DOT; the DC-DOT author recommended
 # code / math data, R34): the R37 CM continued training (16,384 steps, R ~ U{1..6} with gradient through every pass, LR 10%,
 # the same CM mix 19 DCLM + 7 OpenCoder + 1 CodeI/O + 5 FineMath rows per step) from the finished DC-full fits (R30); paired
