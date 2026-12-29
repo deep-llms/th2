@@ -200,8 +200,10 @@ def prune_boiler(a, refs, opc_files, cio, tok, box, probe=20_000):
 
 # ---------------------------------------------------------------- documents
 def fm_docs(path, limit, cap=(60_000, 20_000)):
+    import os
     import pyarrow.parquet as pq
     shard = re.search(r'train-(\d{5})-of', str(path)).group(1)
+    cap = (int(os.environ.get('R37_FM_CAP', cap[0])), cap[1])  # R41 H1: a larger train cap for pretraining mixes
     cap = cap[0] if shard in FM_TRAIN else cap[1]  # 5 x 60k train documents are about 2x the 81,920 rows needed
     n = 0
     for batch in pq.ParquetFile(path).iter_batches(columns=['text'], batch_size=2048):
@@ -425,7 +427,17 @@ def main():
     p.add_argument('--codeio-parts', type=int, default=24)
     p.add_argument('--boiler', type=int, default=20, help='a CRUXEval key hitting more probe documents is boilerplate')
     p.add_argument('--opc-files', type=int, default=12, help='OpenCoder files read (12 of 54 hold about 2x the rows needed)')
+    p.add_argument('--quota-opc', type=int, default=0, help='R41 H1: OpenCoder train rows (default: QUOTAS)')
+    p.add_argument('--quota-finemath', type=int, default=0, help='R41 H1: FineMath train rows (default: QUOTAS)')
+    p.add_argument('--fm-cap', type=int, default=0, help='R41 H1: FineMath documents read per train shard (default 60,000)')
     a = p.parse_args()
+    if a.quota_opc:
+        QUOTAS['opc']['train'] = a.quota_opc
+    if a.quota_finemath:
+        QUOTAS['finemath']['train'] = a.quota_finemath
+    if a.fm_cap:
+        import os
+        os.environ['R37_FM_CAP'] = str(a.fm_cap)  # read by fm_docs in the (forked) workers
     a.cruxeval = a.cruxeval or a.root/'cruxeval-org--cruxeval'/'test.jsonl'
     import pickle
     from tokenizers import Tokenizer
