@@ -3278,6 +3278,10 @@ SPECS[f'{_P50}tr_m2b2_sph1_r37D_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r35D_ft']
 # antisymmetric merge of two segments whose span doubles each pass, 98,304 params); both zero at initialisation
 for _k in ('sbr', 'asm'):
     SPECS[f'{_P50}tr_m2b2_sph1_r37CM_{_k}_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft'], link=dict(kind=_k, rank=32))
+# R40 P1 (user 29 Dec: "try all three"; anti-contraction by the depth schedule): the R37 CM continued training with no 1- or
+# 2-loop steps, R ~ U{3..8} with gradient through every pass (backprop 8); everything else as R37 CM (paired control)
+SPECS[f'{_P50}tr_m2b2_sph1_r37CMdeep_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft'], dotrec=dict(
+    SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft']['dotrec'], depth_mix=tuple((1 / 6, r) for r in range(3, 9)), backprop=8))
 # R38b (user 29 Dec: "has code / math data been added to training?" - never for DC-DOT; the DC-DOT author recommended
 # code / math data, R34): the R37 CM continued training (16,384 steps, R ~ U{1..6} with gradient through every pass, LR 10%,
 # the same CM mix 19 DCLM + 7 OpenCoder + 1 CodeI/O + 5 FineMath rows per step) from the finished DC-full fits (R30); paired
