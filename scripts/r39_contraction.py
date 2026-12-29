@@ -51,8 +51,14 @@ def main():
     gen = torch.Generator(device=args.device).manual_seed(39)
 
     def wrap(s, e, pos, segments, a_=None, *rest, **kw):
+        ls = getattr(model, '_link_state', None)  # R39 / R40 links keep per-forward state (pass count, memory, momentum)
+        pre = dict(ls) if ls is not None else None
         out = orig(s, e, pos, segments, a_, *rest, **kw)
         if on['v']:
+            post = dict(ls) if ls is not None else None
+            if ls is not None:
+                ls.clear()
+                ls.update(pre)
             sf = s.float()
             u = torch.randn(s.shape, generator=gen, device=s.device)
             u = u / u.norm(dim=-1, keepdim=True) * sf.norm(dim=-1, keepdim=True) * args.eps
@@ -65,8 +71,9 @@ def main():
             out2 = orig((sf + u).to(s.dtype), e, pos, segments, a_, *rest, **kw)
             if p12 is not None:
                 model._p12_t = p12
-            if dcs is not None:
-                dcs['t'] += 0  # the second call advanced it back to the value after the first call
+            if ls is not None:
+                ls.clear()
+                ls.update(post)
             rec.append(dict(s=sf, out=out.float(), lip=((out2.float() - out.float()).norm(dim=-1) / u.norm(dim=-1))))
         return out
     model._recur = wrap

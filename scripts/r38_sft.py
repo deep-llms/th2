@@ -95,8 +95,12 @@ def main():
     else:  # R39: the new modules start from their own initialisation; every source tensor and its optimizer moments by name
         new_prefix = tuple(k + '.' for k in ('sbr', 'asm'))
         missing, unexpected = model.load_state_dict(state['model'], strict=False)
-        if unexpected or not missing or any(not k.startswith(new_prefix) for k in missing):
+        if unexpected or any(not k.startswith(new_prefix) for k in missing):
             raise ValueError(f'R39 load: missing {missing} unexpected {unexpected}')
+    if src_arm != a.arm and not missing:  # R40 SVL: the same parameters, only the loop update differs
+        opt.load_state_dict(state['optimizer'])
+        print('R39 load: no new tensors, optimizer state loaded as is', flush=True)
+    elif src_arm != a.arm:
         ref = L.build(config_for(src_arm), src_arm, a.device, a.seed)
         ref.load_state_dict(state['model'])
         ref_opt = L.make_optimizer(ref, src_arm)

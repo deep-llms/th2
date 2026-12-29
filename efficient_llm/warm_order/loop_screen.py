@@ -3276,12 +3276,20 @@ SPECS[f'{_P50}tr_m2b2_sph1_r37D_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r35D_ft']
 # R39 (council R39, temp/council/R39): two inter-loop links on the R37 CM model, trained with the R38 answer-loss recipe
 # (scripts/r38_sft.py --src-arm CM): SBR (Gemini: mid-core minus end-core state, rank 32, 49,152 params) and ASM (Codex:
 # antisymmetric merge of two segments whose span doubles each pass, 98,304 params); both zero at initialisation
-for _k in ('sbr', 'asm'):
+for _k in ('sbr', 'asm', 'svl'):
     SPECS[f'{_P50}tr_m2b2_sph1_r37CM_{_k}_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft'], link=dict(kind=_k, rank=32))
 # R40 P1 (user 29 Dec: "try all three"; anti-contraction by the depth schedule): the R37 CM continued training with no 1- or
 # 2-loop steps, R ~ U{3..8} with gradient through every pass (backprop 8); everything else as R37 CM (paired control)
 SPECS[f'{_P50}tr_m2b2_sph1_r37CMdeep_ft'] = dict(SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft'], dotrec=dict(
     SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft']['dotrec'], depth_mix=tuple((1 / 6, r) for r in range(3, 9)), backprop=8))
+# R40 P2 (user 29 Dec: "try all three"; council R39/05-06): the M3 + sph1 recipe at d1536 (MHA 12 x 128, SwiGLU 4096, the L184
+# d1536 config) at Muon peak 2e-3 (the L184 / L185 d1536 bracket), mean R 3 (M3) vs mean R 7 (M7: mean_recurrence 6),
+# backprop 2, 2x, equal time 18,600 s each (2 x the d1536 1x budget); steps from the measured step times (provisional here)
+_M3S6 = SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x']
+_C1536 = dict(d=1536, heads=12, kv_heads=12, head_dim=128, ff=4096)
+SPECS[f'{_P50}tr_m2b2_sph1_d1536_eqt_2x'] = dict(_M3S6, steps=89600, config=_C1536, lr_scale=2e-3 / 6e-4)
+SPECS[f'{_P50}tr_m6b2_sph1_d1536_eqt_2x'] = dict(_M3S6, steps=64000, config=_C1536, lr_scale=2e-3 / 6e-4, dotrec=dict(
+    _M3S6['dotrec'], mean_recurrence=6))
 # R38b (user 29 Dec: "has code / math data been added to training?" - never for DC-DOT; the DC-DOT author recommended
 # code / math data, R34): the R37 CM continued training (16,384 steps, R ~ U{1..6} with gradient through every pass, LR 10%,
 # the same CM mix 19 DCLM + 7 OpenCoder + 1 CodeI/O + 5 FineMath rows per step) from the finished DC-full fits (R30); paired

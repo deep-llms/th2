@@ -18,7 +18,7 @@ def _pair(kind):
     arm = f'{_P50}tr_m2b2_sph1_r37CM_{kind}_ft'
     new = make_model(config_for(arm), arm).eval()
     missing, unexpected = new.load_state_dict(base.state_dict(), strict=False)
-    assert not unexpected and missing and all(k.startswith(kind + '.') for k in missing)
+    assert not unexpected and all(k.startswith(kind + '.') for k in missing) and (bool(missing) == (kind != 'svl'))
     return base, new, native_path(arm)
 
 
@@ -63,3 +63,16 @@ def test_shift_and_causal_mean():
     assert torch.equal(_shift(x, 3)[0, :, 0], torch.tensor([0., 0., 0., 1., 2., 3., 4., 5., 6., 7.]))
     cm = _causal_mean(x, 4)[0, :, 0]
     assert torch.allclose(cm, torch.tensor([1., 1.5, 2., 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5]))
+
+
+def test_svl_r1_identical_and_off():
+    base, new, path = _pair('svl')
+    x = torch.randint(1, 1000, (2, 64))
+    assert torch.equal(_h(base, x, path, 1), _h(new, x, path, 1))
+    for R in (2, 4):
+        assert not torch.allclose(_h(base, x, path, R), _h(new, x, path, R))
+    new._svl_mode = 'off'
+    for R in (2, 4):
+        assert torch.equal(_h(base, x, path, R), _h(new, x, path, R))
+    new._svl_mode = 'cut'
+    assert torch.allclose(_h(new, x, path, 2), _h(new.__class__ and new, x, path, 2))

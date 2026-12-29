@@ -13,6 +13,10 @@ ASM (Codex, antisymmetric segment merge): after pass 1, per token a = P n(s_1), 
   g = sigmoid(G n(s_t)), m_{t+1} = (1 - g) L + g R (R alone when i < w). Segments merged by pass 2 / 3 / 4 / 5 / 6 span
   8 / 16 / 32 / 64 / 128 tokens. P, Q random, G = O = 0. 4 x 768 x 32 = 98,304 parameters. (Rows here hold one example
   each, or packed text; document boundaries are not tracked.)
+SVL (Gemini R40 P3, Stormer-Verlet leapfrog, 0 parameters): pass 1 unchanged (s_1, p_1 = 0); pass t >= 2 runs the same
+  T_in + core, Delta = core output - T_in output, p_t = p_{t-1} + Delta, s_t = s_{t-1} + p_t (the transition (s, p) ->
+  (s', p') has Jacobian determinant 1). model._svl_mode: 'svl' (default), 'cut' (p_t = Delta, test-time ablation),
+  'off' (the base update).
 All matrices are nn.Linear '.weight' (Muon). The pass counter lives in one hidden() call; the arms have no activation
 checkpointing of passes (full_backprop off), so every pass runs once.
 """
@@ -73,6 +77,8 @@ def install_link(model, kind, rank=32):
         model.sbr = SBRParams(d, rank).to(dev)
     elif kind == 'asm':
         model.asm = ASMParams(d, rank).to(dev)
+    elif kind == 'svl':
+        model._svl_mode = 'svl'
     else:
         raise ValueError(kind)
     model._link_off = False
@@ -80,18 +86,29 @@ def install_link(model, kind, rank=32):
     model._link_state = st
     if kind == 'sbr':
         extra[0].register_forward_hook(lambda m, i, o: st.__setitem__('mid', o))
+    if kind == 'svl':
+        model.translators[0].register_forward_hook(lambda m, i, o: st.__setitem__('u', o))
     orig_recur, orig_hidden = model._recur, model.hidden
 
     def hidden(x, path=None, **kw):
-        st['t'], st['mid'], st['mem'] = 0, None, None
+        st['t'], st['mid'], st['mem'], st['p'], st['u'] = 0, None, None, None, None
         try:
             return orig_hidden(x, path, **kw)
         finally:
-            st['mid'] = st['mem'] = None
+            st['mid'] = st['mem'] = st['p'] = st['u'] = None
 
     def rec(s, e, pos, segments, a=None, *args, **kw):
         st['t'] += 1
         t = st['t']
+        if kind == 'svl':
+            out = orig_recur(s, e, pos, segments, a, *args, **kw)
+            mode = model._svl_mode
+            if t == 1 or mode == 'off':
+                return out
+            delta = out - st['u']
+            p_ = delta if (st['p'] is None or mode == 'cut') else st['p'] + delta
+            st['p'] = p_
+            return s + p_
         if t >= 2:
             if a is None:
                 raise ValueError('R39 links expect the precomputed anchors')
