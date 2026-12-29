@@ -1,0 +1,141 @@
+{
+ "created": "R42 (29 Dec 2026)",
+ "total_gb": 8.92,
+ "files": [
+  {
+   "repo": "IFM/MegaMath",
+   "revision": "3cbc64616594d6bc8759abaa0b2a71858f880f0d",
+   "path": "megamath-web-pro/000_00000.parquet",
+   "size": 619270390,
+   "sha256": "a50a860061fd41b5b1497a8eccb390126dfb4e547c14f3deea5bd6a75db658b3",
+   "url": "https://huggingface.co/datasets/IFM/MegaMath/resolve/3cbc64616594d6bc8759abaa0b2a71858f880f0d/megamath-web-pro/000_00000.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/IFM--MegaMath/megamath-web-pro/000_00000.parquet"
+  },
+  {
+   "repo": "IFM/MegaMath",
+   "revision": "3cbc64616594d6bc8759abaa0b2a71858f880f0d",
+   "path": "megamath-web-pro/000_00001.parquet",
+   "size": 370986715,
+   "sha256": "1679eb3a9f2bbcbafec30a065985d89c966b1a99953cb081b8374013fb5bc9d6",
+   "url": "https://huggingface.co/datasets/IFM/MegaMath/resolve/3cbc64616594d6bc8759abaa0b2a71858f880f0d/megamath-web-pro/000_00001.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/IFM--MegaMath/megamath-web-pro/000_00001.parquet"
+  },
+  {
+   "repo": "IFM/MegaMath",
+   "revision": "3cbc64616594d6bc8759abaa0b2a71858f880f0d",
+   "path": "megamath-web-pro/000_00002.parquet",
+   "size": 1004081149,
+   "sha256": "99c11e5d924846666c3cf71c17f490e7b370f96eea7817a024ea1e5bacdc7abc",
+   "url": "https://huggingface.co/datasets/IFM/MegaMath/resolve/3cbc64616594d6bc8759abaa0b2a71858f880f0d/megamath-web-pro/000_00002.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/IFM--MegaMath/megamath-web-pro/000_00002.parquet"
+  },
+  {
+   "repo": "IFM/MegaMath",
+   "revision": "3cbc64616594d6bc8759abaa0b2a71858f880f0d",
+   "path": "megamath-web-pro/000_00003.parquet",
+   "size": 459483767,
+   "sha256": "1faf1e0eea2b27497ac0998b0f3b6887fe84a4dce82a85fbbf2cafea6ca5547e",
+   "url": "https://huggingface.co/datasets/IFM/MegaMath/resolve/3cbc64616594d6bc8759abaa0b2a71858f880f0d/megamath-web-pro/000_00003.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/IFM--MegaMath/megamath-web-pro/000_00003.parquet"
+  },
+  {
+   "repo": "IFM/MegaMath",
+   "revision": "3cbc64616594d6bc8759abaa0b2a71858f880f0d",
+   "path": "megamath-web-pro/000_00004.parquet",
+   "size": 823870960,
+   "sha256": "e4e256362957ba45ae279eaebc66821220e3fa21dc0c0d46033f64d07a14cba5",
+   "url": "https://huggingface.co/datasets/IFM/MegaMath/resolve/3cbc64616594d6bc8759abaa0b2a71858f880f0d/megamath-web-pro/000_00004.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/IFM--MegaMath/megamath-web-pro/000_00004.parquet"
+  },
+  {
+   "repo": "IFM/MegaMath",
+   "revision": "3cbc64616594d6bc8759abaa0b2a71858f880f0d",
+   "path": "megamath-web-pro/000_00005.parquet",
+   "size": 624408989,
+   "sha256": "6bd8aa25477105b1eaba06f8b6f2e7adaad5271d76b84eecab16661820f01ac0",
+   "url": "https://huggingface.co/datasets/IFM/MegaMath/resolve/3cbc64616594d6bc8759abaa0b2a71858f880f0d/megamath-web-pro/000_00005.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/IFM--MegaMath/megamath-web-pro/000_00005.parquet"
+  },
+  {
+   "repo": "IFM/MegaMath",
+   "revision": "3cbc64616594d6bc8759abaa0b2a71858f880f0d",
+   "path": "megamath-web-pro/000_00006.parquet",
+   "size": 868196183,
+   "sha256": "f132d102e2f8d4b1f7396e5704c9089861652a80937dec90974316f4685b2606",
+   "url": "https://huggingface.co/datasets/IFM/MegaMath/resolve/3cbc64616594d6bc8759abaa0b2a71858f880f0d/megamath-web-pro/000_00006.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/IFM--MegaMath/megamath-web-pro/000_00006.parquet"
+  },
+  {
+   "repo": "IFM/MegaMath",
+   "revision": "3cbc64616594d6bc8759abaa0b2a71858f880f0d",
+   "path": "megamath-web-pro/000_00007.parquet",
+   "size": 506212280,
+   "sha256": "53da307f382c3f5352ca27b07a5cc30dc0c4390ccc33d5a28bfd870873f87e6d",
+   "url": "https://huggingface.co/datasets/IFM/MegaMath/resolve/3cbc64616594d6bc8759abaa0b2a71858f880f0d/megamath-web-pro/000_00007.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/IFM--MegaMath/megamath-web-pro/000_00007.parquet"
+  },
+  {
+   "repo": "IFM/MegaMath",
+   "revision": "3cbc64616594d6bc8759abaa0b2a71858f880f0d",
+   "path": "megamath-web-pro/000_00008.parquet",
+   "size": 709126862,
+   "sha256": "bd99559ffc81564b50f9076ef80e3c2a257bc82d9312e5ed28ed9226a90d36e7",
+   "url": "https://huggingface.co/datasets/IFM/MegaMath/resolve/3cbc64616594d6bc8759abaa0b2a71858f880f0d/megamath-web-pro/000_00008.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/IFM--MegaMath/megamath-web-pro/000_00008.parquet"
+  },
+  {
+   "repo": "IFM/MegaMath",
+   "revision": "3cbc64616594d6bc8759abaa0b2a71858f880f0d",
+   "path": "megamath-web-pro/000_00009.parquet",
+   "size": 438387338,
+   "sha256": "6aad045c3166e266c34b90a5058805e94932379ffc65d6315c347e8ecbefba52",
+   "url": "https://huggingface.co/datasets/IFM/MegaMath/resolve/3cbc64616594d6bc8759abaa0b2a71858f880f0d/megamath-web-pro/000_00009.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/IFM--MegaMath/megamath-web-pro/000_00009.parquet"
+  },
+  {
+   "repo": "HuggingFaceTB/stack-edu",
+   "revision": "eeec5caac5cc3758a18f1d3ba4416837a9ba814c",
+   "path": "Python/train-00000-of-00005.parquet",
+   "size": 500150393,
+   "sha256": "f0e25975bff184163a7ff1aca53678617c6eace1328b1b2c51a39ff79a6262bd",
+   "url": "https://huggingface.co/datasets/HuggingFaceTB/stack-edu/resolve/eeec5caac5cc3758a18f1d3ba4416837a9ba814c/Python/train-00000-of-00005.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/HuggingFaceTB--stack-edu/Python/train-00000-of-00005.parquet"
+  },
+  {
+   "repo": "HuggingFaceTB/stack-edu",
+   "revision": "eeec5caac5cc3758a18f1d3ba4416837a9ba814c",
+   "path": "Python/train-00001-of-00005.parquet",
+   "size": 500201312,
+   "sha256": "59e042dc6d5448b935f908c0d41afaad73ba8f2dc33ecde4b5ef395e5689d9e1",
+   "url": "https://huggingface.co/datasets/HuggingFaceTB/stack-edu/resolve/eeec5caac5cc3758a18f1d3ba4416837a9ba814c/Python/train-00001-of-00005.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/HuggingFaceTB--stack-edu/Python/train-00001-of-00005.parquet"
+  },
+  {
+   "repo": "HuggingFaceTB/stack-edu",
+   "revision": "eeec5caac5cc3758a18f1d3ba4416837a9ba814c",
+   "path": "Python/train-00002-of-00005.parquet",
+   "size": 500172909,
+   "sha256": "976e623d0a8d2b8fb1c3fec0fbd1d7f237a80a19b32e91f399259cb33e9208f7",
+   "url": "https://huggingface.co/datasets/HuggingFaceTB/stack-edu/resolve/eeec5caac5cc3758a18f1d3ba4416837a9ba814c/Python/train-00002-of-00005.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/HuggingFaceTB--stack-edu/Python/train-00002-of-00005.parquet"
+  },
+  {
+   "repo": "HuggingFaceTB/stack-edu",
+   "revision": "eeec5caac5cc3758a18f1d3ba4416837a9ba814c",
+   "path": "Python/train-00003-of-00005.parquet",
+   "size": 500169900,
+   "sha256": "81d0de22657b77282312e38db7b1ea4edaf0fcb5e04d4fa0b276f2e4e68872b8",
+   "url": "https://huggingface.co/datasets/HuggingFaceTB/stack-edu/resolve/eeec5caac5cc3758a18f1d3ba4416837a9ba814c/Python/train-00003-of-00005.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/HuggingFaceTB--stack-edu/Python/train-00003-of-00005.parquet"
+  },
+  {
+   "repo": "HuggingFaceTB/stack-edu",
+   "revision": "eeec5caac5cc3758a18f1d3ba4416837a9ba814c",
+   "path": "Python/train-00004-of-00005.parquet",
+   "size": 500100572,
+   "sha256": "6190c01cdb603cf602ac01f770a476f7b924630f2a46b1bed89622903d869a73",
+   "url": "https://huggingface.co/datasets/HuggingFaceTB/stack-edu/resolve/eeec5caac5cc3758a18f1d3ba4416837a9ba814c/Python/train-00004-of-00005.parquet",
+   "dest": "/mnt/local/_data/deep-llms_th2/dot_r42_data_20261229/HuggingFaceTB--stack-edu/Python/train-00004-of-00005.parquet"
+  }
+ ]
+}
