@@ -3298,6 +3298,14 @@ SPECS[f'{_P50}tr_m2b2_sph1_r37CMdeep_lr45_ft'] = dict(_CMD, ft=dict(_CMD['ft'], 
 # its control (council R41: Codex 10, Gemini 11): R37 CM (U{1..6}) with the same re-warmed LR, so deep-vs-shallow is read at LR 45%
 _CMC = SPECS[f'{_P50}tr_m2b2_sph1_r37CM_ft']
 SPECS[f'{_P50}tr_m2b2_sph1_r37CM_lr45_ft'] = dict(_CMC, ft=dict(_CMC['ft'], lr_frac=.45, warmup=512))
+# R41 H1 (the DC-DOT author; council R39/10-11): pretraining FROM SCRATCH on DCLM + code / math (DOT_R37_DATA = the R41 data:
+# OpenCoder 650k / FineMath 470k rows; CodeI/O kept unseen as the zero-shot probe), 20 DCLM + 7 OPC + 5 FineMath rows per step,
+# 1x (half the M3 2x steps), full pretraining LR; M3 + sph1 vs Deep (R ~ U{3..8}), both backprop 2 (the schedule alone differs),
+# equal time (the Deep step count from its measured step time; provisional here)
+_M3S7 = SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x']
+SPECS[f'{_P50}tr_m2b2_sph1_cmpre_1x'] = dict(_M3S7, steps=85376, r37_mix=(('opc', 7), ('finemath', 5)))
+SPECS[f'{_P50}tr_u38b2_sph1_cmpre_1x'] = dict(_M3S7, steps=60032, r37_mix=(('opc', 7), ('finemath', 5)), dotrec=dict(
+    _M3S7['dotrec'], depth_mix=tuple((1 / 6, r) for r in range(3, 9)), backprop=2))
 # R38b (user 29 Dec: "has code / math data been added to training?" - never for DC-DOT; the DC-DOT author recommended
 # code / math data, R34): the R37 CM continued training (16,384 steps, R ~ U{1..6} with gradient through every pass, LR 10%,
 # the same CM mix 19 DCLM + 7 OpenCoder + 1 CodeI/O + 5 FineMath rows per step) from the finished DC-full fits (R30); paired
