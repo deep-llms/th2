@@ -3307,6 +3307,15 @@ _M3S7 = SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x']
 SPECS[f'{_P50}tr_m2b2_sph1_cmpre_1x'] = dict(_M3S7, steps=85376, r37_mix=(('opc', 7), ('finemath', 5)))
 SPECS[f'{_P50}tr_u38b2_sph1_cmpre_1x'] = dict(_M3S7, steps=65856, r37_mix=(('opc', 7), ('finemath', 5)), dotrec=dict(
     _M3S7['dotrec'], depth_mix=tuple((1 / 6, r) for r in range(3, 9)), backprop=2))
+# R43 (user 30 Dec: "đã thử dc full với data code math train từ đầu chưa" - never): DC-full (R30 design, rank 32) pretrained
+# FROM SCRATCH with the R41 H1 recipe (20 DCLM + 7 OPC + 5 FineMath rows per step, 1x, M3 + sph1, backprop 2); paired with
+# H1 M3 (85,376 steps, 16,994 s on o35g); equal time from the R33 same-GPU DC / base step ratio 1.09 -> 78,272 steps
+_DCF2 = SPECS[f'{_P50}tr_m2b2_sph1_dc_eqt_2x']
+SPECS[f'{_P50}tr_m2b2_sph1_dc_cmpre_1x'] = dict(_DCF2, steps=78272, r37_mix=(('opc', 7), ('finemath', 5)))
+# R43 fused (Gemini R43/02): the same DC-full function with the phase gain / gate and commit LoRA folded into the core
+# weights (scripts/dc_dot.py _fuse_core) instead of 24 forward hooks; step count set from a same-GPU timing at launch
+SPECS[f'{_P50}tr_m2b2_sph1_dcfu_cmpre_1x'] = dict(_DCF2, steps=83840, r37_mix=(('opc', 7), ('finemath', 5)),
+                                                  dc=dict(_DCF2['dc'], fused=True))
 # R38b (user 29 Dec: "has code / math data been added to training?" - never for DC-DOT; the DC-DOT author recommended
 # code / math data, R34): the R37 CM continued training (16,384 steps, R ~ U{1..6} with gradient through every pass, LR 10%,
 # the same CM mix 19 DCLM + 7 OpenCoder + 1 CodeI/O + 5 FineMath rows per step) from the finished DC-full fits (R30); paired
@@ -3412,7 +3421,8 @@ def make_model(config, arm):
             import torch
             from scripts.dc_dot import install_dc
             probe = torch.arange(32).remainder(97).view(2, 16)
-            install_dc(model, spec['dc']['kind'], probe, native_path(arm), rank=int(spec['dc'].get('rank', 32)))
+            install_dc(model, spec['dc']['kind'], probe, native_path(arm), rank=int(spec['dc'].get('rank', 32)),
+                       fused=bool(spec['dc'].get('fused', False)))
         if spec.get('dbf'):  # R31 (Gemini 02 design 1, pending the council): DBF-DOT dual-bus sub-layer fork
             import torch
             from scripts.dbf_dot import install_dbf

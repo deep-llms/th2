@@ -100,10 +100,60 @@ def core_modules(model, probe_x, path, R=3):
     return core
 
 
-def install_dc(model, kind, probe_x, path, rank=16):
-    """Adds model.dc (registered before the optimizer is built) and the hooks; returns the core block indices."""
+def _fuse_core(model, dc, cmods, mode):
+    """R43 (Gemini R43/02: the hooks cost ~8% step time at ~0.5% FLOP): the same function as the hooks, with the phase
+    gain folded into the RMSNorm weight and the phase gate (+ commit LoRA) folded into the o_proj / down_proj weight,
+    W_eff = (W + B A) * gate[:, None], so no extra activation-sized tensor is read or written. The folded weights are
+    formed in fp32 outside autocast (the matmul then casts W_eff to bf16 like any linear under autocast)."""
+    import torch.nn.functional as F
+    from efficient_llm.dot_pool.model import RMSNorm
+
+    for ci, blk in enumerate(cmods):
+        # review R43: the fused norm re-implements the plain dot_pool RMSNorm, so refuse any other norm / projection type
+        for m in (blk.input_layernorm, blk.post_attention_layernorm):
+            if type(m) is not RMSNorm:
+                raise ValueError(f'fused DC expects plain RMSNorm, got {type(m).__name__}')
+        for m in (blk.self_attn.o_proj, blk.mlp.down_proj):
+            if type(m) is not nn.Linear:
+                raise ValueError(f'fused DC expects nn.Linear, got {type(m).__name__}')
+        for sub, norm in ((0, blk.input_layernorm), (1, blk.post_attention_layernorm)):
+            orig = norm.forward
+
+            def norm_fwd(x, norm=norm, orig=orig, ci=ci, sub=sub):
+                md = mode()
+                if md is None:
+                    return orig(x)
+                w = norm.weight * dc.gain[md[0]][dc.row(ci, sub)]
+                return w * (x.float() * torch.rsqrt(x.float().square().mean(-1, keepdim=True) + 1e-6)).to(x.dtype)
+            norm.forward = norm_fwd
+        for sub, lin in ((0, blk.self_attn.o_proj), (1, blk.mlp.down_proj)):
+            if lin.bias is not None:
+                raise ValueError('fused DC expects bias-free projections')
+            orig = lin.forward
+
+            def lin_fwd(x, lin=lin, orig=orig, ci=ci, sub=sub):
+                md = mode()
+                if md is None:
+                    return orig(x)
+                with torch.autocast(x.device.type, enabled=False):
+                    w = lin.weight.float()
+                    if md[1]:
+                        A, B = (dc.o_A[ci], dc.o_B[ci]) if sub == 0 else (dc.f_A[ci], dc.f_B[ci])
+                        w = w + B.weight.float() @ A.weight.float()
+                    w = w * dc.gate[md[0]][dc.row(ci, sub)].float()[:, None]
+                if not torch.is_autocast_enabled() and w.dtype != x.dtype:
+                    w = w.to(x.dtype)  # review R43: low-precision weights without autocast, as nn.Linear would run
+                return F.linear(x, w)
+            lin.forward = lin_fwd
+
+
+def install_dc(model, kind, probe_x, path, rank=16, fused=False):
+    """Adds model.dc (registered before the optimizer is built) and the hooks; returns the core block indices.
+    fused=True (R43): the same function with the phase tensors folded into the weights (_fuse_core) instead of hooks."""
     if kind not in ('full', 'shared', 'exit'):
         raise ValueError(kind)
+    if fused and kind == 'exit':
+        raise ValueError('fused: core kinds only')
     if model.f.get('full_backprop'):
         raise ValueError('DC-DOT hooks count passes; activation checkpointing would re-run them')
     core = find_core_blocks(model, probe_x, path)
@@ -120,7 +170,9 @@ def install_dc(model, kind, probe_x, path, rank=16):
     def mode():
         return st['mode']  # None outside a core pass, else (phase, lora_on)
 
-    for ci, blk in enumerate(cmods):
+    if fused:
+        _fuse_core(model, dc, cmods, mode)
+    for ci, blk in enumerate([] if fused else cmods):
 
         def norm_hook(m, i, o, ci=ci, sub=0):
             md = mode()
