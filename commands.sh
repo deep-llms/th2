@@ -1,5 +1,5 @@
 #1 +60+a
-#th2-o35g-dot-r48stat-20261231-a01
+#th2-o35g-dot-r48stat-20261231-a02
 printf 'o35g (paper claim C6, no new idea): extra seeds s4 / s5 for the stationarity / gradient-conflict diagnostic of DOT_PAPER_NOTES section 1 - base eqw2, scalar highway (hwscalar_eqw2), multires (mres_eqw2); same specs and steps as the 11 Dec runs (72,960 steps, d768, 1x); each fit + native downstream, then scripts/loop_stationarity.py (CKA of the core input vs loop 1, truncated-backprop gradient cosine r1 vs r2 / r3); uses only GPUs not taken by R47; stops nothing\n'
 date -u
 set -uo pipefail
@@ -13,7 +13,7 @@ if [ -e "$out" ]; then echo BATCH_ALREADY_STARTED; tmux ls | grep dot_r48; exit 
 mkdir -p "$src/docs/results/local_rows_20261126" "$out/stat"
 cp -r efficient_llm scripts eval resources run_experiments.py tests "$src/"
 cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
-grep -q "hwscalar_eqw2" "$src/efficient_llm/warm_order/loop_screen.py" && [ -f "$src/scripts/loop_stationarity.py" ] || { echo OLD_SRC; exit 0; }
+grep -q "parsched_mres_eqw2" "$src/efficient_llm/warm_order/loop_screen.py" && [ -f "$src/scripts/loop_stationarity.py" ] || { echo OLD_SRC; exit 0; }
 (cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
 base="--base $out/run --rows $data/norm/local_rows_e2x --requests $data/downstream/requests.json --env DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1"
 cat > $out/job.sh <<J
