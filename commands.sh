@@ -1,5 +1,5 @@
 #1 +20+a
-#th2-o35g-dot-r45read-20261230-a03
+#th2-o35g-dot-r45read-20261230-a04
 printf 'o35g read-only: R45 stage state, fit summaries, r37_eval (full + mechanism controls), loop dynamics, downstream summaries; H1 M3 downstream summaries for pairing; never signals a process\n'
 date -u
 O=/mnt/local/_outputs/deep-llms_th2
