@@ -3316,6 +3316,12 @@ SPECS[f'{_P50}tr_m2b2_sph1_dc_cmpre_1x'] = dict(_DCF2, steps=78272, r37_mix=(('o
 # weights (scripts/dc_dot.py _fuse_core) instead of 24 forward hooks; step count set from a same-GPU timing at launch
 SPECS[f'{_P50}tr_m2b2_sph1_dcfu_cmpre_1x'] = dict(_DCF2, steps=83840, r37_mix=(('opc', 7), ('finemath', 5)),
                                                   dc=dict(_DCF2['dc'], fused=True))
+# R45 (council temp/council/R45/, round 3): two cross-token links between loops inside attention on the H1 recipe (20 DCLM
+# + 7 OPC + 5 FineMath rows per step, 1x, M3 + sph1, backprop 2), paired with H1 M3. The launcher (o35g_r45_a01.sh) rewrites
+# steps in its source copy to 85,376 / (same-GPU step ratio to H1 M3) before training: equal time, not equal steps
+_H1M3 = SPECS[f'{_P50}tr_m2b2_sph1_cmpre_1x']
+SPECS[f'{_P50}tr_m2b2_sph1_mvr_cmpre_1x'] = dict(_H1M3, r45='mvr')   # I7 Markov value relay (36 parameters)
+SPECS[f'{_P50}tr_m2b2_sph1_pdv_cmpre_1x'] = dict(_H1M3, r45='pdv')   # I4 pair-difference values (4,608 parameters)
 # R38b (user 29 Dec: "has code / math data been added to training?" - never for DC-DOT; the DC-DOT author recommended
 # code / math data, R34): the R37 CM continued training (16,384 steps, R ~ U{1..6} with gradient through every pass, LR 10%,
 # the same CM mix 19 DCLM + 7 OpenCoder + 1 CodeI/O + 5 FineMath rows per step) from the finished DC-full fits (R30); paired
@@ -3431,6 +3437,9 @@ def make_model(config, arm):
         if spec.get('link'):  # R39 (council R39): SBR / ASM inter-loop links on the T_in anchor (scripts/r39_links.py)
             from scripts.r39_links import install_link
             install_link(model, spec['link']['kind'], rank=int(spec['link'].get('rank', 32)))
+        if spec.get('r45'):  # R45 (council R45): cross-token links between loops inside attention (scripts/r45_links.py)
+            from scripts.r45_links import install_r45
+            install_r45(model, spec['r45'])
         return model
     if spec.get('schedule'):
         if spec.get('shared'):
