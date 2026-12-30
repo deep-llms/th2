@@ -1,12 +1,12 @@
 #1 +60+a
-#th2-o35g-dot-r48stat-20261231-a02
+#th2-o35g-dot-r48stat-20261231-a03
 printf 'o35g (paper claim C6, no new idea): extra seeds s4 / s5 for the stationarity / gradient-conflict diagnostic of DOT_PAPER_NOTES section 1 - base eqw2, scalar highway (hwscalar_eqw2), multires (mres_eqw2); same specs and steps as the 11 Dec runs (72,960 steps, d768, 1x); each fit + native downstream, then scripts/loop_stationarity.py (CKA of the core input vs loop 1, truncated-backprop gradient cosine r1 vs r2 / r3); uses only GPUs not taken by R47; stops nothing\n'
 date -u
 set -uo pipefail
 O=/mnt/local/_outputs/deep-llms_th2
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
 data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
-out=$O/dot_o35g_r48stat_20261231
+out=$O/dot_o35g_r48stat_20261231_a03
 src=$out/src
 P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
 if [ -e "$out" ]; then echo BATCH_ALREADY_STARTED; tmux ls | grep dot_r48; exit 0; fi
