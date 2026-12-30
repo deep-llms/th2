@@ -3322,6 +3322,11 @@ SPECS[f'{_P50}tr_m2b2_sph1_dcfu_cmpre_1x'] = dict(_DCF2, steps=83840, r37_mix=((
 _H1M3 = SPECS[f'{_P50}tr_m2b2_sph1_cmpre_1x']
 SPECS[f'{_P50}tr_m2b2_sph1_mvr_cmpre_1x'] = dict(_H1M3, r45='mvr')   # I7 Markov value relay (36 parameters)
 SPECS[f'{_P50}tr_m2b2_sph1_pdv_cmpre_1x'] = dict(_H1M3, r45='pdv')   # I4 pair-difference values (4,608 parameters)
+# DRA Phase 1 (docs/DOT_ADAPTIVE_REENTRY_ANCHOR_20261231.md; user 31 Dec "chạy ngay"): adaptive re-entry anchor from pass 2
+# on the H1 recipe, paired with H1 M3; the launcher rewrites steps to 85,376 / (same-GPU step ratio) before training
+_DRA_STEPS = {}  # filled by the launcher (sed) with the equal-time steps of each arm
+for _k in ('v0', 'v1', 'v2', 'v4'):
+    SPECS[f'{_P50}tr_m2b2_sph1_dra{_k}_cmpre_1x'] = dict(_H1M3, dra=_k, steps=_DRA_STEPS.get(_k, _H1M3['steps']))
 # R38b (user 29 Dec: "has code / math data been added to training?" - never for DC-DOT; the DC-DOT author recommended
 # code / math data, R34): the R37 CM continued training (16,384 steps, R ~ U{1..6} with gradient through every pass, LR 10%,
 # the same CM mix 19 DCLM + 7 OpenCoder + 1 CodeI/O + 5 FineMath rows per step) from the finished DC-full fits (R30); paired
@@ -3440,6 +3445,9 @@ def make_model(config, arm):
         if spec.get('r45'):  # R45 (council R45): cross-token links between loops inside attention (scripts/r45_links.py)
             from scripts.r45_links import install_r45
             install_r45(model, spec['r45'])
+        if spec.get('dra'):  # DRA (docs/DOT_ADAPTIVE_REENTRY_ANCHOR_20261231.md): adaptive re-entry anchor from pass 2
+            from scripts.dra_links import install_dra
+            install_dra(model, spec['dra'])
         return model
     if spec.get('schedule'):
         if spec.get('shared'):
