@@ -120,6 +120,9 @@ def install_dra(model, kind, rank=32):
             g, extra = gate(s, a[0], st['u'], st['prev_s'] if t >= 3 else None, t)  # v = 0 at t = 2 (spec 3.1)
             if kind != 'v0':
                 g = apply_mode(g, m)
+            hold = getattr(model, '_dra_hold', None)  # eval-only (scripts/dra_hold_g.py): use a given gate at pass t
+            if hold is not None and t in hold:
+                g = hold[t]
             anc = (g * a[0].float()).to(a[0].dtype)
             if extra is not None:
                 anc = anc + extra.to(anc.dtype)

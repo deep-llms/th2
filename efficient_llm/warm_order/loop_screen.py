@@ -3244,6 +3244,14 @@ SPECS[f'{_P50}tr_cap2_sph1_dc_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_sph1_eqtx_2
 SPECS[f'{_P50}tr_cap2_sph1_dcsh_eqtx_2x'] = dict(SPECS[f'{_P50}tr_cap2_sph1_eqtx_2x'], dc=dict(kind='shared', rank=32))
 # R30 round 2 (Gemini 02, Codex 01: Cap2 never trains draft -> draft): the M3 base (mean R 3, ~53% steps at R >= 3,
 # backprop 2, 170,752 steps) with pass-1 normalisation, and DC-DOT full / shared / exit (coda LoRA, matched count) on it
+# R50 B1 (council R50, 31 Dec; docs/DOT_PAPER_NOTES.md "if a reviewer asks: Huginn with a shallow schedule at equal
+# time"): Huginn (2, 4, 2) at its tuned r = 1 recipe (lr x 2.8) but with DOT M3's depth schedule - the same
+# HuginnLM.sample_steps with mean_recurrence 2 (+1: mean 3 passes, about 20% one-pass steps), backprop 2 - at equal
+# training time with DOT M3 2x (tr_m2b2_eqt_2x, 170,752 steps, 18,413-18,586 s on the B200, s4-s6). Steps = 170,752 /
+# (same-GPU step-time ratio Huginn / DOT; set below from the timing, checked against the real train time after).
+_HM3_STEPS = 189312  # 170,752 / 0.9019 (local A100 r33_timing, 31 Dec: Huginn 294.3 vs DOT 326.3 ms / step)
+SPECS['huginn_p2c4c2_m2b2_lr28_eqt_2x'] = dict(SPECS['huginn_p2c4c2_r1_lr28_eqw3'], steps=_HM3_STEPS,
+                                              full=dict(SPECS['huginn_p2c4c2_r1_lr28_eqw3']['full'], mean_recurrence=2, backprop=2))
 _M3 = f'{_P50}tr_m2b2_eqt_2x'
 SPECS[f'{_P50}tr_m2b2_sph1_eqt_2x'] = dict(SPECS[_M3], dotrec=dict(SPECS[_M3]['dotrec'], **{'async': dict(p=0., sphere='first')}))
 for _k, _tag in (('full', 'dc'), ('shared', 'dcsh'), ('exit', 'dcex')):
