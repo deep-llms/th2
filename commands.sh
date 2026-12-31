@@ -1,7 +1,6 @@
 #1 +20+a
-#th2-o35g-dot-r47read-20261231-a03
+#th2-o35g-dot-r47read-20261231-a04
 printf 'o35g read-only: DRA timing / queue, R47 progress, R48 finished results (stationarity jsonl); never signals a process\n'
-sleep 480
 date -u
 P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
 d=/mnt/local/_outputs/deep-llms_th2/dot_o35g_dra_20261231
