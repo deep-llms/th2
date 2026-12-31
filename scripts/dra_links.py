@@ -123,6 +123,10 @@ def install_dra(model, kind, rank=32):
             anc = (g * a[0].float()).to(a[0].dtype)
             if extra is not None:
                 anc = anc + extra.to(anc.dtype)
+            rec_list = getattr(model, '_dra_record', None)  # eval-only statistics (scripts/dra_tau_stats.py)
+            if rec_list is not None:
+                rec_list.append(dict(t=t, g=g.detach().float(), extra_ratio=None if extra is None else
+                                     (_rho(extra) / _rho(g * a[0].float())).detach()))
             a = (anc, *a[1:])
         st['cur_u'], st['in_pass'] = None, True
         try:
