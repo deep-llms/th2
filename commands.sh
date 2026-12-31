@@ -1,5 +1,5 @@
 #1 +20+a
-#th2-o35g-dot-r50chk-20261231-a01
+#th2-o35g-dot-r50chk-20261231-a02
 printf 'o35g read-only: R50 timing, queue, Huginn s4 progress; never signals a process\n'
 date -u
 b=/mnt/local/_outputs/deep-llms_th2/dot_o35g_r49paper_20261231
@@ -13,3 +13,7 @@ tmux ls 2>/dev/null | grep -E "dot_r49|dot_r50"
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
 for p in $c/run/s*/*/progress.json; do echo "$p: $(tr -d '\n ' < $p | cut -c1-120)"; done | sed "s|$c/run/||"
 for f in $c/direct_s*.log; do echo "$(basename $f): $(grep -E 'STAGE|END|Error|Traceback|Killed' $f | tr '\n' ' ' | cut -c1-300)"; done
+cat $c/evjob.log 2>/dev/null
+for x in $b/stat/*.jsonl; do [ -s $x ] && echo "R49 $(basename $x) $(wc -c < $x) bytes"; done
+for x in $c/stat/*.jsonl; do [ -s $x ] && { echo "-- $(basename $x)"; head -c 2500 $x; echo; }; done
+for x in $c/stat/*.err; do [ -s $x ] && { echo "-- $(basename $x)"; grep -v Warn $x | grep -v "detach\|core_params" | tail -2; }; done
