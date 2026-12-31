@@ -79,7 +79,13 @@ def main():
                 outs.clear()
                 m.hidden(rows.batch(x_ids[i:i + a.batch], 'cuda'))
                 loops = outs[:4]  # the first core block runs once per loop
+                n0 = loops[0].shape[1]
+                res['core_in_len'] = [int(o.shape[1]) for o in loops]
                 for t, o in enumerate(loops):
+                    if o.shape[1] != n0:  # multires runs later loops on a shorter sequence: nearest-upsample to compare
+                        if n0 % o.shape[1]:
+                            raise ValueError(f'loop {t + 1} length {o.shape[1]} does not divide {n0}')
+                        o = o.repeat_interleave(n0 // o.shape[1], dim=1)
                     per_loop[t].append(o.reshape(-1, o.shape[-1]))
         hook.remove()
         g = torch.Generator().manual_seed(0)
