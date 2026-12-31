@@ -1,6 +1,6 @@
 #1 +20+a
-#th2-o35g-dot-r49chk-20261231-a01
-printf 'o35g read-only: R49 queue / udrop10 log, R50 timing; never signals a process\n'
+#th2-o35g-dot-r50chk-20261231-a01
+printf 'o35g read-only: R50 timing, queue, Huginn s4 progress; never signals a process\n'
 date -u
 b=/mnt/local/_outputs/deep-llms_th2/dot_o35g_r49paper_20261231
 cat $b/queue.log
@@ -11,3 +11,5 @@ c=/mnt/local/_outputs/deep-llms_th2/dot_o35g_r50paper_20261231
 cat $c/queue.log; grep -v Warn $c/timing.log 2>/dev/null | tail -6
 tmux ls 2>/dev/null | grep -E "dot_r49|dot_r50"
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
+for p in $c/run/s*/*/progress.json; do echo "$p: $(tr -d '\n ' < $p | cut -c1-120)"; done | sed "s|$c/run/||"
+for f in $c/direct_s*.log; do echo "$(basename $f): $(grep -E 'STAGE|END|Error|Traceback|Killed' $f | tr '\n' ' ' | cut -c1-300)"; done
