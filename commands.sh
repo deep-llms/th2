@@ -1,5 +1,5 @@
 #1 +20+a
-#th2-o35g-dot-r50read-20260101-a02
+#th2-o35g-dot-r50read-20260101-a03
 printf 'o35g read-only: R49 d1536 s6 + C6 arm results, R50 eval job (stationarity, held gate, r44), R50 progress; never signals a process\n'
 date -u
 O=/mnt/local/_outputs/deep-llms_th2
@@ -24,3 +24,4 @@ nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
 for d in $c/run/s*/*/; do [ -f $d/summary.json ] && python3 -c "import json; d=json.load(open('$d/summary.json')); print('R50SUM $(basename $(dirname $d))/$(basename $d | sed s/$P0//) train_s', round(d.get('train_seconds',0)), {k: round(v,4) for k,v in sorted(d.get('nll',{}).items())})"; done
 r48=$O/dot_o35g_r48stat_20261231_a03
 for d in $r48/run/s*/*/; do [ -f $d/summary.json ] && python3 -c "import json; d=json.load(open('$d/summary.json')); print('R48SUM $(basename $(dirname $d))/$(basename $d | sed s/$P0//) train_s', round(d.get('train_seconds',0)), {k: round(v,4) for k,v in sorted(d.get('nll',{}).items())})"; done
+for d in $c/run/s*/*/; do for r in "" _r4 _r8; do [ -f $d/downstream_summary$r.json ] && echo "R50DS$r $(basename $(dirname $d))/$(basename $d | sed s/$P0//) $(tr -d '\n ' < $d/downstream_summary$r.json | cut -c120-560)"; done; done
