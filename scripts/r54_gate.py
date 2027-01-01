@@ -26,8 +26,9 @@ def main():
     p.add_argument('--out', type=Path, required=True)
     a = p.parse_args()
     lat = json.loads(a.latency.read_text())['arms']
-    lam = {k: lat[f'{a.prefix}wca_{k}_eqw2']['lam'] for k in ('a1', 'a2', 'a3p')}
-    rep, ok = {'lambda': lam, 'seeds': {}}, {'a1': True, 'a2': True, 'F': True}
+    lam = {k: lat[f'{a.prefix}wca_{k}_eqw2']['lam'] for k in ('a1', 'a2', 'a3p')}  # vs A0's t6 / t12 (R54 03 / 04)
+    lam_ok = {k: bool(lat[f'{a.prefix}wca_{k}_eqw2'].get('lam_valid', False)) for k in lam}  # t_A0(6) < t_X(9) < t_A0(12)
+    rep, ok = {'lambda': lam, 'lambda_valid': lam_ok, 'seeds': {}}, {'a1': True, 'a2': True, 'F': True}
     for s in a.seeds:
         L = {k: json.loads((a.ev / f'wca_s{s}_{k}.json').read_text())['meas'] for k in ('a0', 'a1', 'a2', 'a3p')}
         L0_6, L0_12 = L['a0']['6'], L['a0']['12']
@@ -37,7 +38,7 @@ def main():
         def s_conds(k, pth):
             x9 = L[k][f'9:{pth}']
             return dict(c6=L[k]['6'] <= L0_6 + .002, c12=L[k]['12'] <= L0_12 + .002, cd=d >= .005,
-                        c65=x9 <= L0_6 - .65 * d, clam=x9 <= L0_6 - lam[k] * d - .005,
+                        c65=x9 <= L0_6 - .65 * d, clam=lam_ok[k] and x9 <= L0_6 - lam[k] * d - .005,
                         L6=L[k]['6'], L12=L[k]['12'], L9=x9, frac_of_d=(L0_6 - x9) / d if d else None)
         c1, c2, c3 = s_conds('a1', '135'), s_conds('a2', '135'), s_conds('a3p', '315')
         c2['codec'] = L['a1']['9:135'] - L['a2']['9:135'] >= .005

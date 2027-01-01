@@ -111,7 +111,9 @@ def main():
             hb4, hb2 = -(pb4 * l4).sum(-1), -(pb2 * l2).sum(-1)
             add('err4', pb4.argmax(-1) != y)
             add('err2', pb2.argmax(-1) != y)
-            add('jsd4', hb4 - torch.stack(list(H.values())).mean(0))
+            jsd4 = hb4 - torch.stack(list(H.values())).mean(0)
+            add('jsd4', jsd4)
+            add('jsd4_h4', jsd4 + hb4)  # agy R54 04: symmetric with A0's DepthJSD + H18
             add('jsd2', hb2 - .5 * (H['135'] + H['315']))
             add('h135', H['135'])
             add('hbar4', hb4)
@@ -139,10 +141,11 @@ def main():
     comps = {  # name: (candidate score, candidate errors, baseline score, baseline errors, margin)
         'codex_h135': ('jsd2', 'err2', 'h135', 'err2', .005),
         'codex_hbar2': ('jsd2', 'err2', 'hbar2', 'err2', .005),
-        'agy_a0_h18': ('jsd4', 'err4', 'a0_h18', 'a0_err18', .010),
-        'agy_a0_djsd': ('jsd4', 'err4', 'a0_djsd_h18', 'a0_err18', .010),
-        'info_4path_hbar4': ('jsd4', 'err4', 'hbar4', 'err4', .0),
-        'info_4path_h135': ('jsd4', 'err4', 'h135', 'err4', .0),
+        'agy_a0_h18': ('jsd4_h4', 'err4', 'a0_h18', 'a0_err18', .010),
+        'agy_a0_djsd': ('jsd4_h4', 'err4', 'a0_djsd_h18', 'a0_err18', .010),
+        'info_jsd4h4_vs_hbar4': ('jsd4_h4', 'err4', 'hbar4', 'err4', .0),
+        'info_jsd4_vs_hbar4': ('jsd4', 'err4', 'hbar4', 'err4', .0),
+        'info_jsd4_vs_h135': ('jsd4', 'err4', 'h135', 'err4', .0),
     }
     res = dict(arm=a.arm, a0=a.a0, seed=a.seed, n_tokens=int(len(T['err4'])), n_rows=int(T['row'].max()) + 1,
                top1_acc=dict(a3p_4path=1 - float(T['err4'].float().mean()), a3p_2path=1 - float(T['err2'].float().mean()),
