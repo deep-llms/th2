@@ -87,12 +87,12 @@ def template(scored, requests, out, suite=''):
     print('TEMPLATE', out, flush=True)
 
 
-def accuracy(base, seed, arm, requests, raw, steps=None, suite=''):
+def accuracy(base, seed, arm, requests, raw, steps=None, suite='', tag_extra=''):
     from efficient_llm.warm_order.data import sha
     from efficient_llm.warm_order import loop_screen_downstream as lsd
     prepared = load_requests(requests, suite)
     run = base/f's{seed}'/arm
-    tag = ('' if steps is None else f'_r{steps}') + (f'_{suite}' if suite else '')
+    tag = ('' if steps is None else f'_r{steps}') + (f'_{suite}' if suite else '') + tag_extra
     scores = json.loads((run/f'downstream_scores{tag}.json').read_text())['scores']
     kw = dict(expected_counts=lsd.COUNTS_X5, tasks=lsd.TASKS_X5, primary=lsd.PRIMARY_X5) if suite == 'x5' else {}
     summary = lsd.save_items(lsd.items(json.loads(Path(raw).read_text()), prepared, scores, **kw), run/f'downstream_items{tag}.npz')
@@ -113,10 +113,11 @@ if __name__ == '__main__':
     p.add_argument('--out', type=Path)
     p.add_argument('--steps', type=int, help='score / items at this recurrence count (default: the native depth)')
     p.add_argument('--suite', default='', choices=('', 'x5', 'math'), help="'x5': the five extra pinned tasks (12 Dec); 'math': scripts/math_suite.py (16 Dec)")
+    p.add_argument('--tag-extra', default='', help="R52: suffix for the output files (e.g. '_m9p135' for an eval-time block path)")
     a = p.parse_args()
     if a.action == 'score':
-        score(a.base, a.seed, a.arm, a.requests, a.steps, a.suite)
+        score(a.base, a.seed, a.arm, a.requests, a.steps, a.suite, tag_extra=a.tag_extra)
     elif a.action == 'template':
         template(a.scored, a.requests, a.out, a.suite)
     else:
-        accuracy(a.base, a.seed, a.arm, a.requests, a.raw, a.steps, a.suite)
+        accuracy(a.base, a.seed, a.arm, a.requests, a.raw, a.steps, a.suite, tag_extra=a.tag_extra)

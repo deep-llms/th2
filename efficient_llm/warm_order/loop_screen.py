@@ -3332,6 +3332,20 @@ SPECS[f'{_P50}tr_m2b2_sph1_mvr_cmpre_1x'] = dict(_H1M3, r45='mvr')   # I7 Markov
 SPECS[f'{_P50}tr_m2b2_sph1_pdv_cmpre_1x'] = dict(_H1M3, r45='pdv')   # I4 pair-difference values (4,608 parameters)
 # DRA Phase 1 (docs/DOT_ADAPTIVE_REENTRY_ANCHOR_20261231.md; user 31 Dec "chạy ngay"): adaptive re-entry anchor from pass 2
 # on the H1 recipe, paired with H1 M3; the launcher rewrites steps to 85,376 / (same-GPU step ratio) before training
+# R52 WCA-DOT (temp/council/R52, agreed plan 04 / 03_codex; scripts/wca_links.py): block-budget schedules on the eqw2
+# recipe (DCLM, 1x, d768), gradient through the last 2 passes, depth_p1 off (the budget mix replaces the depth sampler).
+# M = core block passes: A0 P(6, 12, 18) = .6 / .3 / .1; A1 / A2 / A3' P(6, 9, 12, 18) = .5 / .2 / .2 / .1 (all E[M] = 9).
+# M = 9: one full pass, T_in, three blocks along a path. A1 no codec (024 / 135), A2 + rank-32 codec, A3' codec with
+# 024 / 204 / 135 / 315. Steps = 72,960 / (same-GPU step-time ratio to eqw2), set by the launcher (sed on _WCA_STEPS).
+_WCA_STEPS = {}
+_WCA_BASE = SPECS[f'{_P50}eqw2']
+for _k, _mix, _paths in (('a0', ((.6, 6), (.3, 12), (.1, 18)), ()),
+                         ('a1', ((.5, 6), (.2, 9), (.2, 12), (.1, 18)), ('024', '135')),
+                         ('a2', ((.5, 6), (.2, 9), (.2, 12), (.1, 18)), ('024', '135')),
+                         ('a3p', ((.5, 6), (.2, 9), (.2, 12), (.1, 18)), ('024', '204', '135', '315'))):
+    SPECS[f'{_P50}wca_{_k}_eqw2'] = dict(_WCA_BASE, steps=_WCA_STEPS.get(_k, _WCA_BASE['steps']),
+                                         wca=dict(kind=_k, mix=_mix, paths=_paths),
+                                         dotrec=dict(_WCA_BASE['dotrec'], depth_p1=None, backprop=2))
 _DRA_STEPS = {}  # filled by the launcher (sed) with the equal-time steps of each arm
 for _k in ('v0', 'v1', 'v2', 'v4'):
     SPECS[f'{_P50}tr_m2b2_sph1_dra{_k}_cmpre_1x'] = dict(_H1M3, dra=_k, steps=_DRA_STEPS.get(_k, _H1M3['steps']))
@@ -3456,6 +3470,9 @@ def make_model(config, arm):
         if spec.get('dra'):  # DRA (docs/DOT_ADAPTIVE_REENTRY_ANCHOR_20261231.md): adaptive re-entry anchor from pass 2
             from scripts.dra_links import install_dra
             install_dra(model, spec['dra'])
+        if spec.get('wca'):  # R52 WCA-DOT (scripts/wca_links.py): block-budget schedule, codec, reordered paths
+            from scripts.wca_links import install_wca
+            install_wca(model, spec['wca'])
         return model
     if spec.get('schedule'):
         if spec.get('shared'):
