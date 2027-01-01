@@ -28,6 +28,27 @@ def load(arm, seed, d):
     return m, n_params
 
 
+@torch.no_grad()
+def mid_reenc(model, s, x, k, u, mid, bs=256):
+    """Codex R57/25: roll out `mid` steps, read the board, re-encode it once, continue; return (board at mid correct,
+    final correct with the single re-encode)."""
+    okm, okf = [], []
+    for i in range(0, len(s), bs):
+        S, X, K, U = (dp.T(a_[i:i + bs], 'cuda') for a_ in (s, x, k, u))
+        with torch.autocast('cuda', dtype=torch.bfloat16):
+            z, ctx = model.start(S, X[:, 0])
+            for t in range(mid):
+                z = model.step(z, ctx, K[:, t], U[:, t])
+            pm = model.readout(z, ctx).argmax(-1)
+            z = dp.n(model.encode(S, pm)[0])
+            for t in range(mid, K.shape[1]):
+                z = model.step(z, ctx, K[:, t], U[:, t])
+            pf = model.readout(z, ctx).argmax(-1)
+        okm.append((pm == X[:, mid]).all(-1).cpu())
+        okf.append((pf == X[:, -1]).all(-1).cpu())
+    return torch.cat(okm).numpy(), torch.cat(okf).numpy().astype(np.float64)
+
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument('--seed', type=int, required=True)
@@ -75,6 +96,33 @@ def main():
                                                       ci95=[round(100 * float(np.quantile(bs, .025)), 2),
                                                             round(100 * float(np.quantile(bs, .975)), 2)])
         res.setdefault('intersection', {})[f'L{L}'] = rec
+        if L == 8:
+            mids = {arm: mid_reenc(m, s, x, k, u, 4) for arm, (m, _) in models.items()}
+            inter4 = np.logical_and.reduce([mids[a_][0] for a_ in args.arms])
+            n4 = int(inter4.sum())
+            r4 = dict(n_inter_step4=n4, step4_correct={a_: round(100 * float(mids[a_][0].mean()), 2) for a_ in args.arms})
+            if n4 > 0:
+                cont4 = {a_: ok[a_][inter4] for a_ in args.arms}
+                re4 = {a_: mids[a_][1][inter4] for a_ in args.arms}
+                r4['cont_em'] = {a_: round(100 * float(v.mean()), 2) for a_, v in cont4.items()}
+                r4['reenc_at4_em'] = {a_: round(100 * float(v.mean()), 2) for a_, v in re4.items()}
+                id4 = brng.integers(0, n4, size=(args.boot, n4))
+                for i, x1 in enumerate(args.arms):
+                    for x2 in args.arms[i + 1:]:
+                        for nm, dd in (('cont', cont4), ('reenc_at4', re4)):
+                            dlt = dd[x1] - dd[x2]
+                            bsm = dlt[id4].mean(1)
+                            r4[f'{nm}_{x1}-{x2}'] = dict(mean=round(100 * float(dlt.mean()), 2),
+                                                          ci95=[round(100 * float(np.quantile(bsm, .025)), 2),
+                                                                round(100 * float(np.quantile(bsm, .975)), 2)])
+                        # interaction D = (x1 - x2) continuous - (x1 - x2) re-encoded at step 4, paired per board
+                        dd_ = (cont4[x1] - cont4[x2]) - (re4[x1] - re4[x2])
+                        bsm = dd_[id4].mean(1)
+                        r4[f'D_{x1}-{x2}'] = dict(mean=round(100 * float(dd_.mean()), 2),
+                                                  ci95=[round(100 * float(np.quantile(bsm, .025)), 2),
+                                                        round(100 * float(np.quantile(bsm, .975)), 2)])
+            res['reenc_at_step4_L8'] = r4
+            print('  reenc@4', json.dumps(r4), flush=True)
         idx = brng.integers(0, args.n, size=(args.boot, args.n))
         for i, x1 in enumerate(args.arms):
             for x2 in args.arms[i + 1:]:

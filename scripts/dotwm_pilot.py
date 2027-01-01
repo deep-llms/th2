@@ -43,6 +43,7 @@ import dotwm_env as env  # noqa: E402
 
 HEAVY = (4, 5, 6)
 DEPTH = tuple(2 if k in HEAVY else 1 for k in range(env.N_MECH))
+Q_DATTN, Q_HEADS, Q_FF = 1408, 22, 4224  # P_bal: 2 shared blocks = attention of W's 11 blocks (5.5x) + FFN of W's 11 blocks
 
 
 def n(x):
@@ -50,11 +51,12 @@ def n(x):
 
 
 class Block(nn.Module):
-    def __init__(self, d, h, ff):
+    def __init__(self, d, h, ff, d_attn=None):
         super().__init__()
         self.h = h
+        self.da = d_attn or d  # attention width (Q / P_bal widens it; every other arm keeps d)
         self.n1, self.n2 = nn.RMSNorm(d), nn.RMSNorm(d)
-        self.qkv, self.o = nn.Linear(d, 3 * d, bias=False), nn.Linear(d, d, bias=False)
+        self.qkv, self.o = nn.Linear(d, 3 * self.da, bias=False), nn.Linear(self.da, d, bias=False)
         self.up, self.down = nn.Linear(d, 2 * ff, bias=False), nn.Linear(ff, d, bias=False)
 
     def forward(self, x, film=None):
@@ -62,8 +64,8 @@ class Block(nn.Module):
         v = self.n1(x)
         if film is not None:
             v = (1 + film[0][:, None]) * v + film[1][:, None]
-        q, k, vv = self.qkv(v).view(B, T, 3, self.h, d // self.h).permute(2, 0, 3, 1, 4)
-        x = x + self.o(F.scaled_dot_product_attention(q, k, vv).transpose(1, 2).reshape(B, T, d))
+        q, k, vv = self.qkv(v).view(B, T, 3, self.h, self.da // self.h).permute(2, 0, 3, 1, 4)
+        x = x + self.o(F.scaled_dot_product_attention(q, k, vv).transpose(1, 2).reshape(B, T, self.da))
         v = self.n2(x)
         if film is not None:
             v = (1 + film[2][:, None]) * v + film[3][:, None]
@@ -88,6 +90,8 @@ class WM(nn.Module):
         self.alpha = nn.Parameter(torch.ones(mechs, d))
         if arm in ('W', 'N', 'Z'):
             self.ops = nn.ModuleList([nn.ModuleList([Block(d, h, ff) for _ in range(DEPTH[k])]) for k in range(mechs)])
+        elif arm == 'Q':  # P_bal (agy R57/26): shared blocks matched to W in attention AND FFN parameters
+            self.shared = nn.ModuleList([Block(d, Q_HEADS, Q_FF, d_attn=Q_DATTN) for _ in range(2)])
         else:  # A / P: shared layer-1 and layer-2 blocks
             f = ff_shared or ff
             self.shared = nn.ModuleList([Block(d, h, f), Block(d, h, f)])
@@ -208,7 +212,7 @@ def eval_sets(seed, n_pairs=2048, n_rule=512, n_id=1024):
 
 def main():
     a = argparse.ArgumentParser()
-    a.add_argument('--arm', required=True, choices=('W', 'A', 'N', 'Z', 'P'))
+    a.add_argument('--arm', required=True, choices=('W', 'A', 'N', 'Z', 'P', 'Q'))
     a.add_argument('--seed', type=int, default=0)
     a.add_argument('--steps', type=int, default=20000)
     a.add_argument('--bs', type=int, default=128)
