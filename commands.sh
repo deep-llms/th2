@@ -1,5 +1,5 @@
 #1 +40+a
-#th2-o35g-dot-r61read-20260102-a06
+#th2-o35g-dot-r61read-20260102-a07
 printf 'o35g read-only: R61 / R62 DOT-WM s3-s4 progress and fresh evals, R63 C6 s6 queue; never signals a process\n'
 date -u
 o=/mnt/local/_outputs/deep-llms_th2/dot_o35g_r61dotwm_20260102
