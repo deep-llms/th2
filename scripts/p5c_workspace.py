@@ -1713,16 +1713,105 @@ def train_and_eval_p5c(
     return rep
 
 
+def _score_ood_pair(a_ood: Dict, b_ood: Dict, min_gain_pts: float) -> Dict:
+    d_bi = float(a_ood["acc_bidir_equal_mean_pct"] - b_ood["acc_bidir_equal_mean_pct"])
+    d_fw = float(a_ood["acc_forward_pct"] - b_ood["acc_forward_pct"])
+    d_in = float(a_ood["acc_inverse_pct"] - b_ood["acc_inverse_pct"])
+    _, ci, n_sc = paired_scene_bootstrap_ci(a_ood["per_base_scene_acc_pct"], b_ood["per_base_scene_acc_pct"])
+    return {
+        "ood_bidir_diff_pts": round(d_bi, 3),
+        "ood_fwd_diff_pts": round(d_fw, 3),
+        "ood_inv_diff_pts": round(d_in, 3),
+        "scene_ci95_pts": [round(ci[0], 3), round(ci[1], 3)],
+        "n_base_scenes": n_sc,
+        "neither_direction_decreased": bool(d_fw >= 0.0 and d_in >= 0.0),
+        "passes_5pt_codex_gate": bool(d_bi >= min_gain_pts and d_fw >= 0.0 and d_in >= 0.0 and ci[0] > 0.0),
+    }
+
+
+def _score_dot_vs_ef_id(dot_rep: Dict, ef_rep: Dict) -> Dict:
+    """Report `dot_router - early_fusion` on in-distribution `id_test` (paired scene bootstrap) and `fresh_id` (S4),
+    separating 0-deg modular-vs-monolithic representation differences from OOD rotation equivariance."""
+    dot_id = dot_rep["id_test"]
+    ef_id = ef_rep["id_test"]
+    _, ci_id, n_id = paired_scene_bootstrap_ci(dot_id["per_base_scene_acc_pct"], ef_id["per_base_scene_acc_pct"])
+    id_test_cmp = {
+        "bidir_diff_pts": round(float(dot_id["acc_bidir_equal_mean_pct"] - ef_id["acc_bidir_equal_mean_pct"]), 3),
+        "fwd_diff_pts": round(float(dot_id["acc_forward_pct"] - ef_id["acc_forward_pct"]), 3),
+        "inv_diff_pts": round(float(dot_id["acc_inverse_pct"] - ef_id["acc_inverse_pct"]), 3),
+        "ce_diff_nats": round(float(dot_id["ce_answer"] - ef_id["ce_answer"]), 4),
+        "scene_ci95_pts": [round(ci_id[0], 3), round(ci_id[1], 3)],
+        "ci_method": "paired_scene_bootstrap",
+        "n_base_scenes": n_id,
+    }
+
+    dot_fr = dot_rep["fresh_id"]
+    ef_fr = ef_rep["fresh_id"]
+    d_fr_bi = float(dot_fr["acc_bidir_equal_mean_pct"] - ef_fr["acc_bidir_equal_mean_pct"])
+    d_fr_fw = float(dot_fr["acc_forward_pct"] - ef_fr["acc_forward_pct"])
+    d_fr_in = float(dot_fr["acc_inverse_pct"] - ef_fr["acc_inverse_pct"])
+    d_fr_ce = float(dot_fr["ce_answer"] - ef_fr["ce_answer"])
+    dot_fr_tab = dot_rep["fresh_id_vs_freq_table"]
+    n_fr_all = int(dot_fr_tab["all"]["n"])
+
+    fresh_cmp: Dict = {
+        "bidir_diff_pts": round(d_fr_bi, 3),
+        "fwd_diff_pts": round(d_fr_fw, 3),
+        "inv_diff_pts": round(d_fr_in, 3),
+        "ce_diff_nats": round(d_fr_ce, 4),
+        "n_scenes": n_fr_all,
+    }
+    if "per_base_scene_acc_pct" in dot_fr and "per_base_scene_acc_pct" in ef_fr:
+        _, ci_fr, _ = paired_scene_bootstrap_ci(dot_fr["per_base_scene_acc_pct"], ef_fr["per_base_scene_acc_pct"])
+        fresh_cmp["scene_ci95_pts"] = [round(ci_fr[0], 3), round(ci_fr[1], 3)]
+        fresh_cmp["ci_method"] = "paired_scene_bootstrap"
+    else:
+        n_fw = max(1, int(dot_fr_tab["forward"]["n"]))
+        n_in = max(1, int(dot_fr_tab["inverse"]["n"]))
+        p_df = np.clip(float(dot_fr["acc_forward_pct"]) / 100.0, 1e-6, 1.0 - 1e-6)
+        p_ef = np.clip(float(ef_fr["acc_forward_pct"]) / 100.0, 1e-6, 1.0 - 1e-6)
+        p_di = np.clip(float(dot_fr["acc_inverse_pct"]) / 100.0, 1e-6, 1.0 - 1e-6)
+        p_ei = np.clip(float(ef_fr["acc_inverse_pct"]) / 100.0, 1e-6, 1.0 - 1e-6)
+        var_fw = (p_df * (1.0 - p_df) + p_ef * (1.0 - p_ef)) / float(n_fw)
+        var_in = (p_di * (1.0 - p_di) + p_ei * (1.0 - p_ei)) / float(n_in)
+        se_bi_pts = 100.0 * 0.5 * math.sqrt(var_fw + var_in)
+        fresh_cmp["unpaired_ci95_approx_pts"] = [
+            round(d_fr_bi - 1.96 * se_bi_pts, 3),
+            round(d_fr_bi + 1.96 * se_bi_pts, 3),
+        ]
+        fresh_cmp["ci_method"] = "unpaired_binomial_normal_approx"
+
+    return {
+        "note": "In-distribution 0-deg modular_vs_monolithic comparison (separates architecture from OOD rotation equivariance).",
+        "id_test": id_test_cmp,
+        "fresh_id": fresh_cmp,
+    }
+
+
 def compare_p5c_runs(
     dot_rep: Dict,
     rival_reps: Sequence[Dict],
+    uniform6_rep: Optional[Dict] = None,
     min_gain_pts: float = 5.0,
     min_fresh_id_gain_over_freq_pts: float = 10.0,
 ) -> Dict:
-    """Compare `dot_router` against matched rivals (`lookup_2sched`, `fixed_single`, `early_fusion`),
-    checking `fresh_id` learnability (`>= freq_majority + 10` pts in BOTH directions) and OOD-Rotated `+5.0` pt gate."""
+    """Compare `dot_router` against matched rivals (`lookup_2sched`, `fixed_single`, `early_fusion`) + self-modal lookup:
+      - S5: rejects any duplicate arm in `rival_reps`.
+      - B1 + S1: checks `fresh_id` learnability (`>= freq_majority + 10` pts in BOTH directions):
+          * no workspace arm learns, `early_fusion` learns -> `INCONCLUSIVE_ONLY_EF_LEARNS`
+          * no arm learns at all                           -> `INCONCLUSIVE_FRESH_ID_BELOW_FREQ_PLUS_10`
+          * `lookup_2sched` below floor                    -> `INCONCLUSIVE_RIVAL_UNDERTRAINED`
+          * `dot_router` below floor                       -> `INCONCLUSIVE_DOT_UNDERTRAINED`
+      - S2: `GO` requires `dot_router` to beat `lookup_2sched`, `fixed_single`, `early_fusion`, AND
+        `dot_self_modal_lookup` (`+5.0` pts bidir, neither direction down, paired scene `CI_95% > 0`).
+      - B1: computes `lookup_vs_fixed` (`lookup_2sched - fixed_single` on OOD-Rotated test); `KEEP` triggers when
+        `dot_router` does not pass against lookup (`lookup_2sched` & `dot_self_modal_lookup`) AND `lookup_beats_fixed`.
+      - S4: reports `dot_router - early_fusion` on `fresh_id` and `id_test` alongside OOD-Rotated, labeling EF as
+        `modular_vs_monolithic`."""
     if dot_rep.get("arm") != "dot_router":
         raise ValueError("First report must be arm == 'dot_router'!")
+    if "dot_self_modal_lookup_ood_test" not in dot_rep:
+        raise ValueError("Missing 'dot_self_modal_lookup_ood_test' in dot_router report!")
     seed0 = dot_rep["seed"]
     lock0 = dot_rep["p5c_lock_sha256"]
     tr_sha0 = dot_rep["cache_info"]["train_payload_sha256"]
@@ -1734,6 +1823,15 @@ def compare_p5c_runs(
     by_arm: Dict[str, Dict] = {}
     for r in rival_reps:
         arm_r = str(r.get("arm"))
+        if arm_r == "dot_router":
+            raise ValueError("Duplicate arm 'dot_router' provided in rival_reps!")
+        if arm_r == "dot_uniform6":
+            if uniform6_rep is not None:
+                raise ValueError("Duplicate arm 'dot_uniform6' provided to compare_p5c_runs!")
+            uniform6_rep = r
+            continue
+        if arm_r in by_arm:
+            raise ValueError(f"Duplicate arm {arm_r!r} provided to compare_p5c_runs!")
         if r.get("seed") != seed0 or r.get("p5c_lock_sha256") != lock0:
             raise ValueError(f"Mismatched seed/lock on {arm_r}!")
         if r["cache_info"]["train_payload_sha256"] != tr_sha0 or r["cache_info"]["eval_payload_sha256"] != ev_sha0:
@@ -1748,16 +1846,38 @@ def compare_p5c_runs(
         if req not in by_arm:
             raise ValueError(f"compare_p5c_runs requires '{req}' report!")
 
-    # Check Fresh-ID learnability (`>= freq_table + 10` pts in BOTH forward & inverse for at least one arm!)
+    uniform6_check: Optional[Dict] = None
+    if uniform6_rep is not None:
+        if uniform6_rep.get("arm") != "dot_uniform6":
+            raise ValueError(f"uniform6_rep must have arm == 'dot_uniform6', got {uniform6_rep.get('arm')!r}!")
+        if uniform6_rep.get("p5c_lock_sha256") != lock0:
+            raise ValueError("Mismatched p5c_lock_sha256 on dot_uniform6!")
+        if uniform6_rep["cache_info"]["eval_payload_sha256"] != ev_sha0:
+            raise ValueError("Mismatched eval_payload_sha256 on dot_uniform6!")
+        if {k: uniform6_rep["cfg"][k] for k in arch_keys} != arch0:
+            raise ValueError("Mismatched architecture cfg on dot_uniform6!")
+        if dict(uniform6_rep.get("train_hparams", {})) != hp0:
+            raise ValueError("Mismatched train_hparams on dot_uniform6!")
+        exp_best_single = int(uniform6_rep["dev_all_6_schedules_sweep"]["best_single_sched_idx"])
+        used_fixed = int(by_arm["fixed_single"]["cfg"]["fixed_sched_idx"])
+        if used_fixed != exp_best_single:
+            raise ValueError(
+                f"fixed_single used fixed_sched_idx={used_fixed}, "
+                f"but dot_uniform6 ID-dev best_single_sched_idx={exp_best_single}!"
+            )
+        uniform6_check = {
+            "uniform6_seed": int(uniform6_rep["seed"]),
+            "best_single_sched_idx": exp_best_single,
+            "fixed_single_matches_uniform6_best": True,
+        }
+
+    # Check Fresh-ID learnability (`>= freq_table + 10` pts in BOTH forward & inverse)
     learnability: Dict[str, Dict] = {}
-    any_learns_both = False
     for label, r in [("dot_router", dot_rep)] + list(by_arm.items()):
         fr = r["fresh_id_vs_freq_table"]
         fg = float(fr["forward"]["em_gain_pts"])
         ig = float(fr["inverse"]["em_gain_pts"])
         ok = bool(fg >= min_fresh_id_gain_over_freq_pts and ig >= min_fresh_id_gain_over_freq_pts)
-        if ok:
-            any_learns_both = True
         lc = r.get("learning_curve", [])
         last_jump = round(float(lc[-1]["id_dev_bidir_pct"] - lc[-2]["id_dev_bidir_pct"]), 2) if len(lc) >= 2 else 0.0
         learnability[label] = {
@@ -1769,60 +1889,78 @@ def compare_p5c_runs(
             "learns_both_dirs_ge_10pts": ok,
         }
 
+    dot_learns = bool(learnability["dot_router"]["learns_both_dirs_ge_10pts"])
+    lookup_learns = bool(learnability["lookup_2sched"]["learns_both_dirs_ge_10pts"])
+    fixed_learns = bool(learnability["fixed_single"]["learns_both_dirs_ge_10pts"])
+    ef_learns = bool(learnability["early_fusion"]["learns_both_dirs_ge_10pts"])
+    any_ws_learns = bool(dot_learns or lookup_learns or fixed_learns)
+
+    role_map = {
+        "lookup_2sched": "dynamic_routing_vs_2sched_lookup",
+        "fixed_single": "order_sensitivity_vs_single_schedule",
+        "early_fusion": "modular_vs_monolithic",
+    }
     dot_ood = dot_rep["ood_rotated_test"]
     comps: Dict[str, Dict] = {}
-    for arm_r, r in by_arm.items():
-        rood = r["ood_rotated_test"]
-        d_bi = float(dot_ood["acc_bidir_equal_mean_pct"] - rood["acc_bidir_equal_mean_pct"])
-        d_fw = float(dot_ood["acc_forward_pct"] - rood["acc_forward_pct"])
-        d_in = float(dot_ood["acc_inverse_pct"] - rood["acc_inverse_pct"])
-        _, ci, n_sc = paired_scene_bootstrap_ci(dot_ood["per_base_scene_acc_pct"], rood["per_base_scene_acc_pct"])
+    for arm_r in ("lookup_2sched", "fixed_single", "early_fusion"):
         comps[arm_r] = {
-            "ood_bidir_diff_pts": round(d_bi, 3),
-            "ood_fwd_diff_pts": round(d_fw, 3),
-            "ood_inv_diff_pts": round(d_in, 3),
-            "scene_ci95_pts": [round(ci[0], 3), round(ci[1], 3)],
-            "n_base_scenes": n_sc,
-            "passes_5pt_codex_gate": bool(d_bi >= min_gain_pts and d_fw >= 0.0 and d_in >= 0.0 and ci[0] > 0.0),
+            "comparison_role": role_map[arm_r],
+            **_score_ood_pair(dot_ood, by_arm[arm_r]["ood_rotated_test"], min_gain_pts),
         }
 
-    self_modal_diag = None
-    if "dot_self_modal_lookup_ood_test" in dot_rep:
-        sm = dot_rep["dot_self_modal_lookup_ood_test"]
-        d_bi = float(dot_ood["acc_bidir_equal_mean_pct"] - sm["acc_bidir_equal_mean_pct"])
-        d_fw = float(dot_ood["acc_forward_pct"] - sm["acc_forward_pct"])
-        d_in = float(dot_ood["acc_inverse_pct"] - sm["acc_inverse_pct"])
-        _, ci, n_sc = paired_scene_bootstrap_ci(dot_ood["per_base_scene_acc_pct"], sm["per_base_scene_acc_pct"])
-        self_modal_diag = {
-            "modal_pair_fwd_inv": dot_rep.get("dot_modal_pair_ood_test"),
-            "ood_bidir_diff_pts": round(d_bi, 3),
-            "ood_fwd_diff_pts": round(d_fw, 3),
-            "ood_inv_diff_pts": round(d_in, 3),
-            "scene_ci95_pts": [round(ci[0], 3), round(ci[1], 3)],
-            "n_base_scenes": n_sc,
-        }
+    # S2: Self-modal lookup control is a REQUIRED +5 comparison for GO (separates dynamic routing from mixed training)
+    sm_ood = dot_rep["dot_self_modal_lookup_ood_test"]
+    comps["dot_self_modal_lookup"] = {
+        "comparison_role": "dynamic_routing_vs_self_modal_2sched",
+        "modal_pair_fwd_inv": dot_rep.get("dot_modal_pair_ood_test"),
+        **_score_ood_pair(dot_ood, sm_ood, min_gain_pts),
+    }
 
-    if not any_learns_both:
-        verdict = "INCONCLUSIVE_FRESH_ID_BELOW_FREQ_PLUS_10"
-    elif all(v["passes_5pt_codex_gate"] for v in comps.values()):
+    # B1: Port `lookup_vs_fixed` from `p5_net.py:1549-1555`
+    lookup_vs_fixed = _score_ood_pair(
+        by_arm["lookup_2sched"]["ood_rotated_test"],
+        by_arm["fixed_single"]["ood_rotated_test"],
+        min_gain_pts,
+    )
+    lookup_beats_fixed = bool(lookup_vs_fixed["passes_5pt_codex_gate"])
+
+    # S4: In-distribution `dot_router - early_fusion` on `id_test` (paired scene bootstrap) and `fresh_id`
+    dot_vs_ef_id = _score_dot_vs_ef_id(dot_rep, by_arm["early_fusion"])
+
+    all_pass = all(v["passes_5pt_codex_gate"] for v in comps.values())
+    dot_passes_vs_lookup = bool(
+        comps["lookup_2sched"]["passes_5pt_codex_gate"]
+        and comps["dot_self_modal_lookup"]["passes_5pt_codex_gate"]
+    )
+
+    if not any_ws_learns:
+        if ef_learns:
+            verdict = "INCONCLUSIVE_ONLY_EF_LEARNS"
+        else:
+            verdict = "INCONCLUSIVE_FRESH_ID_BELOW_FREQ_PLUS_10"
+    elif not lookup_learns:
+        verdict = "INCONCLUSIVE_RIVAL_UNDERTRAINED"
+    elif not dot_learns:
+        verdict = "INCONCLUSIVE_DOT_UNDERTRAINED"
+    elif all_pass:
         verdict = "GO_DOT_ROUTER_BEATS_ALL_RIVALS_ON_OOD_ROTATED"
-    elif (
-        comps["fixed_single"]["passes_5pt_codex_gate"]
-        and comps["early_fusion"]["passes_5pt_codex_gate"]
-        and not comps["lookup_2sched"]["passes_5pt_codex_gate"]
-    ):
+    elif (not dot_passes_vs_lookup) and lookup_beats_fixed:
         verdict = "KEEP_TASK_DEPENDENT_3CALL_ORDER_CLOSE_LEARNED_ROUTER"
     else:
         verdict = "NO_GO_CLOSE_P5_PRIME"
 
-    return {
+    out_cmp: Dict = {
         "seed": seed0,
         "verdict": verdict,
         "fresh_id_learnability": learnability,
         "dot_ood_rotated_test": {k: v for k, v in dot_ood.items() if k != "per_base_scene_acc_pct"},
+        "lookup_vs_fixed": lookup_vs_fixed,
         "comparisons": comps,
-        "dot_vs_self_modal_lookup_diagnostic": self_modal_diag,
+        "dot_vs_early_fusion_in_distribution": dot_vs_ef_id,
     }
+    if uniform6_check is not None:
+        out_cmp["uniform6_fixed_schedule_check"] = uniform6_check
+    return out_cmp
 
 
 def print_param_table() -> Dict[str, int]:
@@ -1844,7 +1982,7 @@ class P5cWorkspaceCPUTests(unittest.TestCase):
         # lookup_2sched, fixed_single, dot_uniform6 share identical non-router parameter count (zero dead router params!)
         self.assertEqual(p_table["lookup_2sched"], p_table["fixed_single"])
         self.assertEqual(p_table["lookup_2sched"], p_table["dot_uniform6"])
-        # dot_router adds exactly router_norm (5*d) + router_mlp (5*d*d + d + d*6 + 6) = 186,438 params at d=192
+        # dot_router adds exactly router_norm (5*d) + router_mlp (5*d*d + d + d*6 + 6) = 186,630 params at d=192
         self.assertEqual(p_table["dot_router"] - p_table["lookup_2sched"], 5 * 192 + (5 * 192 * 192 + 192 + 192 * 6 + 6))
         # EarlyFusion-1D matches dot_router within < 2.5%
         rel_ef = abs(p_table["early_fusion"] - p_table["dot_router"]) / float(p_table["dot_router"])
@@ -1949,9 +2087,11 @@ class P5cWorkspaceCPUTests(unittest.TestCase):
         self.assertLess(float(la_p.mean().item()), 1e-5)
 
     def test_identical_batches_across_arms_parallel_bit_exact_and_freq_table(self):
-        ds1 = generate_p5c_dataset(5601, n_base_scenes=12, expand_ood_rotations=True, workers=1)
-        ds3 = generate_p5c_dataset(5601, n_base_scenes=12, expand_ood_rotations=True, workers=3)
-        self.assertEqual(compute_arrays_sha256(ds1), compute_arrays_sha256(ds3))
+        # S6: n_base_scenes = 40 > 16 so the multiprocessing Pool path is genuinely exercised!
+        ds1 = generate_p5c_dataset(5601, n_base_scenes=40, expand_ood_rotations=True, workers=1)
+        ds4 = generate_p5c_dataset(5601, n_base_scenes=40, expand_ood_rotations=True, workers=4)
+        self.assertEqual(ds1["answer"].shape[0], 120)
+        self.assertEqual(compute_arrays_sha256(ds1), compute_arrays_sha256(ds4))
 
         import tempfile
         with tempfile.TemporaryDirectory() as tmpd:
@@ -1989,6 +2129,142 @@ class P5cWorkspaceCPUTests(unittest.TestCase):
                 reps["dot_router"], [reps["lookup_2sched"], reps["fixed_single"], reps["early_fusion"]]
             )
             self.assertIn("verdict", cmp_out)
+
+    def test_compare_gate_b1_s1_s2_s4_s5(self):
+        """Exhaustively test B1 (KEEP via lookup_vs_fixed + INCONCLUSIVE_ONLY_EF_LEARNS), S1 (both dot & lookup
+        required above fresh_id floor), S2 (self-modal lookup required +5 for GO), S4 (dot - EF on id_test &
+        fresh_id + modular_vs_monolithic role), S5 (duplicate arm error), and optional dot_uniform6 check."""
+        n_ood_base = 64
+        n_id_base = 64
+
+        def _make_split(fwd_pct: float, inv_pct: float, per_scene_val: float, ce: float = 1.5) -> Dict:
+            return {
+                "ce_answer": ce,
+                "acc_bidir_equal_mean_pct": 0.5 * (fwd_pct + inv_pct),
+                "acc_forward_pct": fwd_pct,
+                "acc_inverse_pct": inv_pct,
+                "per_base_scene_acc_pct": [float(per_scene_val)] * n_ood_base,
+            }
+
+        def _make_rep(
+            arm: str,
+            fresh_fwd_gain: float,
+            fresh_inv_gain: float,
+            ood_fwd: float,
+            ood_inv: float,
+            id_acc: float = 40.0,
+            self_modal_acc: Optional[float] = None,
+            fixed_idx: int = 0,
+        ) -> Dict:
+            ood_bi = 0.5 * (ood_fwd + ood_inv)
+            rep: Dict = {
+                "arm": arm,
+                "seed": 0,
+                "p5c_lock_sha256": "lock_synth_01",
+                "cfg": {"d": 192, "heads": 6, "head_dim": 32, "ff": 512, "fixed_sched_idx": fixed_idx},
+                "train_hparams": {"steps": 18000, "batch_size": 256, "n_train": 480000, "lr": 1e-3},
+                "best_id_dev_step": 16200,
+                "cache_info": {
+                    "train_payload_sha256": "sha_tr_01",
+                    "eval_payload_sha256": "sha_ev_01",
+                },
+                "fresh_id_vs_freq_table": {
+                    "forward": {"n": 2048, "em_gain_pts": fresh_fwd_gain, "ce_gain_nats": 0.4},
+                    "inverse": {"n": 2048, "em_gain_pts": fresh_inv_gain, "ce_gain_nats": 0.4},
+                    "all": {"n": 4096, "em_gain_pts": 0.5 * (fresh_fwd_gain + fresh_inv_gain), "ce_gain_nats": 0.4},
+                },
+                "fresh_id": {
+                    "ce_answer": 1.65,
+                    "acc_bidir_equal_mean_pct": 13.0 + 0.5 * (fresh_fwd_gain + fresh_inv_gain),
+                    "acc_forward_pct": 16.0 + fresh_fwd_gain,
+                    "acc_inverse_pct": 10.0 + fresh_inv_gain,
+                },
+                "id_test": {
+                    "ce_answer": 1.60,
+                    "acc_bidir_equal_mean_pct": id_acc,
+                    "acc_forward_pct": id_acc,
+                    "acc_inverse_pct": id_acc,
+                    "per_base_scene_acc_pct": [float(id_acc)] * n_id_base,
+                },
+                "ood_rotated_test": _make_split(ood_fwd, ood_inv, ood_bi),
+                "learning_curve": [
+                    {"step": 16200, "id_dev_bidir_pct": 42.0},
+                    {"step": 18000, "id_dev_bidir_pct": 42.2},
+                ],
+            }
+            if arm == "dot_router" and self_modal_acc is not None:
+                rep["dot_modal_pair_ood_test"] = [0, 1]
+                rep["dot_self_modal_lookup_ood_test"] = _make_split(self_modal_acc, self_modal_acc, self_modal_acc)
+            return rep
+
+        # Case (A) [B1]: router fails to beat lookup (30% vs 45%), lookup beats fixed by +20 (45% vs 25%, CI > 0), EF flat
+        dot_a = _make_rep("dot_router", 15.0, 15.0, 30.0, 30.0, id_acc=32.0, self_modal_acc=30.0)
+        luk_a = _make_rep("lookup_2sched", 30.0, 30.0, 45.0, 45.0, id_acc=46.0)
+        fix_a = _make_rep("fixed_single", 20.0, 2.0, 25.0, 25.0, id_acc=26.0)
+        ef_a = _make_rep("early_fusion", 2.0, 2.0, 15.0, 15.0, id_acc=18.0)
+        out_a = compare_p5c_runs(dot_a, [luk_a, fix_a, ef_a])
+        self.assertEqual(out_a["verdict"], "KEEP_TASK_DEPENDENT_3CALL_ORDER_CLOSE_LEARNED_ROUTER")
+        self.assertTrue(out_a["lookup_vs_fixed"]["passes_5pt_codex_gate"])
+        # S4 check on Case A
+        self.assertEqual(out_a["comparisons"]["early_fusion"]["comparison_role"], "modular_vs_monolithic")
+        self.assertAlmostEqual(out_a["dot_vs_early_fusion_in_distribution"]["id_test"]["bidir_diff_pts"], 14.0, places=3)
+        self.assertAlmostEqual(out_a["dot_vs_early_fusion_in_distribution"]["fresh_id"]["bidir_diff_pts"], 13.0, places=3)
+
+        # Case (B) [B1]: ONLY early_fusion passes fresh-ID floor, workspace arms all stay below +10
+        dot_b = _make_rep("dot_router", 3.0, 4.0, 16.0, 16.0, self_modal_acc=16.0)
+        luk_b = _make_rep("lookup_2sched", 5.0, 4.0, 17.0, 17.0)
+        fix_b = _make_rep("fixed_single", 2.0, 1.0, 14.0, 14.0)
+        ef_b = _make_rep("early_fusion", 22.0, 24.0, 28.0, 28.0)
+        out_b = compare_p5c_runs(dot_b, [luk_b, fix_b, ef_b])
+        self.assertEqual(out_b["verdict"], "INCONCLUSIVE_ONLY_EF_LEARNS")
+
+        # Case (C) [S2]: dot beats external lookup/fixed/EF by >= +8, BUT fails self-modal lookup (+0.5 < +5)
+        dot_c = _make_rep("dot_router", 35.0, 35.0, 53.0, 53.0, self_modal_acc=52.5)
+        luk_c = _make_rep("lookup_2sched", 28.0, 28.0, 45.0, 45.0)
+        fix_c = _make_rep("fixed_single", 18.0, 2.0, 25.0, 25.0)
+        ef_c = _make_rep("early_fusion", 20.0, 20.0, 30.0, 30.0)
+        out_c = compare_p5c_runs(dot_c, [luk_c, fix_c, ef_c])
+        self.assertFalse(out_c["comparisons"]["dot_self_modal_lookup"]["passes_5pt_codex_gate"])
+        self.assertEqual(out_c["verdict"], "KEEP_TASK_DEPENDENT_3CALL_ORDER_CLOSE_LEARNED_ROUTER")
+
+        # Case (C2) [GO]: dot ALSO beats self-modal lookup by >= +5 (+8 pts, CI > 0) -> GO!
+        dot_go = _make_rep("dot_router", 35.0, 35.0, 53.0, 53.0, self_modal_acc=45.0)
+        out_go = compare_p5c_runs(dot_go, [luk_c, fix_c, ef_c])
+        self.assertEqual(out_go["verdict"], "GO_DOT_ROUTER_BEATS_ALL_RIVALS_ON_OOD_ROTATED")
+
+        # Case (D) [S1]: dot passes floor (+30/+30), lookup stays at freq table (+1/+1) -> INCONCLUSIVE_RIVAL_UNDERTRAINED
+        dot_d = _make_rep("dot_router", 30.0, 30.0, 48.0, 48.0, self_modal_acc=35.0)
+        luk_d = _make_rep("lookup_2sched", 1.0, 1.0, 14.0, 14.0)
+        fix_d = _make_rep("fixed_single", 1.0, 1.0, 14.0, 14.0)
+        ef_d = _make_rep("early_fusion", 1.0, 1.0, 14.0, 14.0)
+        out_d = compare_p5c_runs(dot_d, [luk_d, fix_d, ef_d])
+        self.assertEqual(out_d["verdict"], "INCONCLUSIVE_RIVAL_UNDERTRAINED")
+
+        # Case (D2) [S1]: lookup passes floor (+30/+30), dot stays below floor (+4/+4) -> INCONCLUSIVE_DOT_UNDERTRAINED
+        dot_d2 = _make_rep("dot_router", 4.0, 4.0, 18.0, 18.0, self_modal_acc=18.0)
+        out_d2 = compare_p5c_runs(dot_d2, [luk_c, fix_c, ef_c])
+        self.assertEqual(out_d2["verdict"], "INCONCLUSIVE_DOT_UNDERTRAINED")
+
+        # Case (E) [NO_GO]: dot & lookup both pass floor, neither dot beats lookup nor lookup beats fixed
+        fix_e = _make_rep("fixed_single", 27.0, 27.0, 44.0, 44.0)
+        out_e = compare_p5c_runs(dot_a, [luk_a, fix_e, ef_a])
+        self.assertEqual(out_e["verdict"], "NO_GO_CLOSE_P5_PRIME")
+
+        # S5: Duplicate rival arm raises ValueError instead of overwriting
+        luk_dup_weak = _make_rep("lookup_2sched", 12.0, 12.0, 10.0, 10.0)
+        with self.assertRaises(ValueError):
+            compare_p5c_runs(dot_go, [luk_c, fix_c, ef_c, luk_dup_weak])
+        with self.assertRaises(ValueError):
+            compare_p5c_runs(dot_go, [dot_a, luk_c, fix_c, ef_c])
+
+        # Optional dot_uniform6 schedule verification when included in --compare
+        u6 = _make_rep("dot_uniform6", 20.0, 20.0, 35.0, 35.0)
+        u6["dev_all_6_schedules_sweep"] = {"best_single_sched_idx": 2}
+        fix_ok = _make_rep("fixed_single", 18.0, 2.0, 25.0, 25.0, fixed_idx=2)
+        out_u6 = compare_p5c_runs(dot_go, [luk_c, fix_ok, ef_c, u6])
+        self.assertTrue(out_u6["uniform6_fixed_schedule_check"]["fixed_single_matches_uniform6_best"])
+        with self.assertRaises(ValueError):
+            compare_p5c_runs(dot_go, [luk_c, fix_c, ef_c, u6])  # fix_c used fixed_idx=0 != 2
 
 
 def run_cpu_200step_smoke(workers: int = 8) -> Dict:
