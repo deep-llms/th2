@@ -1,26 +1,55 @@
 #1 +20+a
-#th2-o35g-dot-r60read-20260101-a01
-printf 'o35g read-only: R60 P5 n480k results (lookup / fixed 8 / early_fusion) + fresh-ID diagnostics; never signals a process\n'
+#th2-o35g-dot-r61dotwm-20260102-a01
+printf 'o35g R61 DOT-WM seeds s3/s4 (council R57/20-22): W (private operator blocks), A (shared blocks, same FLOPs), P (A widened to W params) with scripts/dotwm_pilot.py unchanged (d256, 20k steps, batch 128), queued on GPUs free of R58, then scripts/dotwm_fresh_eval.py (4096 fresh boards, same boards for W/A/P, paired bootstrap) per seed. Small pilot, no LM. Never signals a process.\n'
 date -u
-o=/mnt/local/_outputs/deep-llms_th2/dot_o35g_r60p5data_20260101
-for a in lookup_2sched fixed_single early_fusion; do
-  j=$o/runs/${a}_s0.json; g=$o/runs/diag_${a}_s0.json
-  [ -f $j ] && python3 -c "
-import json; d=json.load(open('$j'))
-pr=lambda k: {q: round(d[k][q],2) for q in ('acc_forward_pct','acc_inverse_pct','acc_bidir_equal_mean_pct')}
-print('R60 $a', 'params', d['n_params'], 'best_step', d.get('best_id_dev_step'), 'train_sec', round(d.get('train_sec',0)), 'n_train', d.get('train_hparams',{}).get('n_train'))
-for k in ('id_dev','ood_rotated_dev','id_test','ood_rotated_test'): print('  ', k, pr(k))
-print('   curve', [(c['step'], c['loss'], c['id_dev_bidir_pct'], c['ood_dev_bidir_pct']) for c in d['learning_curve']])
-"
-  [ -f $g ] && python3 -c "
-import json; d=json.load(open('$g'))
-for k,v in d.items():
-  if isinstance(v,dict) and 'all' in v:
-    print('  DIAG', k, 'all', v['all'])
-    for c,r in v.items():
-      if c!='all': print('     ', c, {q: r[q] for q in ('ce_model','ce_freq','em_model','em_freq_majority') if q in r}, {q: r[q] for q in r if q.startswith('c') and q.endswith(('model','freq')) and q[:2] in ('c1','c2')})
-"
-  tail -n 3 $o/runs/log_diag_${a}_s0.txt 2>/dev/null | cut -c1-200
+set -uo pipefail
+O=/mnt/local/_outputs/deep-llms_th2
+PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
+out=$O/dot_o35g_r61dotwm_20260102
+src=$out/src
+if [ -e "$out" ]; then echo BATCH_ALREADY_STARTED; tmux ls | grep -E "dot_r61"; cat $out/queue.log 2>/dev/null; exit 0; fi
+[ -f scripts/dotwm_pilot.py ] && [ -f scripts/dotwm_env.py ] && [ -f scripts/dotwm_fresh_eval.py ] || { echo OLD_SRC; exit 0; }
+mkdir -p "$src/scripts" "$out/runs"
+cp scripts/dotwm_pilot.py scripts/dotwm_env.py scripts/dotwm_fresh_eval.py "$src/scripts/"
+cat > $out/job.sh <<J
+i=\$1; arm=\$2; s=\$3
+cd $src
+CUDA_VISIBLE_DEVICES=\$i OMP_NUM_THREADS=4 $PY -u scripts/dotwm_pilot.py --arm \$arm --seed \$s --steps 20000 --out $out/runs > $out/runs/log_\${arm}_s\${s}.txt 2>&1
+echo "END \$arm s\$s rc \$? \$(date -u +%H:%M)"
+J
+cat > $out/queue.sh <<Q
+cd $src
+for jb in W:3 A:3 P:3 W:4 A:4 P:4; do
+  arm=\${jb%%:*}; s=\${jb#*:}
+  while true; do
+    g=""
+    for i in 0 1 2 3 4 5 6 7; do
+      busy=0
+      for ss in dot_r58_g\$i dot_r59_g\$i dot_r60_g\$i dot_r61_g\$i; do tmux has-session -t \$ss 2>/dev/null && busy=1; done
+      if [ \$busy = 0 ] && [ "\$(nvidia-smi --id=\$i --query-gpu=memory.used --format=csv,noheader,nounits | tr -d ' ')" -lt 8000 ]; then g=\$i; break; fi
+    done
+    [ -n "\$g" ] && break
+    sleep 60
+  done
+  tmux new-session -d -s dot_r61_g\$g "bash $out/job.sh \$g \$arm \$s > $out/direct_\${arm}_s\$s.log 2>&1"
+  echo "\$arm s\$s -> GPU \$g at \$(date -u +%H:%M)"
+  sleep 30
 done
+while tmux ls 2>/dev/null | grep -q "^dot_r61_g"; do sleep 60; done
+echo "R61 training done \$(date -u +%H:%M)"
+for s in 3 4; do
+  g=""
+  for i in 7 6 5 4 3 2 1 0; do
+    busy=0; tmux has-session -t dot_r58_g\$i 2>/dev/null && busy=1
+    if [ \$busy = 0 ] && [ "\$(nvidia-smi --id=\$i --query-gpu=memory.used --format=csv,noheader,nounits | tr -d ' ')" -lt 8000 ]; then g=\$i; break; fi
+  done
+  [ -z "\$g" ] && g=7
+  CUDA_VISIBLE_DEVICES=\$g $PY -u scripts/dotwm_fresh_eval.py --seed \$s --dir $out/runs --out $out/runs/fresh_eval_s\$s.json > $out/runs/log_fresh_eval_s\$s.txt 2>&1
+  echo "END fresh_eval s\$s rc \$? \$(date -u +%H:%M)"
+done
+Q
+tmux new-session -d -s dot_r61_q "bash $out/queue.sh > $out/queue.log 2>&1" && echo "QUEUE STARTED"
+sleep 100
+cat $out/queue.log
 tmux ls 2>/dev/null | grep -E "dot_r5|dot_r6"
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
