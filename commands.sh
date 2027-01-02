@@ -1,6 +1,6 @@
 #1 +25+a
-#th2-o35g-dot-r67read-20260102-a03
-printf 'o35g read-only: R67 step C/D (compose logs, compare_s4.json), R69 progress, R68 progress; never signals a process\n'
+#th2-o35g-dot-r69read-20260102-a02
+printf 'o35g read-only: R67 step C/D + compare_s4.json, R69 progress (train a2, heal parts), R68 progress; never signals a process\n'
 date -u
 O=/mnt/local/_outputs/deep-llms_th2
 p=$O/dot_o35g_r67lmcompose_20260102
