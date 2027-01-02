@@ -1,57 +1,67 @@
 #1 +40+a
-#th2-o35g-dot-r67lmcompose-20260102-a01
-printf 'o35g R67 LM-scale P1prime pilot (council 3/3: R57/61-62 agy + Codex, review R57/64, fixes R57/66; graded criteria R57/67-68), s4: waits for the three R66 bases (DOT eqw2, bo_all_eqw2, xA_eqw2; terminal.pt), then A: fine-tune only the 6 core blocks into Core_C (OPC) and Core_M (FineMath) per arm (R41 data, 8192 x 32), B: weight soup lambda on cal + validity check (specialists differentiated), C (only if B is valid for all arms): stack two cores and heal 4 stacks (c_to_m, m_to_c, soup_to_soup, pre_to_pre), D: compare (CPU). One job per GPU free of R63-R68 sessions. Never signals a process.\n'
+#th2-o35g-dot-r68d2cap2-20260102-a01
+printf 'o35g R68 (council R57/67-68: Codex + agy agree): D2-Cap2 replication s6 on o35g, paired with Cap2 s6 from the same machine (R19c). Job 1: per-row NLL of the existing Cap2 s6 terminal.pt on the DCLM measurement rows (new scripts/lm_row_nll.py; if the checkpoint is missing, train Cap2 s6 first). Job 2: train D2-Cap2 s6 (tr_cap2_cac_eqtx_2x, 195,904 steps, 2x, same recipe / data as R19 Cap2), then per-row NLL and 3-task downstream at test tau 1. Primary metric (locked): mean paired per-row dNLL at R1/R2; R4/R8 and downstream reported for stability. Leaves >= 6 GPUs for R67. Never signals a process.\n'
 date -u
 set -uo pipefail
 O=/mnt/local/_outputs/deep-llms_th2
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-r66=$O/dot_o35g_r66lmbase_20260102
-out=$O/dot_o35g_r67lmcompose_20260102
+data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
+r19=$O/dot_o35g_r19c_20261227
+out=$O/dot_o35g_r68d2cap2_20260102
 src=$out/src
-D41=/mnt/local/_data/deep-llms_th2/dot_r41_data_20261229
-if [ -e "$out" ]; then echo BATCH_ALREADY_STARTED; tmux ls | grep -E "dot_r67"; cat $out/queue.log 2>/dev/null; exit 0; fi
-[ -f scripts/lm_compose.py ] && grep -q "test-rows" scripts/lm_compose.py && grep -q "specialists_differentiated" scripts/lm_compose.py || { echo OLD_SRC; exit 0; }
-[ -d $D41 ] || { echo NO_R41_DATA; exit 0; }
-mkdir -p "$src" "$out"/{eqw2,bo_all_eqw2,xA_eqw2}
-cp -r efficient_llm scripts "$src/"
-cat > $out/job.sh <<J
-i=\$1; arm=\$2; mode=\$3; tag=\$4
+P=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
+if [ -e "$out" ]; then echo BATCH_ALREADY_STARTED; tmux ls | grep dot_r68; cat $out/queue.log 2>/dev/null; exit 0; fi
+[ -f scripts/lm_row_nll.py ] && grep -q "cac-tau" scripts/lm_row_nll.py || { echo OLD_SRC; exit 0; }
+mkdir -p "$src/docs/results/local_rows_20261126" "$out/rownll" "$out/ds"
+cp -r efficient_llm scripts eval resources run_experiments.py "$src/"
+cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
+ls -la $r19/run/s6/${P}tr_cap2_eqtx_2x/terminal.pt 2>&1 | tail -1
+common="--base $out/run --rows $data/norm/local_rows_e2x --requests $data/downstream/requests.json --downstream-r1 --downstream-depths 1 2 4 8 16 32 --downstream-meta $src/resources/downstream_math_20261216/downstream_3task_meta.npz --env DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1"
+meta=$src/resources/downstream_math_20261216/downstream_3task_meta.npz
+cat > $out/job_cap2.sh <<J
+i=\$1
 cd $src
-CUDA_VISIBLE_DEVICES=\$i OMP_NUM_THREADS=4 $PY -u scripts/lm_compose.py --arm \$arm --run $r66/run --data $D41 --seed 4 --eval-rows 256 --test-rows 1024 \$mode --out $out/\$arm > $out/log_\${tag}.txt 2>&1
-echo "END \$tag rc \$? \$(date -u +%H:%M)"
+run=$r19/run/s6/${P}tr_cap2_eqtx_2x; base=$r19/run
+if [ ! -f \$run/terminal.pt ]; then
+  echo "Cap2 s6 checkpoint missing -> training it in R68"
+  $PY -u scripts/node_direct_jobs.py $common --gpu \$i --job "6:${P}tr_cap2_eqtx_2x"
+  echo "END cap2 s6 fit rc \$? \$(date -u +%H:%M)"
+  run=$out/run/s6/${P}tr_cap2_eqtx_2x; base=$out/run
+fi
+CUDA_VISIBLE_DEVICES=\$i CUBLAS_WORKSPACE_CONFIG=:4096:8 $PY -u -m scripts.lm_row_nll --rows $data/norm/local_rows_e2x --run \$run --arm ${P}tr_cap2_eqtx_2x --seed 6 --device cuda --output $out/rownll/cap2_s6 > $out/log_rownll_cap2_s6.txt 2>&1
+echo "END cap2 s6 rownll rc \$? \$(date -u +%H:%M)"
+ls \$run/downstream_items_r*.npz 2>/dev/null | head -8
+echo "cap2 s6 downstream items above are reused as-is (not rescored, R19 directory not written)"
+J
+cat > $out/job_d2.sh <<J
+i=\$1
+cd $src
+$PY -u scripts/node_direct_jobs.py $common --gpu \$i --job "6:${P}tr_cap2_cac_eqtx_2x"
+echo "END d2 s6 fit+downstream rc \$? \$(date -u +%H:%M)"
+CUDA_VISIBLE_DEVICES=\$i CUBLAS_WORKSPACE_CONFIG=:4096:8 $PY -u -m scripts.lm_row_nll --rows $data/norm/local_rows_e2x --run $out/run/s6/${P}tr_cap2_cac_eqtx_2x --arm ${P}tr_cap2_cac_eqtx_2x --seed 6 --cac-tau 1 --device cuda --output $out/rownll/d2_s6_tau1 > $out/log_rownll_d2_s6.txt 2>&1
+echo "END d2 s6 rownll tau1 rc \$? \$(date -u +%H:%M)"
+for R in 1 2 4 8; do
+  CUDA_VISIBLE_DEVICES=\$i $PY -u scripts/node_depth_items.py node-score --base $out/run --seed 6 --arm ${P}tr_cap2_cac_eqtx_2x --requests $data/downstream/requests.json --meta $meta --steps \$R --cfg ev:cac_tau=1 > $out/ds/log_d2_s6_r\$R.txt 2>&1
+  echo "END d2 s6 downstream tau1 r\$R rc \$? \$(date -u +%H:%M)"
+done
 J
 cat > $out/queue.sh <<Q
-cd $src
-P0=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
-while true; do ok=1; for a in eqw2 bo_all_eqw2 xA_eqw2; do [ -f $r66/run/s4/\${P0}\$a/terminal.pt ] || ok=0; done; [ \$ok = 1 ] && break; sleep 120; done
-echo "R66 bases ready \$(date -u +%H:%M)"
-freegpu() {
+pick() {
   while true; do
-    for i in 0 1 2 3 4 5 6 7; do
+    for i in 7 6 4 3 0 2 5 1; do
       busy=0
       for ss in dot_r63_g\$i dot_r64_g\$i dot_r65_g\$i dot_r66_g\$i dot_r67_g\$i dot_r68_g\$i; do tmux has-session -t \$ss 2>/dev/null && busy=1; done
       if [ \$busy = 0 ] && [ "\$(nvidia-smi --id=\$i --query-gpu=memory.used --format=csv,noheader,nounits | tr -d ' ')" -lt 8000 ]; then echo \$i; return; fi
     done
-    sleep 30
+    sleep 60
   done
 }
-launch() { g=\$(freegpu); tmux new-session -d -s dot_r67_g\$g "bash $out/job.sh \$g \$1 '\$2' \$3 > $out/direct_\$3.log 2>&1"; echo "\$3 -> GPU \$g at \$(date -u +%H:%M)"; sleep 20; }
-waitall() { while tmux ls 2>/dev/null | grep -q "^dot_r67_g"; do sleep 60; done; }
-for a in eqw2 bo_all_eqw2 xA_eqw2; do launch \$a "--finetune-core opc" ft_\${a}_opc; launch \$a "--finetune-core finemath" ft_\${a}_fm; done
-waitall; echo "STEP A done \$(date -u +%H:%M)"
-for a in eqw2 bo_all_eqw2 xA_eqw2; do launch \$a "--soup" soup_\$a; done
-waitall; echo "STEP B done \$(date -u +%H:%M)"
-valid=\$($PY -c "import json,sys; v=[json.load(open('$out/'+a+'/soup.json')).get('specialists_differentiated') for a in ('eqw2','bo_all_eqw2','xA_eqw2')]; print('VALID' if all(v) else 'INVALID', v)" 2>&1)
-echo "validity (specialists differentiated, eqw2 / bo_all / xA): \$valid"
-case "\$valid" in VALID*) ;; *) echo "STOP: task not valid (specialists not differentiated) -> inconclusive, no step C"; exit 0;; esac
-for a in eqw2 bo_all_eqw2 xA_eqw2; do launch \$a "--compose --stack all" compose_\$a; done
-waitall; echo "STEP C done \$(date -u +%H:%M)"
-CUDA_VISIBLE_DEVICES='' $PY -u scripts/lm_compose.py --compare eqw2=$out/eqw2 bo_all_eqw2=$out/bo_all_eqw2 xA_eqw2=$out/xA_eqw2 > $out/compare_s4.json 2> $out/compare_s4.err
-echo "STEP D compare rc \$? \$(date -u +%H:%M)"
+g=\$(pick); tmux new-session -d -s dot_r68_g\$g "bash $out/job_d2.sh \$g > $out/direct_d2_s6.log 2>&1"; echo "d2 s6 -> GPU \$g at \$(date -u +%H:%M)"; sleep 30
+g=\$(pick); tmux new-session -d -s dot_r68_g\$g "bash $out/job_cap2.sh \$g > $out/direct_cap2_s6.log 2>&1"; echo "cap2 s6 rownll -> GPU \$g at \$(date -u +%H:%M)"
 Q
-tmux new-session -d -s dot_r67_q "bash $out/queue.sh > $out/queue.log 2>&1" && echo "QUEUE STARTED"
-sleep 20
+tmux new-session -d -s dot_r68_q "bash $out/queue.sh > $out/queue.log 2>&1" && echo "QUEUE STARTED"
+sleep 40
 cat $out/queue.log
-for p in $r66/run/s4/*/progress.json; do echo "$(basename $(dirname $p) | sed 's/.*parsched_//'): $(tr -d '\n ' < $p | cut -c1-80)"; done
+tail -n 3 $out/log_rownll_cap2_s6.txt 2>/dev/null
 tmux ls | grep -E "dot_r6"
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
