@@ -87,6 +87,8 @@ ARM_ALIASES: Dict[str, str] = {
     "bo_all": P0_PREFIX + "bo_all_eqw2",
     "xA_eqw2": P0_PREFIX + "xA_eqw2",
     "xA": P0_PREFIX + "xA_eqw2",
+    "xB_eqw2": P0_PREFIX + "xB_eqw2",  # T_in only (final_t=False); council R57/81-82: LM analogue of P1'' dot_tin_only
+    "xB": P0_PREFIX + "xB_eqw2",
 }
 
 MACRO_DOMAINS: Tuple[str, ...] = ("opc", "finemath", "codeio")
@@ -1812,11 +1814,16 @@ def compare_lm_compose_arms(
     milestones: Sequence[int] = CANDIDATE_MILESTONES,
     forced_milestone: Optional[int] = None,
     min_own_domain_gain: float = 0.0,
+    dot_arm: str = "eqw2",
 ) -> Dict:
     """Evaluate LM composition across `eqw2`, `bo_all_eqw2`, `xA_eqw2` with full `64_review` fixes (S1-S6, M1-M5)
     and the new separated 2-conclusion graded rubric (`67_brief_regrade.md` & `68_codex.md` §4), while also
     preserving the legacy stacked gates for reference."""
-    req_arms = ("eqw2", "bo_all_eqw2", "xA_eqw2")
+    # council R57/81-82: the DOT-side arm can be another DOT variant (e.g. `xB_eqw2`, T_in only); every internal
+    # "eqw2" key below then refers to that arm, and the report records `dot_arm`.
+    if dot_arm in ("bo_all_eqw2", "xA_eqw2"):
+        raise ValueError(f"dot_arm must be a DOT variant, not a control: {dot_arm!r}")
+    req_arms = (dot_arm, "bo_all_eqw2", "xA_eqw2")
     for req in req_arms:
         if req not in arm_dirs:
             raise ValueError(f"--compare requires directory for {req!r}; got {sorted(arm_dirs.keys())}")
@@ -1903,6 +1910,11 @@ def compare_lm_compose_arms(
                 raise ValueError(f"Cross-arm healing config mismatch in {dp}/compose_{sk}.json: {cur_cfg} != {ref_cfg}")
         loaded[tag] = b
 
+    if dot_arm != "eqw2":
+        if "eqw2" in loaded:
+            raise ValueError("pass either eqw2 or another dot_arm, not both")
+        loaded["eqw2"] = loaded.pop(dot_arm)
+    req_arms = ("eqw2", "bo_all_eqw2", "xA_eqw2")  # internal keys from here on
     avail = set(int(x) for x in loaded["eqw2"]["c_to_m"]["checkpoints"] if int(x) > 0)
     if forced_milestone is not None:
         if int(forced_milestone) not in avail:
@@ -1947,6 +1959,7 @@ def compare_lm_compose_arms(
 
     return {
         "mode": "compare",
+        "dot_arm": dot_arm,
         "grading_protocol": "R57_67_68_separated_graded_ci_plus_legacy_r57_62_64_reference",
         "locked_common_milestone_step": best_t_star,
         "per_milestone_cal_summary": per_milestone_cal_summary,
@@ -2005,7 +2018,7 @@ class LMComposeCPUTests(unittest.TestCase):
         s[:, 0] = 1
         s[:, 32] = 1
 
-        for short in ("eqw2", "bo_all_eqw2", "xA_eqw2"):
+        for short in ("eqw2", "bo_all_eqw2", "xA_eqw2", "xB_eqw2"):
             full_arm = resolve_arm_name(short)
             model, _, _ = build_base_model(full_arm, "cpu", seed=4, random_init=True, cfg_override=cfg)
             path = native_path(full_arm)
@@ -2164,6 +2177,27 @@ class LMComposeCPUTests(unittest.TestCase):
             self.assertIn("G_X_c_to_m", cmp_rep["arms"]["eqw2"])
             self.assertIn("G_X_m_to_c", cmp_rep["arms"]["eqw2"])
             self.assertEqual(cmp_rep["locked_common_milestone_step"], cmp_rep["arms"]["eqw2"]["locked_milestone_step"])
+            self.assertEqual(cmp_rep["dot_arm"], "eqw2")
+
+            # council R57/81-82: the DOT side can be another DOT variant (xB_eqw2). A relabelled copy of the eqw2
+            # directory graded with dot_arm="xB_eqw2" must give identical numbers.
+            import shutil as _sh
+            xb_dir = Path(str(arm_dirs["eqw2"]) + "_as_xB")
+            _sh.copytree(arm_dirs["eqw2"], xb_dir)
+            for jf in xb_dir.glob("*.json"):
+                obj = json.loads(jf.read_text(encoding="utf-8"))
+                if obj.get("short_arm") == "eqw2":
+                    obj["short_arm"] = "xB_eqw2"
+                    jf.write_text(json.dumps(obj), encoding="utf-8")
+            xb_dirs = {"xB_eqw2": xb_dir, "bo_all_eqw2": arm_dirs["bo_all_eqw2"], "xA_eqw2": arm_dirs["xA_eqw2"]}
+            cmp_xb = compare_lm_compose_arms(xb_dirs, milestones=(2, 4), min_own_domain_gain=-10.0, dot_arm="xB_eqw2")
+            self.assertEqual(cmp_xb["dot_arm"], "xB_eqw2")
+            self.assertEqual(cmp_xb["verdict"], cmp_rep["verdict"])
+            self.assertAlmostEqual(float(cmp_xb["gates"]["G_DOT"]), float(cmp_rep["gates"]["G_DOT"]), places=9)
+            with self.assertRaises(ValueError):
+                compare_lm_compose_arms(xb_dirs, milestones=(2, 4), min_own_domain_gain=-10.0)  # eqw2 missing
+            with self.assertRaises(ValueError):
+                compare_lm_compose_arms(dict(xb_dirs, eqw2=arm_dirs["eqw2"]), milestones=(2, 4), min_own_domain_gain=-10.0, dot_arm="xB_eqw2")
 
             # Verify --compare rejects cross-arm seed mismatch (M2) and soup_lambda mismatch (S5) and missing milestone probe (M4)
             bad_p = arm_dirs["xA_eqw2"] / "compose_c_to_m.json"
@@ -2291,6 +2325,7 @@ def main() -> None:
     ap.add_argument("--healed-ckpt", type=Path, default=None, help="Path to healed_{stack}_t{t}.pt or healed_{stack}_best.pt for --drop-core")
 
     ap.add_argument("--compare", nargs="+", default=None, help="Compare arm directories: eqw2=DIR1 bo_all_eqw2=DIR2 xA_eqw2=DIR3")
+    ap.add_argument("--dot-arm", type=str, default="eqw2", help="DOT-side arm for --compare (short tag, e.g. xB_eqw2); council R57/81-82")
     ap.add_argument("--milestone", type=int, default=None, help="Optional fixed milestone step for --compare (default: lock on cal in {100,200,500})")
     args = ap.parse_args()
 
@@ -2320,7 +2355,7 @@ def main() -> None:
             if tag in arm_map:
                 raise ValueError(f"Duplicate arm {tag!r} in --compare!")
             arm_map[tag] = Path(v.strip())
-        rep = compare_lm_compose_arms(arm_map, forced_milestone=args.milestone)
+        rep = compare_lm_compose_arms(arm_map, forced_milestone=args.milestone, dot_arm=args.dot_arm)
         txt = json.dumps(rep, indent=2)
         print(txt)
         if args.out:
