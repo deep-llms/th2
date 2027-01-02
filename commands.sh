@@ -1,89 +1,71 @@
-#1 +40+a
-#th2-o35g-dot-r70xb-20260102-a01
-printf 'o35g R70 (council 3/3: R57/81 Codex, R57/82 agy): LM composition pilot, one extra DOT arm xB_eqw2 (T_in only, final_t=False), s4: base (R66 recipe: eqw2, d768 (1,6,1), DCLM, 1x, 72,960 steps) -> fine-tune 6 cores opc/finemath -> soup + validity -> compose -> compare vs the R67 s4 bo_all / xA dirs at the locked milestone 500 (--dot-arm xB_eqw2). Hard stop rule: if G_xB does not beat both controls with CI > 0, close LM composition. Also CPU step 0: R67 s4 G by domain / order / milestone. Never signals a process\n'
+#1 +30+a
+#th2-o35g-dot-r71p1b-20260102-a01
+printf 'o35g R71 (council 3/3: R57/85-87): cross-machine replication of P1prime (16-register composition), same scripts and protocol as the local copy: 5 arms (dot_elastic, dot_tin_only, chen_scalar, dense_inject, dense_norm) + joint_oracle_d6, seeds 0-2 first then 3-4, 12k pretrain + 2x5k fine-tune, fixed-path heal grid (spec, LR 5e-4..8e-3, cal + test, steps 200..1000 as local) + pre control LR 2e-3; analysis on CPU: LR on cal by paired-EM AUC, DOT - max dense (max recomputed per bootstrap) and - cal-selected dense at step 500; GPUs 1-6; never signals a process\n'
 date -u
 set -uo pipefail
 O=/mnt/local/_outputs/deep-llms_th2
 PY=/mnt/local/conda-py311/envs/a2_env/bin/python3.11
-data=/mnt/local/_data/deep-llms_th2/dot_data_20261128
-R37D=/mnt/local/_data/deep-llms_th2/dot_r37_data_20261229
-D41=/mnt/local/_data/deep-llms_th2/dot_r41_data_20261229
-r67=$O/dot_o35g_r67lmcompose_20260102
-out=$O/dot_o35g_r70xb_20260102
+out=$O/dot_o35g_r71p1b_20260102
 src=$out/src
-P0=dotpair_c4_p2c2_r1_inj_lin_si_coda_we_tbp_mha128_muon_lr14e4_p1q50_p1c6c1_parsched_
-A=${P0}xB_eqw2
-if [ -e "$out" ]; then echo BATCH_ALREADY_STARTED; tmux ls | grep dot_r70; cat $out/queue.log 2>/dev/null; exit 0; fi
-[ -d $D41 ] && [ -d $R37D ] || { echo NO_DATA; exit 0; }
-[ -f $r67/compare_s4.json ] || { echo NO_R67; exit 0; }
-grep -q '"xB_eqw2": P0_PREFIX' scripts/lm_compose.py && grep -q -- '--dot-arm' scripts/lm_compose.py || { echo OLD_SRC; exit 0; }
-grep -q "('xB', dict(final_t=False))" efficient_llm/warm_order/loop_screen.py || { echo NO_XB_SPEC; exit 0; }
-mkdir -p "$src/docs/results/local_rows_20261126" "$out/diag" "$out/xB_eqw2"
-cp -r efficient_llm scripts eval resources run_experiments.py tests "$src/"
-cp docs/results/local_rows_20261126/manifest.json "$src/docs/results/local_rows_20261126/"
-(cd "$src" && find efficient_llm scripts eval run_experiments.py docs -type f \( -name '*.py' -o -name '*.json' \) | sort | xargs sha256sum > "$out/src.sha256")
-base="--base $out/run --rows $data/norm/local_rows_e2x --requests $data/downstream/requests.json --downstream-r1 --downstream-depths 4 8 --downstream-meta $src/resources/downstream_math_20261216/downstream_3task_meta.npz --env OMP_NUM_THREADS=2 DOT_NO_CKPT_MAX=8 CUBLAS_WORKSPACE_CONFIG=:4096:8 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1"
-# step 0 (CPU): R67 s4 G by domain / order / milestone
-$PY - > $out/r67_step0.txt 2>&1 <<PYEOF
-import json
-d=json.load(open('$r67/compare_s4.json'))
-print('locked', d.get('locked_common_milestone_step'), 'verdict', d.get('verdict'))
-for t,sl in d.get('by_milestone',{}).items():
-    for arm,a in sl.get('arms',{}).items():
-        g=a.get('G_X_soup_healed_minus_composed_healed',{}); gcm=a.get('G_X_c_to_m',{}); gmc=a.get('G_X_m_to_c',{})
-        print('t',t,arm,'G',g.get('macro_3domain_diff_nll'),'per_dom',{k:v.get('token_weighted_diff_nll') for k,v in (g.get('per_domain') or {}).items()},
-              'G_cm',gcm.get('macro_3domain_diff_nll'),'G_mc',gmc.get('macro_3domain_diff_nll'),
-              'ss',a.get('soup_to_soup_healed_at_milestone',{}).get('test_macro_nll'),'cm',a.get('c_to_m_at_milestone',{}).get('test_macro_nll'),
-              'mc',a.get('m_to_c_at_milestone',{}).get('test_macro_nll'),'pp',a.get('pre_to_pre_healed_at_milestone',{}).get('test_macro_nll'),
-              'soup0',a.get('soup_0step_r2_test',{}).get('test_macro_nll'),'base',a.get('base_r2_test',{}).get('test_macro_nll'))
-PYEOF
-cat > $out/job_base.sh <<J
-i=\$1
-cd $src
-$PY -u scripts/node_direct_jobs.py $base --gpu \$i --job 4:$A
-echo "END s4 xB fit+downstream rc \$? \$(date -u +%H:%M)"
-CUDA_VISIBLE_DEVICES=\$i CUBLAS_WORKSPACE_CONFIG=:4096:8 $PY -u scripts/r39_contraction.py --run $out/run/s4/$A --arm $A --rows $R37D --out $out/diag/s4/xB --rmax 12 --n 32 --sources edu opc finemath > $out/diag_s4_xB.log 2>&1
-echo "END s4 xB diag rc \$? \$(date -u +%H:%M)"
+if [ -e "$out" ]; then echo BATCH_ALREADY_STARTED; tmux ls | grep dot_r71; tail -n 5 $out/queue.log 2>/dev/null; exit 0; fi
+mkdir -p $src/scripts $out/runs $out/lock
+cp scripts/p1b_reg16.py scripts/p1b_heal_fixed.py scripts/p1b_heal_an.py $src/scripts/
+sha256sum $src/scripts/p1b_reg16.py $src/scripts/p1b_heal_fixed.py | sed 's#  .*/#  #'
+: > $out/jobs.txt
+for grp in "0 1 2" "3 4"; do
+  for s in $grp; do for a in joint_oracle_d6 dot_elastic dot_tin_only chen_scalar dense_inject dense_norm; do echo "train $s $a" >> $out/jobs.txt; done; done
+  for s in $grp; do for a in dot_elastic dot_tin_only chen_scalar dense_inject dense_norm; do echo "pre $s $a 2e-3 test" >> $out/jobs.txt; for lr in 1e-3 2e-3 4e-3 5e-4 8e-3; do for sp in cal test; do echo "heal $s $a $lr $sp" >> $out/jobs.txt; done; done; done; done
+done
+cat > $out/run_job.sh <<'J'
+g=$1; kind=$2; s=$3; arm=$4; lr=${5:-}; sp=${6:-}; out=$7; PY=$8
+R=$out/runs; cd $out/src
+if [ "$kind" = train ]; then
+  if [ "$arm" = joint_oracle_d6 ]; then
+    CUDA_VISIBLE_DEVICES=$g $PY -u scripts/p1b_reg16.py --train --arm $arm --seed $s --pretrain-steps 12000 --batch-size 256 --device cuda --out $R/${arm}_s${s}.json > $R/log_${arm}_s${s}.txt 2>&1
+  else
+    CUDA_VISIBLE_DEVICES=$g $PY -u scripts/p1b_reg16.py --train --arm $arm --seed $s --pretrain-steps 12000 --finetune-steps 5000 --batch-size 256 --run-healing --device cuda --out $R/${arm}_s${s}.json > $R/log_${arm}_s${s}.txt 2>&1
+  fi
+  echo "END train $arm s$s rc $? $(date -u +%H:%M)"; exit 0
+fi
+while [ ! -s $R/${arm}_s${s}.json ] || [ ! -s $R/${arm}_s${s}.pt ]; do sleep 60; done; sleep 20
+if [ "$kind" = pre ]; then
+  CUDA_VISIBLE_DEVICES=$g $PY -u scripts/p1b_heal_fixed.py --ckpt $R/${arm}_s$s.pt --source pre --steps 500,1000 --path A0,A1,A2,B1,B2,B3 --lr $lr --eval-split test --out $R/healpre_${arm}_lr${lr}_s$s.json > $R/log_healpre_${arm}_s$s.txt 2>&1
+  echo "END pre $arm s$s rc $? $(date -u +%H:%M)"; exit 0
+fi
+CUDA_VISIBLE_DEVICES=$g $PY -u scripts/p1b_heal_fixed.py --ckpt $R/${arm}_s$s.pt --source spec --steps 200,250,300,350,400,450,500,550,600,650,700,1000 --path A0,A1,A2,B1,B2,B3 --lr $lr --eval-split $sp --out $R/heallr_${arm}_lr${lr}_${sp}_s$s.json > $R/log_heallr_${arm}_lr${lr}_${sp}_s$s.txt 2>&1
+echo "END heal $arm lr$lr $sp s$s rc $? $(date -u +%H:%M)"
 J
-cat > $out/job_comp.sh <<J
-i=\$1; mode=\$2; tag=\$3
-cd $src
-CUDA_VISIBLE_DEVICES=\$i OMP_NUM_THREADS=4 $PY -u scripts/lm_compose.py --arm xB_eqw2 --run $out/run --data $D41 --seed 4 --eval-rows 256 --test-rows 1024 \$mode --out $out/xB_eqw2 > $out/log_\${tag}.txt 2>&1
-echo "END \$tag rc \$? \$(date -u +%H:%M)"
-J
+cat > $out/worker.sh <<'W'
+g=$1; slot=$2; out=$3; PY=$4
+n=0
+while read -r line; do
+  n=$((n+1))
+  mkdir $out/lock/job$n 2>/dev/null || continue
+  set -- $line
+  if [ "$1" = train ]; then bash $out/run_job.sh $g train $2 $3 "" "" $out $PY < /dev/null; else bash $out/run_job.sh $g $1 $2 $3 $4 $5 $out $PY < /dev/null; fi
+done < $out/jobs.txt
+echo "[g$g.$slot] WORKER_DONE $(date -u +%H:%M)"
+W
 cat > $out/queue.sh <<Q
-cd $src
-freegpu() {
-  while true; do
-    for i in 0 1 2 3 4 5 6 7; do
-      busy=0
-      for ss in dot_r67_g\$i dot_r68_g\$i dot_r69_g\$i dot_r70_g\$i; do tmux has-session -t \$ss 2>/dev/null && busy=1; done
-      if [ \$busy = 0 ] && [ "\$(nvidia-smi --id=\$i --query-gpu=memory.used --format=csv,noheader,nounits | tr -d ' ')" -lt 8000 ]; then echo \$i; return; fi
-    done
-    sleep 30
-  done
-}
-launch() { g=\$(freegpu); tmux new-session -d -s dot_r70_g\$g "\$1 > $out/direct_\$2.log 2>&1"; echo "\$2 -> GPU \$g at \$(date -u +%H:%M)"; sleep 20; }
-waitall() { while tmux ls 2>/dev/null | grep -q "^dot_r70_g"; do sleep 60; done; }
-g=\$(freegpu); tmux new-session -d -s dot_r70_g\$g "bash $out/job_base.sh \$g > $out/direct_base.log 2>&1"; echo "base xB s4 -> GPU \$g at \$(date -u +%H:%M)"
-while [ ! -f $out/run/s4/$A/terminal.pt ]; do sleep 120; done
-echo "xB base ready \$(date -u +%H:%M)"
-g=\$(freegpu); tmux new-session -d -s dot_r70_g\$g "bash $out/job_comp.sh \$g '--finetune-core opc' ft_opc > $out/direct_ft_opc.log 2>&1"; echo "ft_opc -> GPU \$g"; sleep 20
-g=\$(freegpu); tmux new-session -d -s dot_r70_g\$g "bash $out/job_comp.sh \$g '--finetune-core finemath' ft_fm > $out/direct_ft_fm.log 2>&1"; echo "ft_fm -> GPU \$g"; sleep 20
-waitall; echo "STEP A done \$(date -u +%H:%M)"
-g=\$(freegpu); tmux new-session -d -s dot_r70_g\$g "bash $out/job_comp.sh \$g '--soup' soup > $out/direct_soup.log 2>&1"; echo "soup -> GPU \$g"; sleep 20
-waitall; echo "STEP B done \$(date -u +%H:%M)"
-valid=\$($PY -c "import json; print(json.load(open('$out/xB_eqw2/soup.json')).get('specialists_differentiated'))" 2>&1)
-echo "xB validity (specialists differentiated): \$valid"
-[ "\$valid" = True ] || { echo "STOP: xB specialists not differentiated -> inconclusive, no step C"; exit 0; }
-g=\$(freegpu); tmux new-session -d -s dot_r70_g\$g "bash $out/job_comp.sh \$g '--compose --stack all' compose > $out/direct_compose.log 2>&1"; echo "compose -> GPU \$g"; sleep 20
-waitall; echo "STEP C done \$(date -u +%H:%M)"
-CUDA_VISIBLE_DEVICES='' $PY -u scripts/lm_compose.py --compare xB_eqw2=$out/xB_eqw2 bo_all_eqw2=$r67/bo_all_eqw2 xA_eqw2=$r67/xA_eqw2 --dot-arm xB_eqw2 --milestone 500 > $out/compare_xB_s4.json 2> $out/compare_xB_s4.err
-echo "STEP D compare rc \$? \$(date -u +%H:%M)"
+for i in 1 2 3 4 5 6; do
+  busy=0
+  for ss in dot_r67_g\$i dot_r68_g\$i dot_r69_g\$i dot_r70_g\$i dot_r71_g\$i; do tmux has-session -t \$ss 2>/dev/null && busy=1; done
+  mem=\$(nvidia-smi --id=\$i --query-gpu=memory.used --format=csv,noheader,nounits | tr -d ' ')
+  if [ \$busy = 0 ] && [ "\$mem" -lt 8000 ]; then
+    tmux new-session -d -s dot_r71_g\$i "for k in 1 2 3; do bash $out/worker.sh \$i \\\$k $out $PY > $out/worker_g\${i}_\\\$k.log 2>&1 & sleep 5; done; wait"
+    echo "GPU \$i: 3 workers at \$(date -u +%H:%M)"
+  else echo "GPU \$i busy (mem \$mem), skipped"; fi
+done
+while tmux ls 2>/dev/null | grep -q "^dot_r71_g"; do sleep 60; done
+echo "ALL JOBS DONE \$(date -u +%H:%M)"
+for sd in 0,1,2 0,1,2,3,4; do for rf in dot_elastic dot_tin_only; do
+  cd $src && P1B_SEEDS=\$sd P1B_RUNS=$out/runs $PY -u $src/scripts/p1b_heal_an.py heallr dot_elastic,dot_tin_only,chen_scalar,dense_inject,dense_norm \$rf 1e-3,2e-3,4e-3,5e-4,8e-3 > $out/analysis_\${rf}_s\${sd//,/}.txt 2>&1
+done; done
+echo "ANALYSIS DONE \$(date -u +%H:%M)"
 Q
-tmux new-session -d -s dot_r70_q "bash $out/queue.sh > $out/queue.log 2>&1" && echo "QUEUE STARTED"
+tmux new-session -d -s dot_r71_q "bash $out/queue.sh > $out/queue.log 2>&1" && echo "QUEUE STARTED"
 sleep 15
-cat $out/r67_step0.txt | cut -c1-600
 cat $out/queue.log
+wc -l < $out/jobs.txt
 tmux ls | grep -E "dot_r6|dot_r7"
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader
